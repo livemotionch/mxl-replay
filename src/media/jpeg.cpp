@@ -423,6 +423,75 @@ bool decodeJpegPreview(std::uint8_t const* data, std::size_t size, int minWidth,
     cinfo.scale_num = 1;
     cinfo.scale_denom = denom;
     cinfo.out_color_space = JCS_YCbCr;
+    // 4:2:2 (what the recorder writes): the scaled planes straight out of the IDCT, without upsampling the chroma to
+    // 4:4:4, converting it and averaging it back (the multiview decodes four of these per tile refresh).
+    auto const sampling = [&](int c, int h, int v) { return cinfo.comp_info[c].h_samp_factor == h && cinfo.comp_info[c].v_samp_factor == v; };
+    if (cinfo.num_components == 3 && cinfo.jpeg_color_space == JCS_YCbCr && sampling(0, 2, 1) && sampling(1, 1, 1) && sampling(2, 1, 1))
+    {
+        cinfo.raw_data_out = TRUE;
+        jpeg_start_decompress(&cinfo);
+        int const width = static_cast<int>(cinfo.output_width) & ~1;
+        int const height = static_cast<int>(cinfo.output_height);
+#if JPEG_LIB_VERSION >= 70
+        int const lines = cinfo.max_v_samp_factor * cinfo.min_DCT_v_scaled_size;
+        auto const blockWidth = [&](int c) { return cinfo.comp_info[c].DCT_h_scaled_size; };
+#else
+        int const lines = cinfo.max_v_samp_factor * cinfo.min_DCT_scaled_size;
+        auto const blockWidth = [&](int c) { return cinfo.comp_info[c].DCT_scaled_size; };
+#endif
+        if (width < 2 || height < 1 || lines < 1)
+        {
+            jpeg_abort_decompress(&cinfo);
+            jpeg_destroy_decompress(&cinfo);
+            return false;
+        }
+        frame.allocate(width, height);
+        int const cw = width / 2;
+        std::vector<JSAMPLE> planes[3];
+        std::vector<JSAMPROW> rows[3];
+        int strides[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            strides[c] = static_cast<int>(cinfo.comp_info[c].width_in_blocks) * blockWidth(c);
+            planes[c].resize(static_cast<std::size_t>(strides[c]) * static_cast<std::size_t>(lines));
+            rows[c].resize(static_cast<std::size_t>(lines));
+            for (int i = 0; i < lines; ++i)
+            {
+                rows[c][static_cast<std::size_t>(i)] = planes[c].data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(strides[c]);
+            }
+        }
+        JSAMPARRAY arrays[3] = {rows[0].data(), rows[1].data(), rows[2].data()};
+        while (cinfo.output_scanline < cinfo.output_height)
+        {
+            int const scan = static_cast<int>(cinfo.output_scanline);
+            if (jpeg_read_raw_data(&cinfo, arrays, static_cast<JDIMENSION>(lines)) == 0)
+            {
+                break;
+            }
+            for (int i = 0; i < std::min(lines, height - scan); ++i)
+            {
+                auto const row = static_cast<std::size_t>(scan + i);
+                auto const* yl = rows[0][static_cast<std::size_t>(i)];
+                auto const* cbl = rows[1][static_cast<std::size_t>(i)];
+                auto const* crl = rows[2][static_cast<std::size_t>(i)];
+                auto* outY = frame.y.data() + row * static_cast<std::size_t>(width);
+                auto* outCb = frame.cb.data() + row * static_cast<std::size_t>(cw);
+                auto* outCr = frame.cr.data() + row * static_cast<std::size_t>(cw);
+                for (int x = 0; x < width; ++x)
+                {
+                    outY[x] = to10(yl[x]);
+                }
+                for (int x = 0; x < cw; ++x)
+                {
+                    outCb[x] = to10(cbl[x]);
+                    outCr[x] = to10(crl[x]);
+                }
+            }
+        }
+        jpeg_finish_decompress(&cinfo);
+        jpeg_destroy_decompress(&cinfo);
+        return true;
+    }
     jpeg_start_decompress(&cinfo);
     int const width = static_cast<int>(cinfo.output_width) & ~1;
     int const height = static_cast<int>(cinfo.output_height);

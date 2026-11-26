@@ -95,15 +95,22 @@ TEST_CASE("multiview layout: two channels and four cameras at 1080")
     CHECK(layout.header.w == 1920);
     CHECK(layout.header.h == 60);
     REQUIRE(layout.tiles.size() == 6);
+    // 1080 − 60 − (540 + 44) − (22 + 270 + 32) = 112 lines left over: 36 before each row, 40 after the last.
     for (int i = 0; i < 2; ++i)
     {
         auto const& tile = layout.tiles[static_cast<std::size_t>(i)];
         CHECK(tile.kind == "channel");
         CHECK(tile.index == i + 1);
         CHECK(tile.rect.x == 960 * i);
-        CHECK(tile.rect.y == 60);
+        CHECK(tile.rect.y == 96);
         CHECK(tile.rect.w == 960);
         CHECK(tile.rect.h == 540);
+        // The caption band right under the picture; no strip.
+        CHECK(tile.caption.x == 960 * i);
+        CHECK(tile.caption.y == 636);
+        CHECK(tile.caption.w == 960);
+        CHECK(tile.caption.h == 44);
+        CHECK(tile.strip.h == 0);
     }
     for (int i = 0; i < 4; ++i)
     {
@@ -111,10 +118,19 @@ TEST_CASE("multiview layout: two channels and four cameras at 1080")
         CHECK(tile.kind == "camera");
         CHECK(tile.index == i + 1);
         CHECK(tile.rect.x == 480 * i);
-        CHECK(tile.rect.y == 600);
+        CHECK(tile.rect.y == 738);
         CHECK(tile.rect.w == 480);
         CHECK(tile.rect.h == 270);
+        // The strip band right above the picture, the caption band right under it.
+        CHECK(tile.strip.x == 480 * i);
+        CHECK(tile.strip.y == 716);
+        CHECK(tile.strip.w == 480);
+        CHECK(tile.strip.h == 22);
+        CHECK(tile.caption.y == 1008);
+        CHECK(tile.caption.h == 32);
     }
+    // No large empty band: the last caption ends 40 lines above the bottom.
+    CHECK(1080 - (layout.tiles[5].caption.y + layout.tiles[5].caption.h) == 40);
 }
 
 TEST_CASE("multiview layout: twelve cameras get smaller tiles that fit")
@@ -128,35 +144,44 @@ TEST_CASE("multiview layout: twelve cameras get smaller tiles that fit")
     REQUIRE(layout.tiles.size() == 14);
     for (std::size_t i = 2; i < layout.tiles.size(); ++i)
     {
-        auto const& r = layout.tiles[i].rect;
-        CHECK(layout.tiles[i].kind == "camera");
+        auto const& tile = layout.tiles[i];
+        auto const& r = tile.rect;
+        CHECK(tile.kind == "camera");
         CHECK(even(r));
+        CHECK(even(tile.strip));
+        CHECK(even(tile.caption));
         CHECK(r.w == 320);
         CHECK(r.h == 180);
-        CHECK(r.y >= 600);
-        CHECK(r.y + r.h <= 1080);
+        CHECK(tile.strip.y + tile.strip.h == r.y);
+        CHECK(tile.caption.y == r.y + r.h);
+        CHECK(tile.strip.y >= 644);
+        CHECK(tile.caption.y + tile.caption.h <= 1080);
         CHECK(r.x + r.w <= 1920);
     }
-    // Six a row.
+    // Six a row, each row 14 + 180 + 22 lines.
     CHECK(layout.tiles[7].rect.x == 1600);
     CHECK(layout.tiles[8].rect.x == 0);
-    CHECK(layout.tiles[8].rect.y == 780);
+    CHECK(layout.tiles[2].rect.y == 658);
+    CHECK(layout.tiles[8].rect.y == 874);
 }
 
 TEST_CASE("multiview layout: 720p and 2160p are the 1080 layout scaled, one channel centred")
 {
     auto const hd = multiviewLayout(1280, 720, {1, 2}, {1, 2, 3, 4});
     CHECK(hd.header.h == 40);
+    CHECK(hd.tiles[0].rect.y == 64);
     CHECK(hd.tiles[1].rect.x == 640);
     CHECK(hd.tiles[1].rect.w == 640);
     CHECK(hd.tiles[1].rect.h == 360);
-    CHECK(hd.tiles[2].rect.y == 400);
+    CHECK(hd.tiles[2].rect.y == 492);
     CHECK(hd.tiles[5].rect.x == 960);
     CHECK(hd.tiles[5].rect.w == 320);
     CHECK(hd.tiles[5].rect.h == 180);
     for (auto const& tile : hd.tiles)
     {
         CHECK(even(tile.rect));
+        CHECK(even(tile.caption));
+        CHECK(even(tile.strip));
     }
     auto const uhd = multiviewLayout(3840, 2160, {3}, {1, 2});
     REQUIRE(uhd.tiles.size() == 3);
@@ -164,7 +189,7 @@ TEST_CASE("multiview layout: 720p and 2160p are the 1080 layout scaled, one chan
     CHECK(uhd.tiles[0].rect.x == 960);
     CHECK(uhd.tiles[0].rect.w == 1920);
     CHECK(uhd.tiles[0].rect.h == 1080);
-    CHECK(uhd.tiles[1].rect.y == 1200);
+    CHECK(uhd.tiles[1].rect.y == 1476);
     CHECK(uhd.tiles[1].rect.w == 960);
 }
 
@@ -230,6 +255,145 @@ TEST_CASE("scaled tiles: a flat picture stays flat, from v210 and from a frame")
     scaleV210Into(canvas, {3, 0, 48, 30}, v210.data(), 192, 108);
     scaleFrameInto(canvas, {0, 0, 47, 30}, source);
     CHECK(canvas.y == before);
+}
+
+TEST_CASE("scaled tiles: the half-size v210 box, the copy and the bands match the reference")
+{
+    // A noisy 384×216 picture.
+    Frame10 source;
+    source.allocate(384, 216);
+    unsigned seed = 7;
+    auto const next = [&seed] {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<std::uint16_t>(64 + (seed >> 16) % 877);
+    };
+    for (auto& v : source.y)
+    {
+        v = next();
+    }
+    for (auto& v : source.cb)
+    {
+        v = next();
+    }
+    for (auto& v : source.cr)
+    {
+        v = next();
+    }
+    std::vector<std::uint8_t> v210(v210Size(384, 216));
+    packV210(source, v210.data(), 0);
+    Frame10 canvas;
+    canvas.allocate(400, 240);
+    TileRect const rect{8, 10, 192, 108};
+    scaleV210Into(canvas, rect, v210.data(), 384, 216);
+    Frame10 banded;
+    banded.allocate(400, 240);
+    for (int band = 0; band < 3; ++band)
+    {
+        scaleV210Into(banded, rect, v210.data(), 384, 216, rect.h * band / 3, rect.h * (band + 1) / 3);
+    }
+    CHECK(banded.y == canvas.y);
+    CHECK(banded.cb == canvas.cb);
+    Frame10 fromFrame;
+    fromFrame.allocate(400, 240);
+    scaleFrameInto(fromFrame, rect, source);
+    int wrong = 0;
+    for (int y = 0; y < rect.h; ++y)
+    {
+        for (int x = 0; x < rect.w; ++x)
+        {
+            auto const at = [&](int sx, int sy) { return source.y[static_cast<std::size_t>(sy * 384 + sx)]; };
+            int const box = (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) >> 2;
+            auto const i = static_cast<std::size_t>((rect.y + y) * 400 + rect.x + x);
+            wrong += canvas.y[i] != box || fromFrame.y[i] != box ? 1 : 0;
+        }
+        for (int x = 0; x < rect.w / 2; ++x)
+        {
+            auto const at = [&](int sx, int sy) { return source.cr[static_cast<std::size_t>(sy * 192 + sx)]; };
+            int const box = (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) >> 2;
+            auto const i = static_cast<std::size_t>((rect.y + y) * 200 + rect.x / 2 + x);
+            wrong += canvas.cr[i] != box || fromFrame.cr[i] != box ? 1 : 0;
+        }
+    }
+    CHECK(wrong == 0);
+    // Exactly the tile's size: copied.
+    Frame10 tile;
+    tile.allocate(192, 108);
+    scaleFrameInto(tile, {0, 0, 192, 108}, source);
+    Frame10 copy;
+    copy.allocate(400, 240);
+    scaleFrameInto(copy, {100, 20, 192, 108}, tile);
+    CHECK(copy.y[static_cast<std::size_t>(20 * 400 + 100)] == tile.y[0]);
+    CHECK(copy.y[static_cast<std::size_t>(127 * 400 + 291)] == tile.y.back());
+}
+
+TEST_CASE("overlay: a region drawn again and a rectangle packed again give the picture drawn whole")
+{
+    Frame10 base;
+    base.allocate(240, 64);
+    base.fill(300, 400, 600);
+    auto const draw = [](Overlay& o, std::string const& tc) {
+        o.fillRect(0, 0, 240, 20, {14, 18, 24, 255});
+        o.text(4, 2, "HEADER", 16, {255, 255, 255, 255});
+        o.fillRect(120, 30, 116, 24, {24, 30, 38, 255});
+        o.text(124, 32, tc, 16, {255, 255, 255, 255});
+    };
+    Overlay whole;
+    whole.resize(240, 64);
+    drawOverlay(whole, [&](Overlay& o) { draw(o, "00:00:00:02"); });
+    PreparedOverlay wholePrepared;
+    prepareOverlay(whole, wholePrepared);
+    std::vector<std::uint8_t> expected(v210Size(240, 64));
+    packV210WithOverlay(base, &wholePrepared, expected.data());
+
+    // The same, the timecode region drawn over an older one and only its rectangle prepared and packed again.
+    Overlay parts;
+    parts.resize(240, 64);
+    drawOverlay(parts, [&](Overlay& o) { draw(o, "00:00:00:01"); });
+    PreparedOverlay prepared;
+    prepareOverlay(parts, prepared);
+    std::vector<std::uint8_t> picture(v210Size(240, 64));
+    packV210WithOverlay(base, &prepared, picture.data());
+    CHECK(picture != expected);
+    drawOverlayRegion(parts, 120, 30, 116, 24, [&](Overlay& o) {
+        o.fillRect(120, 30, 116, 24, {24, 30, 38, 255});
+        o.text(124, 32, "00:00:00:02", 16, {255, 255, 255, 255});
+    });
+    CHECK(parts.rgba == whole.rgba);
+    prepareOverlayRect(parts, prepared, 120, 30, 116, 24);
+    packV210RectWithOverlay(base, &prepared, picture.data(), 120, 30, 116, 24);
+    CHECK(picture == expected);
+}
+
+TEST_CASE("the composer redraws only what changed and gives the picture a new composer draws whole")
+{
+    Bench bench("mxl-replay-composer-dirty", "384x216p50", 2, 2, {{"OP1_MULTIVIEW", "true"}});
+    auto& engine = *bench.engine;
+    for (int i = 0; i < 40; ++i)
+    {
+        bench.record(1, static_cast<std::uint64_t>(i) * kHouse, static_cast<std::uint16_t>(lumaOf(1, i % 20)));
+        bench.record(2, static_cast<std::uint64_t>(i) * kHouse, static_cast<std::uint16_t>(lumaOf(2, i % 20)));
+    }
+    engine.setPosition(1, 3 * kHouse);
+    engine.setPosition(2, 3 * kHouse);
+    engine.play(1);
+    MultiviewTileCache cache;
+    MultiviewComposer composer(engine, 1, cache, 2);
+    std::uint64_t grain = 3000;
+    for (int i = 0; i < 6; ++i, grain += 2)
+    {
+        (void)engine.render(1, grain * kHouse);
+        (void)engine.render(2, grain * kHouse);
+        (void)composer.compose(grain * kHouse);
+    }
+    engine.pause(1);
+    (void)engine.render(1, grain * kHouse);
+    (void)engine.render(2, grain * kHouse);
+    auto const picture = composer.compose(grain * kHouse);
+    // Playing, less than the whole picture was packed on each compose after the first.
+    CHECK(composer.counts().packedPixels < composer.counts().composes * 384u * 216u);
+    MultiviewComposer fresh(engine, 1, cache, 0);
+    CHECK(fresh.compose(grain * kHouse) == picture);
+    CHECK(*composer.latest() == picture);
 }
 
 TEST_CASE("the composer shows each camera's synced frame and decodes nothing while paused")
@@ -376,33 +540,60 @@ TEST_CASE("compose time at 1080p50: two channels, four cameras")
 {
     Bench bench("mxl-replay-composer-1080", "1920x1080p50", 4, 2, {{"OP1_MULTIVIEW", "true"}});
     auto& engine = *bench.engine;
-    for (int i = 0; i < 12; ++i)
+    for (int i = 0; i < 64; ++i)
     {
         for (int camera = 1; camera <= 4; ++camera)
         {
-            bench.record(camera, static_cast<std::uint64_t>(i) * kHouse, static_cast<std::uint16_t>(100 + camera * 100 + i * 10), 400, 600);
+            bench.record(camera, static_cast<std::uint64_t>(i) * kHouse, static_cast<std::uint16_t>(100 + camera * 100 + i * 5), 400, 600);
         }
     }
-    MultiviewTileCache cache;
-    MultiviewComposer composer(engine, 1, cache);
-    engine.setPosition(1, 1 * kHouse);
-    engine.setPosition(2, 1 * kHouse);
-    engine.play(1);
-    engine.play(2);
-    int composed = 0;
-    double seconds = 0;
-    for (std::uint64_t grain = 2000; grain < 2020; grain += 2)
+    // With no workers (the CPU a compose costs) and with the default ones (how long it takes).
+    for (int workers : {0, -1})
     {
-        (void)engine.render(1, grain * kHouse);
-        (void)engine.render(2, grain * kHouse);
-        auto const began = std::chrono::steady_clock::now();
-        (void)composer.compose(grain * kHouse);
-        seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-        ++composed;
+        MultiviewTileCache cache;
+        MultiviewComposer composer(engine, 1, cache, workers);
+        engine.setPosition(1, 1 * kHouse);
+        engine.setPosition(2, 1 * kHouse);
+        engine.play(1);
+        engine.play(2);
+        std::uint64_t grain = 2000;
+        // Two grains of both channels, then one compose (the tile rate at 50p); the mean of `count` composes.
+        auto const measure = [&](int count) {
+            double seconds = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                for (int k = 0; k < 2; ++k, ++grain)
+                {
+                    (void)engine.render(1, grain * kHouse);
+                    (void)engine.render(2, grain * kHouse);
+                }
+                auto const began = std::chrono::steady_clock::now();
+                (void)composer.compose(grain * kHouse);
+                seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            }
+            return seconds / count * 1000;
+        };
+        (void)measure(1); // the first picture draws everything
+        auto const composes = composer.counts().composes;
+        auto const decodes = cache.decodes();
+        auto const playing = measure(10);
+        CHECK(composer.counts().composes == composes + 10);
+        CHECK(cache.decodes() >= decodes + 4 * 9);
+        // The followed channel paused (the cameras stand still), the other still playing.
+        engine.pause(1);
+        (void)measure(1);
+        auto const decoded = cache.decodes();
+        auto const oneLive = measure(10);
+        CHECK(cache.decodes() == decoded);
+        // Both paused: nothing changed, nothing composed.
+        engine.pause(2);
+        (void)measure(2);
+        auto const still = composer.counts().composes;
+        auto const paused = measure(10);
+        CHECK(composer.counts().composes == still);
+        MESSAGE("multiview compose at 1080p (2 channels, 4 cameras, overlay " << std::string(overlayUsesBlend2d() ? "blend2d" : "bitmap") << ", "
+                                                                         << (workers == 0 ? std::string("no workers") : "default workers")
+                                                                         << "): playing " << playing << " ms, followed paused and the other playing "
+                                                                         << oneLive << " ms, all paused " << paused << " ms");
     }
-    MESSAGE("multiview compose at 1080p (2 channels, 4 cameras, playing): " << seconds / composed * 1000 << " ms per picture, " << cache.decodes()
-                                                                            << " decodes, overlay " << std::string(overlayUsesBlend2d() ? "blend2d" : "bitmap"));
-    CHECK(composer.counts().composes == static_cast<std::uint64_t>(composed));
-    CHECK(cache.decodes() >= 4);
 }
-

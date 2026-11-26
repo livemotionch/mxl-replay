@@ -718,24 +718,39 @@ grain's wait for the recorder).
 
 **Multiview** (per operator with `OP<n>_MULTIVIEW=true`):
 
-- One v210 picture at the house raster on its own thread and its own output grid (as a
-  channel's playout: nobody waits for it, it waits for nobody), written every house grain
-  (two fields in an interlaced house). It composes again every `mosaicStep` grains (25/s at
-  50p) and writes the last picture in between.
+- One v210 picture at the house raster. Writing and composing are separate: an output
+  thread on its own grid writes the latest finished picture every house grain (two fields
+  in an interlaced house) and never waits for a compose; a composer thread composes on the
+  tile grid, every `mosaicStep` grains (25/s at 50p). A slow compose only shows a picture
+  one tile period longer: a tile grain that begins while a compose still runs is skipped.
+  Nobody waits for either (as a channel's playout). The composer and its workers run at a
+  lower CPU priority than the channels' playout (nice +10).
+- A compose draws only what changed: a tile whose picture changed, an overlay region
+  (header left and right, a tile's frame, strip, caption and timecode) whose text changed;
+  only those rectangles are packed into the new picture (a copy of the last one), the whole
+  picture when they cover half of it or more. Tiles, bands of the large tiles and bands of
+  the packing run on a few worker threads (a quarter of the CPUs, at most 3) while the
+  composer thread draws the overlay.
 - Layout (1080 reference, scaled to 720p and 2160p, even edges): a 60-line header; the
-  operator's channels on top (two at 960×540; three or four a row when it owns more); every
-  camera below (four a row at 480×270; more a row, smaller, until the rows fit).
+  operator's channels on top (two at 960×540; three or four a row when it owns more), each
+  with a caption band under the picture (1/12 of its height: 44 lines); every camera below
+  (four a row at 480×270; more a row, smaller, until the rows fit), each with a strip band
+  above (1/12: 22 lines) and a caption band under the picture (1/8: 32 lines). The bands are
+  outside the pictures and hide nothing. The lines left over are shared evenly before each
+  row and after the last (two channels and four cameras: 36 lines each, 40 at the bottom).
 - Channel tiles are scaled from the channel's last output picture (nothing is decoded
   again; an unchanged picture is not scaled again). Camera tiles are the synced pick,
   decoded scaled (JPEG DCT 1/4, VMX 1/8) through a decode cache shared by the operators; a
   tile whose `(camera, frame)` did not change is not decoded or scaled again.
 - Overlays (a port of mxl-multiviewer's overlay; Blend2D and DejaVu Sans, an 8×8 bitmap
   font in a build without Blend2D), redrawn only when their text changes:
-  - channel tile: label, state (LIVE, PLAY with speed, PAUSE, CUE, …), output timecode,
-    the TSL tally border, a *controlled* outline (thicker on the primary);
-  - camera tile: label and colour swatch, the shown frame's timecode, NO FRAME, and a strip
-    in a channel's colour for every channel (any operator's) showing this camera, red when
-    that channel's tally is red;
+  - channel tile: the TSL tally border and a *controlled* outline (thicker on the primary)
+    on the picture's edge; in the caption band its state (LIVE, PLAY with speed, PAUSE,
+    CUE, …), label and output timecode;
+  - camera tile: a thin border and NO FRAME on the picture; in the caption band its colour
+    swatch, label and the shown frame's timecode; in the strip band a segment in a channel's
+    colour for every channel (any operator's) showing this camera, red when that channel's
+    tally is red;
   - header: `<operator label> · FOLLOWING <channel label>`, the followed channel's state as
     its tile shows it (the speed only while it plays) and the position's timecode.
 - NMOS/MXL: one video sender `<operator label> Multiview` (`video/v210`, no audio, no ANC)
@@ -762,8 +777,10 @@ grain's wait for the recorder).
 - `POST /api/v1/clips` takes `angles: [cameras]` next to `all_angles`: one clip per camera
   in one group, as all angles.
 - Metrics (§10): `multiview_tiles_total{operator,result}` (`drawn`, `repeat`, `missing`),
-  the histogram `multiview_compose_seconds{operator}` and `multiview_late_total{operator}`
-  (a picture written after the next grain began, or a resync of the multiview's grid).
+  the histogram `multiview_compose_seconds{operator}`, `multiview_late_total{operator}` (a
+  grain written after the next grain began, or a resync of the output thread's grid; a
+  compose no longer delays it) and `multiview_compose_skipped_total{operator}` (tile grains
+  skipped because the previous compose still ran).
 
 **UI.**
 
@@ -865,7 +882,8 @@ and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_encode_seconds` (histogram: copy, encode, send of one picture) and in own mode
 `preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total` and per
 channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
-`multiview_compose_seconds{operator}` (histogram) and `multiview_late_total{operator}` (§8.9). Grafana dashboard in `deploy/grafana/`.
+`multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
+`multiview_compose_skipped_total{operator}` (§8.9). Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for

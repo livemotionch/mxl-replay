@@ -3,13 +3,18 @@
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
+#include "util/logging.hpp"
 #include "ops/preview.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <sstream>
+#include <thread>
+
+#include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 namespace replay
 {
@@ -121,13 +126,106 @@ std::uint64_t MultiviewTileCache::decodes() const
     return decodes_;
 }
 
-MultiviewComposer::MultiviewComposer(Engine& engine, int op, MultiviewTileCache& cache)
+namespace
+{
+// Below the channels' playout: on a busy host the multiview's tiles refresh later, a channel's grain does not.
+// Lowering a thread's own priority needs no privilege.
+void lowerPriority(char const* what)
+{
+    if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10) != 0)
+    {
+        logWarn("multiview_nice", {{"thread", what}, {"error", std::strerror(errno)}});
+    }
+}
+} // namespace
+
+MultiviewWorkers::MultiviewWorkers(int threads, std::string const& name)
+{
+    for (int i = 0; i < threads; ++i)
+    {
+        threads_.emplace_back([this, label = name + "-" + std::to_string(i + 1)] {
+            pthread_setname_np(pthread_self(), label.substr(0, 15).c_str());
+            lowerPriority(label.c_str());
+            loop();
+        });
+    }
+}
+
+MultiviewWorkers::~MultiviewWorkers()
+{
+    {
+        std::lock_guard lock{mutex_};
+        stop_ = true;
+    }
+    wake_.notify_all();
+    for (auto& thread : threads_)
+    {
+        thread.join();
+    }
+}
+
+void MultiviewWorkers::work(std::unique_lock<std::mutex>& lock)
+{
+    while (jobs_ != nullptr && next_ < jobs_->size())
+    {
+        auto const& job = (*jobs_)[next_++];
+        lock.unlock();
+        job();
+        lock.lock();
+        if (++finished_ == jobs_->size())
+        {
+            done_.notify_all();
+        }
+    }
+}
+
+void MultiviewWorkers::loop()
+{
+    std::unique_lock lock{mutex_};
+    while (true)
+    {
+        wake_.wait(lock, [&] { return stop_ || (jobs_ != nullptr && next_ < jobs_->size()); });
+        if (stop_)
+        {
+            return;
+        }
+        work(lock);
+    }
+}
+
+void MultiviewWorkers::run(std::vector<std::function<void()>> const& jobs, std::function<void()> const& meanwhile)
+{
+    if (jobs.empty())
+    {
+        if (meanwhile)
+        {
+            meanwhile();
+        }
+        return;
+    }
+    std::unique_lock lock{mutex_};
+    jobs_ = &jobs;
+    next_ = 0;
+    finished_ = 0;
+    lock.unlock();
+    wake_.notify_all();
+    if (meanwhile)
+    {
+        meanwhile();
+    }
+    lock.lock();
+    work(lock);
+    done_.wait(lock, [&] { return finished_ == jobs.size(); });
+    jobs_ = nullptr;
+}
+
+MultiviewComposer::MultiviewComposer(Engine& engine, int op, MultiviewTileCache& cache, int workers)
     : engine_(engine)
     , op_(op)
     , cache_(cache)
     , width_(engine.config().format.width)
     , height_(engine.config().format.height)
-    , step_(static_cast<std::uint64_t>(mosaicStep(engine.config())))
+    , step_(static_cast<std::uint64_t>(std::max(1, mosaicStep(engine.config()))))
 {
     // The operator's channels need a restart to change (Operators::sameLayout): the layout is made once.
     auto const operators = engine.operators();
@@ -146,27 +244,75 @@ MultiviewComposer::MultiviewComposer(Engine& engine, int op, MultiviewTileCache&
     base_.fill(kBlackY, kBlackC, kBlackC);
     shown_.resize(layout_.tiles.size());
     overlay_.resize(width_, height_);
+    prepareOverlay(overlay_, prepared_);
     auto first = std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_));
     packV210WithOverlay(base_, nullptr, first->data());
+    pool_.push_back(first);
     current_ = std::move(first);
+    if (workers < 0)
+    {
+        workers = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 0, 3);
+    }
+    workers_ = std::make_unique<MultiviewWorkers>(workers, "rp-mvw-" + std::to_string(op));
     for (char const* result : {"drawn", "repeat", "missing"})
     {
         engine_.metrics().inc("multiview_tiles_total", {{"operator", std::to_string(op_)}, {"result", result}}, 0);
     }
     engine_.metrics().inc("multiview_late_total", {{"operator", std::to_string(op_)}}, 0);
+    engine_.metrics().inc("multiview_compose_skipped_total", {{"operator", std::to_string(op_)}}, 0);
 }
 
-std::vector<std::uint8_t> const& MultiviewComposer::compose(std::uint64_t taiNs)
+MultiviewComposer::~MultiviewComposer() = default;
+
+std::vector<std::uint8_t> const& MultiviewComposer::compose(std::uint64_t /*taiNs*/)
 {
-    auto const index = timestampToIndex(engine_.config().format.rateNum, engine_.config().format.rateDen, taiNs);
-    // The tiles refresh at the mosaic rate; a grid that jumped (a resync) composes at once.
-    if (!composed_ || index % step_ == 0 || index >= lastIndex_ + step_ || index < lastIndex_)
-    {
-        composed_ = true;
-        lastIndex_ = index;
-        refresh();
-    }
+    refresh();
+    // Only this thread replaces current_: read without the lock.
     return *current_;
+}
+
+std::shared_ptr<std::vector<std::uint8_t> const> MultiviewComposer::latest() const
+{
+    std::lock_guard lock{currentMutex_};
+    return current_;
+}
+
+void MultiviewComposer::run(std::atomic<bool> const& stop)
+{
+    auto const name = "rp-mvc-" + std::to_string(op_);
+    pthread_setname_np(pthread_self(), name.c_str());
+    // Below the channels' playout and the output thread that writes the picture.
+    lowerPriority(name.c_str());
+    auto const num = engine_.config().format.rateNum;
+    auto const den = engine_.config().format.rateDen;
+    Labels const labels{{"operator", std::to_string(op_)}};
+    auto const nextTick = [&](std::uint64_t index) { return (index / step_ + 1) * step_; };
+    std::uint64_t tick = nextTick(timestampToIndex(num, den, taiNowNs()));
+    while (!stop.load())
+    {
+        auto const wait = static_cast<std::int64_t>(indexToTimestamp(num, den, tick)) - static_cast<std::int64_t>(taiNowNs());
+        if (wait > 1000000000LL)
+        {
+            // The clock went back: start again from now.
+            tick = nextTick(timestampToIndex(num, den, taiNowNs()));
+            continue;
+        }
+        if (wait > 0)
+        {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
+        }
+        (void)compose(indexToTimestamp(num, den, tick));
+        // The tile grains that began while this compose ran are skipped: the output repeats the last picture.
+        auto const now = timestampToIndex(num, den, taiNowNs());
+        auto next = tick + step_;
+        if (now >= next)
+        {
+            auto const skipped = (now - next) / step_ + 1;
+            engine_.metrics().inc("multiview_compose_skipped_total", labels, static_cast<double>(skipped));
+            next += skipped * step_;
+        }
+        tick = next;
+    }
 }
 
 void MultiviewComposer::countTile(char const* result)
@@ -185,7 +331,14 @@ void MultiviewComposer::refresh()
     {
         return;
     }
-    bool changed = false;
+    // What each tile does is decided here; the drawing (decodes and scaling) runs on the workers, in bands for the
+    // large tiles, while this thread draws the overlay. Tiles and bands write disjoint parts of base_.
+    int const bands = workers_->threads() + 1;
+    std::vector<std::function<void()>> jobs;
+    std::vector<TileRect> dirty;
+    // A camera whose frame could not be decoded (set by its job).
+    std::vector<char> failed(layout_.tiles.size(), 0);
+    std::vector<std::size_t> decoding;
     std::size_t channel = 0;
     std::size_t camera = 0;
     for (std::size_t i = 0; i < layout_.tiles.size(); ++i)
@@ -193,21 +346,24 @@ void MultiviewComposer::refresh()
         auto const& tile = layout_.tiles[i];
         auto& shown = shown_[i];
         TileRect const rect{tile.rect.x, tile.rect.y, tile.rect.w, tile.rect.h};
+        auto const missing = [&] {
+            if (!shown.valid || !shown.missing)
+            {
+                fillRect10(base_, rect, kBlackY, kBlackC, kBlackC);
+                dirty.push_back(rect);
+            }
+            shown.valid = true;
+            shown.missing = true;
+            shown.picture.reset();
+            countTile("missing");
+        };
         if (tile.kind == "channel")
         {
             auto const picture = channel < pictures_.size() ? std::move(pictures_[channel]) : nullptr;
             ++channel;
             if (!picture || picture->empty())
             {
-                if (!shown.valid || !shown.missing)
-                {
-                    fillRect10(base_, rect, kBlackY, kBlackC, kBlackC);
-                    changed = true;
-                }
-                shown.valid = true;
-                shown.missing = true;
-                shown.picture.reset();
-                countTile("missing");
+                missing();
                 continue;
             }
             // A paused channel repeats its picture (the same one, or an equal one rendered again): compared, not
@@ -220,11 +376,17 @@ void MultiviewComposer::refresh()
                 countTile("repeat");
                 continue;
             }
-            scaleV210Into(base_, rect, picture->data(), width_, height_);
+            // shown_ keeps the picture alive while the jobs read it.
             shown.picture = picture;
             shown.valid = true;
             shown.missing = false;
-            changed = true;
+            for (int band = 0; band < bands; ++band)
+            {
+                int const from = rect.h * band / bands;
+                int const to = rect.h * (band + 1) / bands;
+                jobs.emplace_back([this, rect, data = picture->data(), from, to] { scaleV210Into(base_, rect, data, width_, height_, from, to); });
+            }
+            dirty.push_back(rect);
             countTile("drawn");
             continue;
         }
@@ -232,14 +394,7 @@ void MultiviewComposer::refresh()
         ++camera;
         if (cam == nullptr || !cam->found)
         {
-            if (!shown.valid || !shown.missing)
-            {
-                fillRect10(base_, rect, kBlackY, kBlackC, kBlackC);
-                changed = true;
-            }
-            shown.valid = true;
-            shown.missing = true;
-            countTile("missing");
+            missing();
             continue;
         }
         // The same stored frame: nothing is decoded or scaled again (a paused channel costs nothing here).
@@ -248,167 +403,311 @@ void MultiviewComposer::refresh()
             countTile("repeat");
             continue;
         }
-        auto const frame = cache_.get(engine_, cam->index, cam->frameNs, rect.w);
-        if (!frame)
-        {
-            if (!shown.valid || !shown.missing)
+        jobs.emplace_back([this, rect, i, index = cam->index, frameNs = cam->frameNs, &failed] {
+            auto const frame = cache_.get(engine_, index, frameNs, rect.w);
+            if (!frame)
             {
+                failed[i] = 1;
                 fillRect10(base_, rect, kBlackY, kBlackC, kBlackC);
-                changed = true;
+                return;
             }
-            shown.valid = true;
-            shown.missing = true;
-            countTile("missing");
-            continue;
-        }
-        scaleFrameInto(base_, rect, *frame);
+            scaleFrameInto(base_, rect, *frame);
+        });
+        decoding.push_back(i);
         shown.valid = true;
         shown.missing = false;
         shown.frameNs = cam->frameNs;
-        changed = true;
-        countTile("drawn");
+        dirty.push_back(rect);
     }
-    changed = updateOverlay(state) || changed;
-    if (changed)
+    workers_->run(jobs, [&] { updateOverlay(state, dirty); });
+    for (auto const i : decoding)
     {
-        // A buffer of its own: the last picture may still be read by the preview, and is never written into again.
-        auto next = std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_));
-        packV210WithOverlay(base_, &prepared_, next->data());
-        current_ = std::move(next);
-        engine_.keepMultiviewPicture(op_, current_);
-        ++counts_.composes;
+        if (failed[i] != 0)
+        {
+            shown_[i].missing = true;
+            countTile("missing");
+        }
+        else
+        {
+            countTile("drawn");
+        }
+    }
+    if (!dirty.empty())
+    {
+        publish(dirty);
     }
     engine_.metrics().observe("multiview_compose_seconds", {{"operator", std::to_string(op_)}},
         std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
 }
 
-bool MultiviewComposer::updateOverlay(MultiviewState const& state)
+void MultiviewComposer::publish(std::vector<TileRect> const& dirty)
 {
+    // A buffer nobody else holds: the output, the preview or a request may still read the last pictures, which are
+    // never written into again.
+    std::shared_ptr<std::vector<std::uint8_t>> next;
+    for (auto const& buffer : pool_)
+    {
+        if (buffer.use_count() == 1)
+        {
+            // Every other holder let go: what it read happened before (the release in its shared_ptr's destructor).
+            std::atomic_thread_fence(std::memory_order_acquire);
+            next = buffer;
+            break;
+        }
+    }
+    if (!next)
+    {
+        next = std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_));
+        if (pool_.size() < 4)
+        {
+            pool_.push_back(next);
+        }
+    }
+    long long area = 0;
+    for (auto const& rect : dirty)
+    {
+        area += static_cast<long long>(rect.w) * rect.h;
+    }
+    // Most of it changed: packed whole (every byte written). Else the last picture with only the rectangles that
+    // changed packed again. In bands of lines, one job each: no two jobs write the same line.
+    bool const whole = area * 2 >= static_cast<long long>(width_) * height_;
+    auto const rowBytes = v210RowBytes(width_);
+    int const bands = workers_->threads() + 1;
+    std::vector<std::function<void()>> jobs;
+    for (int band = 0; band < bands; ++band)
+    {
+        int const from = height_ * band / bands;
+        int const to = height_ * (band + 1) / bands;
+        jobs.emplace_back([&, from, to] {
+            if (whole)
+            {
+                packV210RectWithOverlay(base_, &prepared_, next->data(), 0, from, width_, to - from);
+                return;
+            }
+            std::memcpy(next->data() + static_cast<std::size_t>(from) * rowBytes, current_->data() + static_cast<std::size_t>(from) * rowBytes,
+                static_cast<std::size_t>(to - from) * rowBytes);
+            for (auto const& rect : dirty)
+            {
+                int const top = std::max(rect.y, from);
+                int const bottom = std::min(rect.y + rect.h, to);
+                if (top < bottom)
+                {
+                    packV210RectWithOverlay(base_, &prepared_, next->data(), rect.x, top, rect.w, bottom - top);
+                }
+            }
+        });
+    }
+    workers_->run(jobs);
+    counts_.packedPixels += whole ? static_cast<std::uint64_t>(width_) * static_cast<std::uint64_t>(height_) : static_cast<std::uint64_t>(area);
+    std::shared_ptr<std::vector<std::uint8_t> const> picture = std::move(next);
+    {
+        std::lock_guard lock{currentMutex_};
+        current_ = picture;
+    }
+    engine_.keepMultiviewPicture(op_, std::move(picture));
+    ++counts_.composes;
+}
+
+std::vector<MultiviewComposer::Region> MultiviewComposer::regions(MultiviewState const& state) const
+{
+    std::vector<Region> out;
     bool const blend2d = overlayUsesBlend2d();
     std::string const dot = blend2d ? " \xC2\xB7 " : " - "; // U+00B7; the 8×8 font is ASCII
     auto const& cfg = engine_.config();
-    std::string const positionTc = formatTimecode(state.positionNs, cfg.format.rateNum, cfg.format.rateDen);
-    std::string const headerLeft = state.label + dot + "FOLLOWING " + state.followLabel;
-    // The followed channel's state as its tile shows it; the speed only while it plays.
-    std::string const headerRight = stateText(state.state, state.speed) + "  " + positionTc;
-    // Everything the overlay shows: drawn again only when this changes.
-    std::ostringstream key;
-    key << headerLeft << '|' << headerRight;
-    for (auto const& channel : state.channels)
-    {
-        key << "|c" << channel.index << ':' << channel.label << ':' << stateText(channel.state, channel.speed) << ':' << channel.timecode << ':' << channel.tally << ':'
-            << channel.controlled << channel.primary;
-    }
-    for (auto const& camera : state.cameras)
-    {
-        key << "|k" << camera.index << ':' << camera.label << ':' << camera.colour << ':' << camera.found << ':' << camera.timecode;
-        for (auto const& on : camera.on)
-        {
-            key << ',' << on.channel << ':' << on.label << ':' << on.red;
-        }
-    }
-    if (key.str() == overlayKey_)
-    {
-        return false;
-    }
-    overlayKey_ = key.str();
     double const s = height_ / 1080.0;
-    drawOverlay(overlay_, [&](Overlay& overlay) {
-        // Header: the operator, the channel it follows, its speed and the position.
-        auto const& header = layout_.header;
-        overlay.fillRect(header.x, header.y, header.w, header.h, {14, 18, 24, 255});
-        int const headerSize = scaled(30, s, 8);
-        int const pad = scaled(16, s, 2);
-        int const rightWidth = overlay.textWidth(headerRight, headerSize);
-        barText(overlay, header.x + pad, header.y, header.h, fitText(overlay, headerLeft, headerSize, header.w - rightWidth - 4 * pad), headerSize,
-            {255, 255, 255, 255});
-        barText(overlay, header.x + header.w - pad - rightWidth, header.y, header.h, headerRight, headerSize, {255, 255, 255, 255});
-
-        std::size_t channel = 0;
-        std::size_t camera = 0;
-        for (auto const& tile : layout_.tiles)
+    int const pad = scaled(16, s, 2);
+    auto const rectOf = [](MultiviewRect const& r) { return TileRect{r.x, r.y, r.w, r.h}; };
+    // The widest timecode: its region does not change size with the digits.
+    std::string const widestTc = "88:88:88:88";
+    // The fixed widths of the regions, measured once.
+    auto const measure = [this](std::string const& text, int size) {
+        auto const key = std::make_pair(text, size);
+        auto it = widths_.find(key);
+        if (it == widths_.end())
         {
-            auto const& r = tile.rect;
-            int const border = scaled(6, s, 2);
-            // A thin frame between tiles; the tally replaces it.
-            if (tile.kind == "channel")
-            {
-                if (channel >= state.channels.size())
-                {
-                    continue;
-                }
-                auto const& ch = state.channels[channel++];
-                overlay.strokeRect(r.x, r.y, r.w, r.h, border, ch.tally != 0 ? tallyColour(ch.tally) : Rgba{40, 48, 60, 255});
-                if (ch.controlled)
-                {
-                    // Controlled: an outline inside the tally border, thicker on the primary.
-                    int const thickness = ch.primary ? scaled(10, s, 4) : scaled(4, s, 2);
-                    overlay.strokeRect(r.x + border, r.y + border, r.w - 2 * border, r.h - 2 * border, thickness, {250, 204, 21, 255});
-                }
-                int const size = std::max(8, std::min(scaled(28, s, 8), r.h / 14));
-                int const bar = size * 3 / 2;
-                int const inset = border + (ch.controlled && ch.primary ? scaled(10, s, 4) : scaled(4, s, 2));
-                int const barY = r.y + r.h - inset - bar;
-                overlay.fillRect(r.x + inset, barY, r.w - 2 * inset, bar, {0, 0, 0, 170});
-                int const tcWidth = overlay.textWidth(ch.timecode, size);
-                barText(overlay, r.x + r.w - inset - pad - tcWidth, barY, bar, ch.timecode, size, {255, 255, 255, 255});
-                barText(overlay, r.x + inset + pad, barY, bar, fitText(overlay, ch.label, size, r.w - 2 * inset - 3 * pad - tcWidth), size, {255, 255, 255, 255});
-                // State and speed, top left.
-                auto const text = stateText(ch.state, ch.speed);
-                int const badgeWidth = overlay.textWidth(text, size) + 2 * pad;
-                overlay.fillRect(r.x + inset + pad, r.y + inset + pad, badgeWidth, bar, stateColour(ch.state));
-                barText(overlay, r.x + inset + 2 * pad, r.y + inset + pad, bar, text, size, {255, 255, 255, 255});
-                continue;
-            }
-            if (camera >= state.cameras.size())
-            {
-                continue;
-            }
-            auto const& cam = state.cameras[camera++];
-            int const thin = scaled(2, s, 2);
-            overlay.strokeRect(r.x, r.y, r.w, r.h, thin, {40, 48, 60, 255});
-            int const size = std::max(8, std::min(scaled(22, s, 8), r.h / 10));
-            int const bar = size * 3 / 2;
-            int const small = std::max(2, pad / 2);
-            int const barY = r.y + r.h - thin - bar;
-            overlay.fillRect(r.x + thin, barY, r.w - 2 * thin, bar, {0, 0, 0, 170});
-            // The camera's colour swatch, its label, and the timecode of the frame shown.
-            int const swatch = size * 2 / 3;
-            overlay.fillRect(r.x + thin + small, barY + (bar - swatch) / 2, swatch, swatch, parseHexColor(cam.colour, {59, 130, 246, 255}));
-            int const tcWidth = cam.found ? overlay.textWidth(cam.timecode, size) : 0;
-            if (cam.found)
-            {
-                barText(overlay, r.x + r.w - thin - small - tcWidth, barY, bar, cam.timecode, size, {255, 255, 255, 255});
-            }
-            int const labelX = r.x + thin + 2 * small + swatch;
-            barText(overlay, labelX, barY, bar, fitText(overlay, cam.label, size, r.x + r.w - thin - 2 * small - tcWidth - labelX), size, {255, 255, 255, 255});
-            if (!cam.found)
-            {
-                int const big = std::max(8, size * 3 / 2);
-                std::string const none = "NO FRAME";
-                overlay.text(r.x + (r.w - overlay.textWidth(none, big)) / 2, r.y + (r.h - bar - big) / 2, none, big, {200, 200, 200, 255});
-            }
-            // A strip for every channel showing this camera, in the channel's colour (red while its tally is red).
-            if (!cam.on.empty())
-            {
-                int const strip = std::max(6, size);
-                int const count = static_cast<int>(cam.on.size());
-                int const segment = (r.w - 2 * thin) / count;
-                for (int i = 0; i < count; ++i)
-                {
-                    auto const& on = cam.on[static_cast<std::size_t>(i)];
-                    int const x = r.x + thin + i * segment;
-                    overlay.fillRect(x, r.y + thin, segment - (i + 1 < count ? thin : 0), strip, on.red ? tallyColour(1) : multiviewChannelColour(on.channel));
-                    // The label taken with the state, under the engine lock (an import may change it).
-                    auto const& label = on.label;
-                    int const textSize = std::max(8, strip * 3 / 4);
-                    barText(overlay, x + small, r.y + thin, strip, fitText(overlay, label, textSize, segment - 2 * small), textSize, {0, 0, 0, 255});
-                }
-            }
+            it = widths_.emplace(key, overlay_.textWidth(text, size)).first;
         }
-    });
-    prepareOverlay(overlay_, prepared_);
-    ++counts_.overlays;
-    return true;
+        return it->second;
+    };
+    Rgba const white{255, 255, 255, 255};
+    Rgba const band{24, 30, 38, 255};
+
+    // Header: the operator and the channel it follows (left), its state, speed and the position (right).
+    {
+        auto const& header = layout_.header;
+        int const size = scaled(30, s, 8);
+        std::string const left = state.label + dot + "FOLLOWING " + state.followLabel;
+        std::string const right = stateText(state.state, state.speed) + "  " + formatTimecode(state.positionNs, cfg.format.rateNum, cfg.format.rateDen);
+        int const rightW = std::min(header.w / 2, measure("PLAY -200%  " + widestTc, size) + 2 * pad) & ~1;
+        TileRect const leftRect{header.x, header.y, header.w - rightW, header.h};
+        TileRect const rightRect{header.x + header.w - rightW, header.y, rightW, header.h};
+        out.push_back({leftRect, "hl" + left, [=](Overlay& o) {
+                           o.fillRect(leftRect.x, leftRect.y, leftRect.w, leftRect.h, {14, 18, 24, 255});
+                           barText(o, leftRect.x + pad, leftRect.y, leftRect.h, fitText(o, left, size, leftRect.w - 2 * pad), size, white);
+                       }});
+        out.push_back({rightRect, "hr" + right, [=](Overlay& o) {
+                           o.fillRect(rightRect.x, rightRect.y, rightRect.w, rightRect.h, {14, 18, 24, 255});
+                           int const w = o.textWidth(right, size);
+                           barText(o, rightRect.x + rightRect.w - pad - w, rightRect.y, rightRect.h, right, size, white);
+                       }});
+    }
+
+    std::size_t channel = 0;
+    std::size_t camera = 0;
+    for (auto const& tile : layout_.tiles)
+    {
+        auto const r = rectOf(tile.rect);
+        auto const c = rectOf(tile.caption);
+        if (tile.kind == "channel")
+        {
+            if (channel >= state.channels.size())
+            {
+                continue;
+            }
+            auto const ch = state.channels[channel++];
+            // The frame: a thin border between tiles, the tally replaces it; controlled, an outline inside it (thicker
+            // on the primary).
+            int const border = scaled(6, s, 2);
+            out.push_back({r, "f" + std::to_string(ch.tally) + (ch.controlled ? "c" : "") + (ch.primary ? "p" : ""), [=](Overlay& o) {
+                               o.strokeRect(r.x, r.y, r.w, r.h, border, ch.tally != 0 ? tallyColour(ch.tally) : Rgba{40, 48, 60, 255});
+                               if (ch.controlled)
+                               {
+                                   int const thickness = ch.primary ? scaled(10, s, 4) : scaled(4, s, 2);
+                                   o.strokeRect(r.x + border, r.y + border, r.w - 2 * border, r.h - 2 * border, thickness, {250, 204, 21, 255});
+                               }
+                           }});
+            if (c.h <= 0)
+            {
+                continue;
+            }
+            // The caption under the picture: state and speed, the label; the timecode of its last grain on the right.
+            int const size = std::max(8, std::min(scaled(28, s, 8), c.h * 2 / 3));
+            int const tcW = std::min(c.w / 2, measure(widestTc, size) + 2 * pad) & ~1;
+            TileRect const tcRect{c.x + c.w - tcW, c.y, tcW, c.h};
+            auto const text = stateText(ch.state, ch.speed);
+            out.push_back({c, "c" + ch.label + '|' + ch.state + '|' + text, [=](Overlay& o) {
+                               o.fillRect(c.x, c.y, c.w, c.h, band);
+                               int const badgeH = std::min(c.h - 4, size * 4 / 3);
+                               int const badgeW = o.textWidth(text, size) + 2 * pad;
+                               int const badgeY = c.y + (c.h - badgeH) / 2;
+                               o.fillRect(c.x + pad / 2, badgeY, badgeW, badgeH, stateColour(ch.state));
+                               barText(o, c.x + pad / 2 + pad, badgeY, badgeH, text, size, white);
+                               int const labelX = c.x + pad / 2 + badgeW + pad;
+                               barText(o, labelX, c.y, c.h, fitText(o, ch.label, size, tcRect.x - labelX - pad), size, white);
+                           }});
+            out.push_back({tcRect, "t" + ch.timecode, [=](Overlay& o) {
+                               o.fillRect(tcRect.x, tcRect.y, tcRect.w, tcRect.h, band);
+                               int const w = o.textWidth(ch.timecode, size);
+                               barText(o, tcRect.x + tcRect.w - pad - w, tcRect.y, tcRect.h, ch.timecode, size, white);
+                           }});
+            continue;
+        }
+        if (camera >= state.cameras.size())
+        {
+            continue;
+        }
+        auto const cam = state.cameras[camera++];
+        int const thin = scaled(2, s, 2);
+        int const size = std::max(8, std::min(scaled(22, s, 8), (c.h > 0 ? c.h : r.h / 7) * 2 / 3));
+        // The frame: a thin border, NO FRAME across the middle when the camera has none at the position.
+        out.push_back({r, std::string("f") + (cam.found ? "1" : "0"), [=](Overlay& o) {
+                           o.strokeRect(r.x, r.y, r.w, r.h, thin, {40, 48, 60, 255});
+                           if (!cam.found)
+                           {
+                               int const big = std::max(8, size * 3 / 2);
+                               std::string const none = "NO FRAME";
+                               o.text(r.x + (r.w - o.textWidth(none, big)) / 2, r.y + (r.h - big) / 2, none, big, {200, 200, 200, 255});
+                           }
+                       }});
+        // The strip band above the picture: a segment for every channel showing this camera, in the channel's colour
+        // (red while its tally is red), with the channel's label (taken with the state, under the engine lock).
+        if (tile.strip.h > 0)
+        {
+            auto const t = rectOf(tile.strip);
+            std::string key = "s";
+            for (auto const& on : cam.on)
+            {
+                key += std::to_string(on.channel) + ':' + on.label + ':' + (on.red ? "r" : "") + ',';
+            }
+            out.push_back({t, key, [=](Overlay& o) {
+                               int const count = static_cast<int>(cam.on.size());
+                               if (count == 0)
+                               {
+                                   return;
+                               }
+                               int const gap = thin;
+                               int const segment = t.w / count;
+                               int const textSize = std::max(8, t.h * 3 / 4);
+                               for (int i = 0; i < count; ++i)
+                               {
+                                   auto const& on = cam.on[static_cast<std::size_t>(i)];
+                                   int const x = t.x + i * segment;
+                                   int const w = segment - (i + 1 < count ? gap : 0);
+                                   o.fillRect(x, t.y, w, t.h - gap, on.red ? tallyColour(1) : multiviewChannelColour(on.channel));
+                                   barText(o, x + pad / 2, t.y, t.h - gap, fitText(o, on.label, textSize, w - pad), textSize, {0, 0, 0, 255});
+                               }
+                           }});
+        }
+        if (c.h <= 0)
+        {
+            continue;
+        }
+        // The caption under the picture: the camera's colour swatch and label; the timecode of the frame shown.
+        int const tcW = std::min(c.w / 2, measure(widestTc, size) + pad) & ~1;
+        TileRect const tcRect{c.x + c.w - tcW, c.y, tcW, c.h};
+        out.push_back({c, "c" + cam.label + '|' + cam.colour, [=](Overlay& o) {
+                           o.fillRect(c.x, c.y, c.w, c.h, band);
+                           int const small = std::max(2, pad / 2);
+                           int const swatch = size * 2 / 3;
+                           o.fillRect(c.x + small, c.y + (c.h - swatch) / 2, swatch, swatch, parseHexColor(cam.colour, {59, 130, 246, 255}));
+                           int const labelX = c.x + 2 * small + swatch;
+                           barText(o, labelX, c.y, c.h, fitText(o, cam.label, size, tcRect.x - labelX - small), size, white);
+                       }});
+        out.push_back({tcRect, "t" + (cam.found ? cam.timecode : std::string{}), [=](Overlay& o) {
+                           o.fillRect(tcRect.x, tcRect.y, tcRect.w, tcRect.h, band);
+                           if (cam.found)
+                           {
+                               int const small = std::max(2, pad / 2);
+                               barText(o, tcRect.x + tcRect.w - small - o.textWidth(cam.timecode, size), tcRect.y, tcRect.h, cam.timecode, size, white);
+                           }
+                       }});
+    }
+    return out;
+}
+
+void MultiviewComposer::updateOverlay(MultiviewState const& state, std::vector<TileRect>& dirty)
+{
+    auto const list = regions(state);
+    if (regionKeys_.size() != list.size())
+    {
+        // Another set of regions (a channel or camera came or went from the state): everything is drawn again.
+        regionKeys_.assign(list.size(), std::string{});
+        drawOverlay(overlay_, [](Overlay&) {});
+    }
+    auto const overlaps = [](TileRect const& a, TileRect const& b) {
+        return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    };
+    std::vector<TileRect> drawn;
+    for (std::size_t i = 0; i < list.size(); ++i)
+    {
+        auto const& region = list[i];
+        // Drawn again when its text changed, or when a region drawn before it cleared part of it.
+        bool redraw = region.key != regionKeys_[i] || regionKeys_[i].empty();
+        for (std::size_t k = 0; !redraw && k < drawn.size(); ++k)
+        {
+            redraw = overlaps(drawn[k], region.rect);
+        }
+        if (!redraw)
+        {
+            continue;
+        }
+        regionKeys_[i] = region.key;
+        auto const& r = region.rect;
+        drawOverlayRegion(overlay_, r.x, r.y, r.w, r.h, region.draw);
+        prepareOverlayRect(overlay_, prepared_, r.x, r.y, r.w, r.h);
+        drawn.push_back(r);
+        dirty.push_back(r);
+        ++counts_.overlays;
+    }
 }
 } // namespace replay

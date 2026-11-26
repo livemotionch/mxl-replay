@@ -73,11 +73,14 @@ live delay).
 
 ## 3. Composer and sender (per operator with `OP<n>_MULTIVIEW`)
 
-- One v210 picture at the house raster, composed on its own thread on its own output grid (as a channel's
-  playout; nobody waits for it, it waits for nobody), written each house grain.
+- One v210 picture at the house raster, written each house grain by an output thread on its own grid (as a
+  channel's playout; nobody waits for it, it waits for nobody). Composing runs apart on a lower-priority
+  composer thread (and a few workers) at the tile rate; the output writes the latest finished picture, so a
+  slow compose only shows a picture longer. Only changed tiles and overlay regions are drawn and packed.
 - Layout (`multiviewLayout`, pure, tested): header strip; the operator's channels on top (two at 960×540
-  in 1080), the cameras below (four a row at 480×270 for ≤4 cameras; more cameras smaller tiles); even
-  edges; scaled for 720p/2160p rasters. `GET /api/v1/operators/{o}/multiview/layout` lists tiles
+  in 1080) with a caption band under each, the cameras below (four a row at 480×270 for ≤4 cameras; more
+  cameras smaller tiles) with a strip band above and a caption band under each; the lines left over shared
+  evenly between the rows; even edges; scaled for 720p/2160p rasters. `GET /api/v1/operators/{o}/multiview/layout` lists tiles
   (`kind` channel|camera, `index`, x,y,w,h, canvas size) for click mapping.
 - Channel tiles: scaled from the channel's last output picture (`lastV210`), nothing decoded again. The picture is
   a `shared_ptr` replaced each grain and never written into: the composer takes a reference under the engine lock
@@ -103,7 +106,8 @@ live delay).
   picture, cached ~150 ms, 1280 wide). WebRTC mode: not added to the mosaic in this version (route the
   sender into mxl-webrtc-monitor for full motion); recorded as a later step.
 - Metrics: `multiview_tiles_total{operator,result=drawn|repeat|missing}`,
-  `multiview_compose_seconds{operator}` histogram, `multiview_late_total{operator}`.
+  `multiview_compose_seconds{operator}` histogram, `multiview_late_total{operator}`,
+  `multiview_compose_skipped_total{operator}`.
 - The composer runs and the sender exists only with `OP<n>_MULTIVIEW=true`. Without it nothing is
   composed and the multiview preview answers 404 (the status `multiview` object is still there).
 

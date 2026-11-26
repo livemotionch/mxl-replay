@@ -271,9 +271,12 @@ int main(int argc, char** argv)
                 }
             });
         }
-        // The composers' threads start after the channels'.
+        // The composers' threads start after the channels'. Two per operator: its composer composes on the tile grid
+        // at a lower CPU priority (MultiviewComposer::run); its output thread writes the latest finished picture on
+        // every house grain and never waits for a compose (a slow compose only repeats a picture).
         for (auto& owned : composers)
         {
+            playout.emplace_back([composer = owned.get()] { composer->run(gStop); });
             playout.emplace_back([&engine, &bridge, composer = owned.get()] {
                 auto const op = composer->op();
                 pthread_setname_np(pthread_self(), ("rp-mv-" + std::to_string(op)).c_str());
@@ -295,7 +298,7 @@ int main(int argc, char** argv)
                                                                 {"jumped_grains", std::to_string(grid.lastJump)}});
                     }
                     auto const tai = replay::indexToTimestamp(num, den, index);
-                    bridge.publishMultiview(op, composer->compose(tai), tai);
+                    bridge.publishMultiview(op, *composer->latest(), tai);
                     auto const wait = static_cast<std::int64_t>(replay::indexToTimestamp(num, den, grid.next)) - static_cast<std::int64_t>(replay::taiNowNs());
                     if (wait > 0)
                     {

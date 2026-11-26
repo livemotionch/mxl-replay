@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 #ifdef REPLAY_WITH_BLEND2D
 #include <blend2d/blend2d.h>
@@ -33,6 +34,10 @@ int clampByte(int v)
 void plot(Overlay& overlay, int x, int y, Rgba color)
 {
     if (x < 0 || y < 0 || x >= overlay.width || y >= overlay.height || color.a == 0)
+    {
+        return;
+    }
+    if (overlay.clipX0 >= 0 && (x < overlay.clipX0 || x >= overlay.clipX1 || y < overlay.clipY0 || y >= overlay.clipY1))
     {
         return;
     }
@@ -70,7 +75,25 @@ BLFontFace const& dejavuFace()
     return face;
 }
 
-void copyPremultipliedBgra(BLImage const& image, Overlay& overlay)
+// The face at a pixel size, made once per thread and size (a BLFont is not shared between threads).
+BLFont const* dejavuFont(int pixelSize)
+{
+    thread_local std::map<int, BLFont> fonts;
+    if (auto const it = fonts.find(pixelSize); it != fonts.end())
+    {
+        return &it->second;
+    }
+    auto const& face = dejavuFace();
+    BLFont font;
+    if (!face.is_valid() || font.create_from_face(face, static_cast<float>(pixelSize)) != BL_SUCCESS)
+    {
+        return nullptr;
+    }
+    return &fonts.emplace(pixelSize, std::move(font)).first->second;
+}
+
+// The rectangle x, y, w, h (inside the image) of the premultiplied image into the straight layer.
+void copyPremultipliedBgra(BLImage const& image, Overlay& overlay, int x0, int y0, int w, int h)
 {
     BLImageData data;
     if (image.get_data(&data) != BL_SUCCESS || data.pixel_data == nullptr || data.stride < 0)
@@ -78,11 +101,11 @@ void copyPremultipliedBgra(BLImage const& image, Overlay& overlay)
         return;
     }
     auto const* base = static_cast<unsigned char const*>(data.pixel_data);
-    for (int y = 0; y < overlay.height; ++y)
+    for (int y = y0; y < y0 + h; ++y)
     {
-        auto const* src = base + static_cast<std::ptrdiff_t>(y) * data.stride;
-        auto* dst = overlay.rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(overlay.width) * 4u;
-        for (int x = 0; x < overlay.width; ++x)
+        auto const* src = base + static_cast<std::ptrdiff_t>(y) * data.stride + static_cast<std::ptrdiff_t>(x0) * 4;
+        auto* dst = overlay.rgba.data() + (static_cast<std::size_t>(y) * static_cast<std::size_t>(overlay.width) + static_cast<std::size_t>(x0)) * 4u;
+        for (int x = 0; x < w; ++x)
         {
             unsigned const b = src[0];
             unsigned const g = src[1];
@@ -237,13 +260,11 @@ void Overlay::text(int x, int y, std::string const& value, int pixelSize, Rgba c
 #ifdef REPLAY_WITH_BLEND2D
     if (auto* ctx = blendContext(*this))
     {
-        auto const& face = dejavuFace();
-        if (!value.empty() && pixelSize > 0 && color.a != 0 && face.is_valid())
+        if (!value.empty() && pixelSize > 0 && color.a != 0)
         {
-            BLFont font;
-            if (font.create_from_face(face, static_cast<float>(pixelSize)) == BL_SUCCESS)
+            if (auto const* font = dejavuFont(pixelSize))
             {
-                ctx->fill_utf8_text(BLPoint(static_cast<double>(x), static_cast<double>(y) + font.metrics().ascent), font, value.c_str(), value.size(),
+                ctx->fill_utf8_text(BLPoint(static_cast<double>(x), static_cast<double>(y) + font->metrics().ascent), *font, value.c_str(), value.size(),
                     blendColor(color));
             }
         }
@@ -288,14 +309,12 @@ int Overlay::textWidth(std::string const& value, int pixelSize) const
     }
 #ifdef REPLAY_WITH_BLEND2D
     // Measured with the font text() draws with, inside drawOverlay or not.
-    auto const& face = dejavuFace();
-    BLFont font;
-    if (face.is_valid() && font.create_from_face(face, static_cast<float>(pixelSize)) == BL_SUCCESS)
+    if (auto const* font = dejavuFont(pixelSize))
     {
         BLGlyphBuffer glyphs;
         glyphs.set_utf8_text(value.c_str(), value.size());
         BLTextMetrics metrics;
-        if (font.get_text_metrics(glyphs, metrics) == BL_SUCCESS)
+        if (font->get_text_metrics(glyphs, metrics) == BL_SUCCESS)
         {
             return static_cast<int>(std::lround(metrics.advance.x));
         }
@@ -308,13 +327,45 @@ int Overlay::textWidth(std::string const& value, int pixelSize) const
 
 void drawOverlay(Overlay& overlay, std::function<void(Overlay&)> const& draw)
 {
-#ifdef REPLAY_WITH_BLEND2D
-    BLImage image;
-    BLContext ctx;
-    if (overlay.width > 0 && overlay.height > 0 && image.create(overlay.width, overlay.height, BL_FORMAT_PRGB32) == BL_SUCCESS && ctx.begin(image) == BL_SUCCESS)
+    drawOverlayRegion(overlay, 0, 0, overlay.width, overlay.height, draw);
+}
+
+void drawOverlayRegion(Overlay& overlay, int x, int y, int w, int h, std::function<void(Overlay&)> const& draw)
+{
+    int const x0 = std::clamp(x, 0, overlay.width);
+    int const y0 = std::clamp(y, 0, overlay.height);
+    int const x1 = std::clamp(x + w, 0, overlay.width);
+    int const y1 = std::clamp(y + h, 0, overlay.height);
+    if (x1 <= x0 || y1 <= y0)
     {
-        // A new image is uninitialized. Clear before drawing so untouched pixels stay transparent.
-        ctx.clear_all();
+        return;
+    }
+#ifdef REPLAY_WITH_BLEND2D
+    auto* image = static_cast<BLImage*>(overlay.blImage.get());
+    if (image == nullptr || image->width() != overlay.width || image->height() != overlay.height)
+    {
+        // Made once per size, transparent: a new image is not initialised.
+        auto made = std::make_shared<BLImage>();
+        BLContext clear;
+        if (made->create(overlay.width, overlay.height, BL_FORMAT_PRGB32) != BL_SUCCESS || clear.begin(*made) != BL_SUCCESS)
+        {
+            overlay.blImage.reset();
+            image = nullptr;
+        }
+        else
+        {
+            clear.clear_all();
+            clear.end();
+            overlay.blImage = made;
+            image = made.get();
+        }
+    }
+    BLContext ctx;
+    if (image != nullptr && ctx.begin(*image) == BL_SUCCESS)
+    {
+        BLRectI const rect(x0, y0, x1 - x0, y1 - y0);
+        ctx.clip_to_rect(rect);
+        ctx.clear_rect(rect);
         // ctx outlives every draw in this function and is cleared before return.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdangling-pointer"
@@ -323,13 +374,22 @@ void drawOverlay(Overlay& overlay, std::function<void(Overlay&)> const& draw)
         draw(overlay);
         ctx.end();
         overlay.blContext = nullptr;
-        // Every pixel is copied: the layer needs no clearing first.
-        copyPremultipliedBgra(image, overlay);
+        // Every pixel of the rectangle is copied: it needs no clearing first.
+        copyPremultipliedBgra(*image, overlay, x0, y0, x1 - x0, y1 - y0);
         return;
     }
 #endif
-    overlay.clear();
+    for (int row = y0; row < y1; ++row)
+    {
+        auto* line = overlay.rgba.data() + (static_cast<std::size_t>(row) * static_cast<std::size_t>(overlay.width) + static_cast<std::size_t>(x0)) * 4u;
+        std::memset(line, 0, static_cast<std::size_t>(x1 - x0) * 4u);
+    }
+    overlay.clipX0 = x0;
+    overlay.clipY0 = y0;
+    overlay.clipX1 = x1;
+    overlay.clipY1 = y1;
     draw(overlay);
+    overlay.clipX0 = overlay.clipY0 = overlay.clipX1 = overlay.clipY1 = -1;
 }
 
 bool overlayUsesBlend2d()
@@ -379,6 +439,110 @@ PreparedOverlay prepareOverlay(Overlay const& overlay)
     return out;
 }
 
+namespace
+{
+// The pairs [x0, x1) of line `y` (x0 even) converted: alpha everywhere, the colour where alpha is not 0.
+void prepareRow(Overlay const& overlay, PreparedOverlay& out, int y, int x0, int x1)
+{
+    int const width = overlay.width;
+    int const cw = width / 2;
+    auto const* row = overlay.rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u;
+    // An overlay has few colours: the last conversion is kept.
+    std::uint32_t lastLuma = 0xffffffffu;
+    std::uint16_t lumaValue = 0;
+    std::uint32_t lastChroma = 0xffffffffu;
+    std::uint16_t cbValue = 0;
+    std::uint16_t crValue = 0;
+    auto const rgbKey = [](std::uint8_t const* px) { return static_cast<std::uint32_t>(px[0]) | (static_cast<std::uint32_t>(px[1]) << 8) | (static_cast<std::uint32_t>(px[2]) << 16); };
+    for (int x = x0 & ~1; x < x1; x += 2)
+    {
+        auto const* px = row + static_cast<std::size_t>(x) * 4u;
+        auto const* nx = x + 1 < width ? px + 4 : px;
+        int const a0 = px[3];
+        int const a1 = x + 1 < width ? nx[3] : 0;
+        auto const i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
+        auto const c = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x / 2);
+        out.a[i] = static_cast<std::uint8_t>(a0);
+        if (x + 1 < width)
+        {
+            out.a[i + 1] = static_cast<std::uint8_t>(a1);
+        }
+        if (a0 == 0 && a1 == 0)
+        {
+            if (x / 2 < cw)
+            {
+                out.ca[c] = 0;
+            }
+            continue;
+        }
+        for (int k = 0; k < 2 && x + k < width; ++k)
+        {
+            auto const* p = k == 0 ? px : nx;
+            if (p[3] == 0)
+            {
+                continue;
+            }
+            if (auto const key = rgbKey(p); key != lastLuma)
+            {
+                lastLuma = key;
+                lumaValue = luma10(p[0], p[1], p[2]);
+            }
+            out.y[i + static_cast<std::size_t>(k)] = lumaValue;
+        }
+        if (x / 2 < cw)
+        {
+            // The pair's chroma: the mean of its two pixels, weighted by alpha (a transparent neighbour's colour does
+            // not bleed in).
+            int const total = a0 + a1;
+            out.ca[c] = static_cast<std::uint8_t>(total / 2);
+            std::uint8_t mixed[3];
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                mixed[ch] = static_cast<std::uint8_t>((px[ch] * a0 + nx[ch] * a1) / total);
+            }
+            if (auto const key = rgbKey(mixed); key != lastChroma)
+            {
+                lastChroma = key;
+                chroma10(mixed[0], mixed[1], mixed[2], cbValue, crValue);
+            }
+            out.cb[c] = cbValue;
+            out.cr[c] = crValue;
+        }
+    }
+}
+
+// The runs of line `y` with something to blend, from the converted alpha. A pair at a time: both share the chroma
+// sample, so a run starts and ends on a pair.
+void rowSpans(PreparedOverlay& out, int y)
+{
+    int const width = out.width;
+    auto const* alpha = out.a.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+    auto& spans = out.spans[static_cast<std::size_t>(y)];
+    spans.clear();
+    int spanStart = -1;
+    for (int x = 0; x < width; x += 2)
+    {
+        bool const empty = alpha[x] == 0 && (x + 1 >= width || alpha[x + 1] == 0);
+        if (empty)
+        {
+            if (spanStart >= 0)
+            {
+                spans.emplace_back(spanStart, x);
+                spanStart = -1;
+            }
+        }
+        else if (spanStart < 0)
+        {
+            spanStart = x;
+        }
+    }
+    if (spanStart >= 0)
+    {
+        spans.emplace_back(spanStart, width);
+    }
+}
+} // namespace
+
 void prepareOverlay(Overlay const& overlay, PreparedOverlay& out)
 {
     int const width = overlay.width;
@@ -391,88 +555,36 @@ void prepareOverlay(Overlay const& overlay, PreparedOverlay& out)
     out.width = width;
     out.height = height;
     int const cw = width / 2;
-    // Only the samples inside the spans are read, and every one of those is written below: the buffers are not cleared.
+    // Only the samples inside the spans are read, and every one of those is written below: the colour buffers are not
+    // cleared.
     out.y.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
     out.a.resize(out.y.size());
     out.cb.resize(static_cast<std::size_t>(cw) * static_cast<std::size_t>(height));
     out.cr.resize(out.cb.size());
     out.ca.resize(out.cb.size());
     out.spans.resize(static_cast<std::size_t>(height));
-    auto const stride = static_cast<std::size_t>(width) * 4u;
-    // An overlay has few colours: the last conversion is kept.
-    std::uint32_t lastLuma = 0xffffffffu;
-    std::uint16_t lumaValue = 0;
-    std::uint32_t lastChroma = 0xffffffffu;
-    std::uint16_t cbValue = 0;
-    std::uint16_t crValue = 0;
-    auto const rgbKey = [](std::uint8_t const* px) { return static_cast<std::uint32_t>(px[0]) | (static_cast<std::uint32_t>(px[1]) << 8) | (static_cast<std::uint32_t>(px[2]) << 16); };
     for (int y = 0; y < height; ++y)
     {
-        auto const* row = overlay.rgba.data() + static_cast<std::size_t>(y) * stride;
-        auto& spans = out.spans[static_cast<std::size_t>(y)];
-        spans.clear();
-        int spanStart = -1;
-        // A pair of pixels at a time: both share the chroma sample, so a span starts and ends on a pair.
-        for (int x = 0; x < width; x += 2)
-        {
-            auto const* px = row + static_cast<std::size_t>(x) * 4u;
-            auto const* nx = x + 1 < width ? px + 4 : px;
-            int const a0 = px[3];
-            int const a1 = x + 1 < width ? nx[3] : 0;
-            if (a0 == 0 && a1 == 0)
-            {
-                if (spanStart >= 0)
-                {
-                    spans.emplace_back(spanStart, x);
-                    spanStart = -1;
-                }
-                continue;
-            }
-            if (spanStart < 0)
-            {
-                spanStart = x;
-            }
-            auto const i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
-            for (int k = 0; k < 2 && x + k < width; ++k)
-            {
-                auto const* p = k == 0 ? px : nx;
-                out.a[i + static_cast<std::size_t>(k)] = p[3];
-                if (p[3] == 0)
-                {
-                    continue;
-                }
-                if (auto const key = rgbKey(p); key != lastLuma)
-                {
-                    lastLuma = key;
-                    lumaValue = luma10(p[0], p[1], p[2]);
-                }
-                out.y[i + static_cast<std::size_t>(k)] = lumaValue;
-            }
-            if (x / 2 < cw)
-            {
-                // The pair's chroma: the mean of its two pixels, weighted by alpha (a transparent neighbour's colour does
-                // not bleed in).
-                int const total = a0 + a1;
-                auto const c = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw) + static_cast<std::size_t>(x / 2);
-                out.ca[c] = static_cast<std::uint8_t>(total / 2);
-                std::uint8_t mixed[3];
-                for (int ch = 0; ch < 3; ++ch)
-                {
-                    mixed[ch] = static_cast<std::uint8_t>((px[ch] * a0 + nx[ch] * a1) / total);
-                }
-                if (auto const key = rgbKey(mixed); key != lastChroma)
-                {
-                    lastChroma = key;
-                    chroma10(mixed[0], mixed[1], mixed[2], cbValue, crValue);
-                }
-                out.cb[c] = cbValue;
-                out.cr[c] = crValue;
-            }
-        }
-        if (spanStart >= 0)
-        {
-            spans.emplace_back(spanStart, width);
-        }
+        prepareRow(overlay, out, y, 0, width);
+        rowSpans(out, y);
+    }
+}
+
+void prepareOverlayRect(Overlay const& overlay, PreparedOverlay& out, int x, int y, int w, int h)
+{
+    if (out.width != overlay.width || out.height != overlay.height || out.a.size() != static_cast<std::size_t>(overlay.width) * static_cast<std::size_t>(overlay.height))
+    {
+        prepareOverlay(overlay, out);
+        return;
+    }
+    int const x0 = std::clamp(x, 0, overlay.width) & ~1;
+    int const x1 = std::clamp(x + w, 0, overlay.width);
+    int const y0 = std::clamp(y, 0, overlay.height);
+    int const y1 = std::clamp(y + h, 0, overlay.height);
+    for (int row = y0; row < y1; ++row)
+    {
+        prepareRow(overlay, out, row, x0, x1);
+        rowSpans(out, row);
     }
 }
 
@@ -481,8 +593,13 @@ namespace
 // One line of 10-bit samples into v210, the line's padding zero.
 void packLine(std::uint16_t const* y, std::uint16_t const* cb, std::uint16_t const* cr, int width, std::uint8_t* line, int rowBytes)
 {
-    std::memset(line, 0, static_cast<std::size_t>(rowBytes));
     int const groups = width / 6;
+    // The padding after the groups written is zero.
+    auto const written = static_cast<std::size_t>(groups + (width % 6 != 0 ? 1 : 0)) * 16u;
+    if (static_cast<std::size_t>(rowBytes) > written)
+    {
+        std::memset(line + written, 0, static_cast<std::size_t>(rowBytes) - written);
+    }
     auto* words = line;
     for (int g = 0; g < groups; ++g, y += 6, cb += 3, cr += 3, words += 16)
     {
@@ -521,6 +638,11 @@ void packLine(std::uint16_t const* y, std::uint16_t const* cb, std::uint16_t con
 
 void packV210WithOverlay(Frame10 const& base, PreparedOverlay const* overlay, std::uint8_t* v210, int rowBytes)
 {
+    packV210RectWithOverlay(base, overlay, v210, 0, 0, base.width, base.height, rowBytes);
+}
+
+void packV210RectWithOverlay(Frame10 const& base, PreparedOverlay const* overlay, std::uint8_t* v210, int x, int y, int w, int h, int rowBytes)
+{
     if (rowBytes <= 0)
     {
         rowBytes = static_cast<int>(v210RowBytes(base.width));
@@ -529,54 +651,85 @@ void packV210WithOverlay(Frame10 const& base, PreparedOverlay const* overlay, st
     {
         overlay = nullptr;
     }
-    int const cw = base.width / 2;
-    // One line at a time: the overlay's runs are blended into a copy of the line, then packed.
-    std::vector<std::uint16_t> lineY(static_cast<std::size_t>(base.width));
-    std::vector<std::uint16_t> lineCb(static_cast<std::size_t>(cw) + 3);
-    std::vector<std::uint16_t> lineCr(static_cast<std::size_t>(cw) + 3);
-    for (int y = 0; y < base.height; ++y)
+    // Whole v210 groups: from the group of the first pixel to the end of the group of the last.
+    int const gx0 = std::clamp(x, 0, base.width) / 6 * 6;
+    int const gx1 = std::min(base.width, (std::clamp(x + w, 0, base.width) + 5) / 6 * 6);
+    int const y0 = std::clamp(y, 0, base.height);
+    int const y1 = std::clamp(y + h, 0, base.height);
+    if (gx1 <= gx0 || y1 <= y0)
     {
-        auto const rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(base.width);
-        auto const chromaOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(cw);
-        auto const* srcY = base.y.data() + rowOffset;
-        auto const* srcCb = base.cb.data() + chromaOffset;
-        auto const* srcCr = base.cr.data() + chromaOffset;
-        auto* line = v210 + static_cast<std::size_t>(y) * static_cast<std::size_t>(rowBytes);
-        auto const* spans = overlay != nullptr ? &overlay->spans[static_cast<std::size_t>(y)] : nullptr;
-        if (spans == nullptr || spans->empty())
+        return;
+    }
+    int const count = gx1 - gx0;
+    int const cw = base.width / 2;
+    // The bytes of the groups written; to the end of the line (its padding) when they reach the last pixel.
+    auto const offset = static_cast<std::size_t>(gx0 / 6) * 16u;
+    int const bytes = gx1 == base.width ? rowBytes - static_cast<int>(offset) : count / 6 * 16;
+    // One line at a time: the overlay's runs are blended into a copy of the line, then packed.
+    thread_local std::vector<std::uint16_t> lineY;
+    thread_local std::vector<std::uint16_t> lineCb;
+    thread_local std::vector<std::uint16_t> lineCr;
+    lineY.resize(static_cast<std::size_t>(count));
+    lineCb.resize(static_cast<std::size_t>(count / 2) + 3);
+    lineCr.resize(lineCb.size());
+    for (int row = y0; row < y1; ++row)
+    {
+        auto const rowOffset = static_cast<std::size_t>(row) * static_cast<std::size_t>(base.width);
+        auto const chromaOffset = static_cast<std::size_t>(row) * static_cast<std::size_t>(cw);
+        auto const* srcY = base.y.data() + rowOffset + static_cast<std::size_t>(gx0);
+        auto const* srcCb = base.cb.data() + chromaOffset + static_cast<std::size_t>(gx0 / 2);
+        auto const* srcCr = base.cr.data() + chromaOffset + static_cast<std::size_t>(gx0 / 2);
+        auto* line = v210 + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes) + offset;
+        auto const* spans = overlay != nullptr ? &overlay->spans[static_cast<std::size_t>(row)] : nullptr;
+        bool blended = false;
+        if (spans != nullptr)
         {
-            packLine(srcY, srcCb, srcCr, base.width, line, rowBytes);
-            continue;
-        }
-        std::memcpy(lineY.data(), srcY, static_cast<std::size_t>(base.width) * 2u);
-        std::memcpy(lineCb.data(), srcCb, static_cast<std::size_t>(cw) * 2u);
-        std::memcpy(lineCr.data(), srcCr, static_cast<std::size_t>(cw) * 2u);
-        for (auto const& [x0, x1] : *spans)
-        {
-            for (int x = x0; x < x1; ++x)
+            for (auto const& [s0, s1] : *spans)
             {
-                auto const i = rowOffset + static_cast<std::size_t>(x);
-                int const a = overlay->a[i];
-                if (a != 0)
+                int const from = std::max(s0, gx0);
+                int const to = std::min(s1, gx1);
+                if (from >= to)
                 {
-                    auto& dstY = lineY[static_cast<std::size_t>(x)];
-                    dstY = static_cast<std::uint16_t>((overlay->y[i] * a + dstY * (255 - a) + 127) / 255);
+                    continue;
                 }
-                if ((x & 1) == 0 && x / 2 < cw)
+                if (!blended)
                 {
-                    auto const c = chromaOffset + static_cast<std::size_t>(x / 2);
-                    int const a2 = overlay->ca[c];
-                    if (a2 != 0)
+                    blended = true;
+                    std::memcpy(lineY.data(), srcY, static_cast<std::size_t>(count) * 2u);
+                    std::memcpy(lineCb.data(), srcCb, static_cast<std::size_t>(count / 2) * 2u);
+                    std::memcpy(lineCr.data(), srcCr, static_cast<std::size_t>(count / 2) * 2u);
+                }
+                for (int px = from; px < to; ++px)
+                {
+                    auto const i = rowOffset + static_cast<std::size_t>(px);
+                    int const a = overlay->a[i];
+                    if (a != 0)
                     {
-                        auto& dstCb = lineCb[static_cast<std::size_t>(x / 2)];
-                        auto& dstCr = lineCr[static_cast<std::size_t>(x / 2)];
-                        dstCb = static_cast<std::uint16_t>((overlay->cb[c] * a2 + dstCb * (255 - a2) + 127) / 255);
-                        dstCr = static_cast<std::uint16_t>((overlay->cr[c] * a2 + dstCr * (255 - a2) + 127) / 255);
+                        auto& dstY = lineY[static_cast<std::size_t>(px - gx0)];
+                        dstY = static_cast<std::uint16_t>((overlay->y[i] * a + dstY * (255 - a) + 127) / 255);
+                    }
+                    if ((px & 1) == 0 && px / 2 < cw)
+                    {
+                        auto const c = chromaOffset + static_cast<std::size_t>(px / 2);
+                        int const a2 = overlay->ca[c];
+                        if (a2 != 0)
+                        {
+                            auto const k = static_cast<std::size_t>((px - gx0) / 2);
+                            lineCb[k] = static_cast<std::uint16_t>((overlay->cb[c] * a2 + lineCb[k] * (255 - a2) + 127) / 255);
+                            lineCr[k] = static_cast<std::uint16_t>((overlay->cr[c] * a2 + lineCr[k] * (255 - a2) + 127) / 255);
+                        }
                     }
                 }
             }
         }
-        packLine(lineY.data(), lineCb.data(), lineCr.data(), base.width, line, rowBytes);
+        if (blended)
+        {
+            packLine(lineY.data(), lineCb.data(), lineCr.data(), count, line, bytes);
+        }
+        else
+        {
+            packLine(srcY, srcCb, srcCr, count, line, bytes);
+        }
     }
 }
 } // namespace replay

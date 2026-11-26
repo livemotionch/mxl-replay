@@ -3,13 +3,18 @@
 #include "app/engine.hpp"
 #include "media/frame.hpp"
 #include "media/overlay.hpp"
+#include "media/scale.hpp"
 #include "playout/multiview.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -44,24 +49,64 @@ private:
     std::uint64_t decodes_ = 0;
 };
 
+// A few threads that run a compose's independent parts (tiles, bands of a tile, bands of the packing) beside the
+// composer's own thread, at its lower CPU priority (nice +10). With no threads, everything runs on the caller.
+class MultiviewWorkers
+{
+public:
+    MultiviewWorkers(int threads, std::string const& name);
+    ~MultiviewWorkers();
+    MultiviewWorkers(MultiviewWorkers const&) = delete;
+    MultiviewWorkers& operator=(MultiviewWorkers const&) = delete;
+    // Runs `meanwhile` on the calling thread, then helps with `jobs`; returns when every job is done.
+    void run(std::vector<std::function<void()>> const& jobs, std::function<void()> const& meanwhile = {});
+    [[nodiscard]] int threads() const { return static_cast<int>(threads_.size()); }
+
+private:
+    void loop();
+    // Takes and runs jobs until none is left; called with the lock held, returns with it held.
+    void work(std::unique_lock<std::mutex>& lock);
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable done_;
+    std::vector<std::function<void()>> const* jobs_ = nullptr;
+    std::size_t next_ = 0;
+    std::size_t finished_ = 0;
+    bool stop_ = false;
+    std::vector<std::thread> threads_;
+};
+
 // One operator's multiview picture (docs/plans/multiview.md §3): v210 at the house raster, the operator's channels and
-// every camera at the synced pick, with their overlays. Called by the operator's own output thread once per house
-// grain; it composes again on every mosaicStep-th grain (25/s at 50p) and gives the last picture in between. It takes
-// the engine lock only to take what it shows (Engine::multiviewState: the state and references to the channels' last
-// pictures, nothing copied): the compares, decodes, the scaling and the overlay run without it, so channel playout
-// never waits for it.
+// every camera at the synced pick, with their overlays. compose() runs on the operator's composer thread at the tile
+// rate (runMultiviewComposer); the operator's output thread writes latest() on every house grain and never waits for
+// a compose. A compose takes the engine lock only to take what it shows (Engine::multiviewState: the state and
+// references to the channels' last pictures, nothing copied): the compares, decodes, the scaling and the overlay run
+// without it, so channel playout never waits for it. Only what changed is drawn again: a tile whose picture changed,
+// an overlay region (header, a tile's frame, strip, caption or timecode) whose text changed; and only those rectangles
+// are packed into the new picture.
 class MultiviewComposer
 {
 public:
-    MultiviewComposer(Engine& engine, int op, MultiviewTileCache& cache);
+    // `workers`: threads beside the composer's own (-1: a quarter of the CPUs, at most 3).
+    MultiviewComposer(Engine& engine, int op, MultiviewTileCache& cache, int workers = -1);
+    ~MultiviewComposer();
 
-    // The picture for the house grain at `taiNs` (v210Size of the house raster), valid until the next call.
+    // Composes a picture from the state now and returns the latest picture (v210Size of the house raster), valid until
+    // the next call on this thread. `taiNs` is the tile grain it is for (not used for the content: the state is now's).
     std::vector<std::uint8_t> const& compose(std::uint64_t taiNs);
+    // The latest finished picture, from any thread: never written into again.
+    [[nodiscard]] std::shared_ptr<std::vector<std::uint8_t> const> latest() const;
     [[nodiscard]] MultiviewLayout const& layout() const { return layout_; }
     [[nodiscard]] int op() const { return op_; }
+    // House grains per tile refresh (mosaicStep: 2 at 50p).
+    [[nodiscard]] std::uint64_t step() const { return step_; }
+    // The operator's composer thread: composes on the tile grid (every step()-th house grain) until `stop`, at a lower
+    // CPU priority than the channels' playout (nice +10). A tile grain that begins while the last compose still runs
+    // is skipped (multiview_compose_skipped_total): the output repeats the last picture one tile period more.
+    void run(std::atomic<bool> const& stop);
 
-    // What the composes did (also in the metrics): tiles drawn, repeated (unchanged) and missing, overlays drawn,
-    // and pictures composed.
+    // What the composes did (also in the metrics): tiles drawn, repeated (unchanged) and missing, overlay regions
+    // drawn, pictures composed, and the lines of tiles and regions packed.
     struct Counts
     {
         std::uint64_t drawn = 0;
@@ -69,14 +114,26 @@ public:
         std::uint64_t missing = 0;
         std::uint64_t overlays = 0;
         std::uint64_t composes = 0;
+        std::uint64_t packedPixels = 0;
     };
     [[nodiscard]] Counts const& counts() const { return counts_; }
 
 private:
+    // One part of the overlay drawn on its own: drawn again (cleared and drawn clipped to `rect`) only when `key`
+    // changed, or a region before it that overlaps it was drawn again.
+    struct Region
+    {
+        TileRect rect;
+        std::string key;
+        std::function<void(Overlay&)> draw;
+    };
     void refresh();
-    // The overlay of `state`: drawn and prepared again only when its text changed.
-    bool updateOverlay(MultiviewState const& state);
+    // The overlay's regions for `state`.
+    [[nodiscard]] std::vector<Region> regions(MultiviewState const& state) const;
+    // Draws the regions that changed; their rectangles are added to `dirty`.
+    void updateOverlay(MultiviewState const& state, std::vector<TileRect>& dirty);
     void countTile(char const* result);
+    void publish(std::vector<TileRect> const& dirty);
 
     Engine& engine_;
     int op_;
@@ -100,13 +157,19 @@ private:
     std::vector<std::shared_ptr<std::vector<std::uint8_t> const>> pictures_;
     Overlay overlay_;
     PreparedOverlay prepared_;
-    std::string overlayKey_;
-    // The last composed picture. A new picture is packed into a buffer of its own and handed out (to the output and
-    // the preview, Engine::keepMultiviewPicture) only when it is complete; a picture handed out is never written into
-    // again, so a reader holding it needs no lock.
+    // Text widths that do not change (the widest timecode at a size).
+    mutable std::map<std::pair<std::string, int>, int> widths_;
+    // The key each region was last drawn with (empty: never).
+    std::vector<std::string> regionKeys_;
+    // The last composed picture. A new picture is written into a buffer nobody else holds (a copy of the last one with
+    // the changed rectangles packed again) and handed out (to the output and the preview,
+    // Engine::keepMultiviewPicture) only when it is complete; a picture handed out is never written into again, so a
+    // reader holding it needs no lock.
+    mutable std::mutex currentMutex_;
     std::shared_ptr<std::vector<std::uint8_t> const> current_;
-    bool composed_ = false;
-    std::uint64_t lastIndex_ = 0;
+    // Buffers for the next pictures: one is reused once nobody but this pool holds it.
+    std::vector<std::shared_ptr<std::vector<std::uint8_t>>> pool_;
+    std::unique_ptr<MultiviewWorkers> workers_;
     Counts counts_;
 };
 

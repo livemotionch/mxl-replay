@@ -207,6 +207,7 @@ METRICS=$(curl -sf "http://127.0.0.1:${PORT}/metrics")
 grep -q 'mxl_replay_multiview_compose_seconds_count{operator="1"} [1-9]' <<<"$METRICS"
 grep -q 'mxl_replay_multiview_tiles_total{operator="1",result="drawn"} [1-9]' <<<"$METRICS"
 grep -q 'mxl_replay_multiview_late_total{operator="1"}' <<<"$METRICS"
+grep -q 'mxl_replay_multiview_compose_skipped_total{operator="1"}' <<<"$METRICS"
 MV_SENDER=$(curl -sf "$API/nmos" | python3 -c 'import json, sys; m = json.load(sys.stdin)["multiview_senders"]; assert [s["label"] for s in m] == ["Operator 1 Multiview"]; print(m[0]["video_sender"])')
 test -n "$MV_SENDER"
 for _ in $(seq 1 40); do

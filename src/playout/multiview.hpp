@@ -50,7 +50,12 @@ struct MultiviewLayoutTile
 {
     std::string kind; // "channel" or "camera"
     int index = 1;    // the channel or camera number
+    // The picture.
     MultiviewRect rect;
+    // The caption band right under the picture (label, state, timecode): outside the picture, it hides nothing.
+    MultiviewRect caption;
+    // A camera's band right above the picture for the channels showing it ("on" strips); empty for a channel.
+    MultiviewRect strip;
 };
 
 struct MultiviewLayout
@@ -64,7 +69,9 @@ struct MultiviewLayout
 
 // The multiview's layout (docs/plans/multiview.md §3), laid out on a 1920×1080 raster and scaled to the house's: a
 // header strip 60 lines high; the operator's channels on top (two a row at 960×540, three at 640×360, else four a
-// row at 480×270), centred; the cameras below, four a row at 480×270, more a row and smaller when their rows would
-// not fit the lines left. Edges are even. `channels` and `cameras` are the channel and camera numbers.
+// row at 480×270), centred, each with a caption band under it (1/12 of its height); the cameras below, four a row at
+// 480×270, each with a strip band above (1/12) and a caption band under it (1/8), more a row and smaller when their
+// rows would not fit the lines left. The lines left over are shared evenly before each row and after the last (no
+// empty band at the bottom). Edges are even. `channels` and `cameras` are the channel and camera numbers.
 [[nodiscard]] MultiviewLayout multiviewLayout(int width, int height, std::vector<int> const& channels, std::vector<int> const& cameras);
 } // namespace replay

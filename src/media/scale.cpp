@@ -138,7 +138,7 @@ Taps taps(int dst, int src)
 }
 
 // The scale itself; `line(row)` gives source line `row` (valid until the next call with another row).
-void scaleLines(Frame10& dst, TileRect const& rect, int width, int height, std::function<LineRef(int, int)> const& line)
+void scaleLines(Frame10& dst, TileRect const& rect, int width, int height, int rowBegin, int rowEnd, std::function<LineRef(int, int)> const& line)
 {
     // x and w are even (TileRect): an odd x would read a luma tap before the rectangle's first (out of bounds) and
     // split a chroma pair. Such a rectangle is not drawn.
@@ -162,7 +162,8 @@ void scaleLines(Frame10& dst, TileRect const& rect, int width, int height, std::
     auto const rows = taps(rect.h, height);
     int const dcw = dst.width / 2;
     std::vector<std::uint16_t> upper(static_cast<std::size_t>(width) * 2u);
-    for (int dy = 0; dy < h; ++dy)
+    // Only the rectangle's rows [rowBegin, rowEnd) (a band of it, drawn beside the others).
+    for (int dy = std::max(0, rowBegin - skipY); dy < std::min(h, rowEnd - skipY); ++dy)
     {
         auto const r = static_cast<std::size_t>(dy + skipY);
         int const sy = rows.index[r];
@@ -201,14 +202,80 @@ void scaleLines(Frame10& dst, TileRect const& rect, int width, int height, std::
 }
 } // namespace
 
-void scaleFrameInto(Frame10& dst, TileRect const& rect, Frame10 const& src)
+namespace
 {
+// True when `rect` lies inside `dst` with an even x and w (the fast paths below need no clipping).
+bool inside(Frame10 const& dst, TileRect const& rect)
+{
+    return (rect.x & 1) == 0 && (rect.w & 1) == 0 && rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0 && rect.x + rect.w <= dst.width &&
+           rect.y + rect.h <= dst.height;
+}
+
+// A source exactly the rectangle's size (a 1/4 JPEG decode of a 1080 camera on a 480×270 tile): copied.
+void copyInto(Frame10& dst, TileRect const& rect, Frame10 const& src, int rowBegin, int rowEnd)
+{
+    int const dcw = dst.width / 2;
+    int const scw = src.width / 2;
+    for (int row = std::max(0, rowBegin); row < std::min(rect.h, rowEnd); ++row)
+    {
+        auto const d = static_cast<std::size_t>(rect.y + row);
+        auto const r = static_cast<std::size_t>(row);
+        std::memcpy(dst.y.data() + d * static_cast<std::size_t>(dst.width) + static_cast<std::size_t>(rect.x), src.y.data() + r * static_cast<std::size_t>(src.width),
+            static_cast<std::size_t>(rect.w) * 2u);
+        std::memcpy(dst.cb.data() + d * static_cast<std::size_t>(dcw) + static_cast<std::size_t>(rect.x / 2), src.cb.data() + r * static_cast<std::size_t>(scw),
+            static_cast<std::size_t>(rect.w / 2) * 2u);
+        std::memcpy(dst.cr.data() + d * static_cast<std::size_t>(dcw) + static_cast<std::size_t>(rect.x / 2), src.cr.data() + r * static_cast<std::size_t>(scw),
+            static_cast<std::size_t>(rect.w / 2) * 2u);
+    }
+}
+
+// A source exactly twice the rectangle's size: the 2×2 box the bilinear scale gives there.
+void halveInto(Frame10& dst, TileRect const& rect, Frame10 const& src, int rowBegin, int rowEnd)
+{
+    int const dcw = dst.width / 2;
+    int const scw = src.width / 2;
+    auto const box = [](std::uint16_t const* t, std::uint16_t const* b, std::uint16_t* out, int n) {
+        for (int i = 0; i < n; ++i)
+        {
+            out[i] = static_cast<std::uint16_t>((t[2 * i] + t[2 * i + 1] + b[2 * i] + b[2 * i + 1] + 2) >> 2);
+        }
+    };
+    for (int row = std::max(0, rowBegin); row < std::min(rect.h, rowEnd); ++row)
+    {
+        auto const d = static_cast<std::size_t>(rect.y + row);
+        auto const t = static_cast<std::size_t>(2 * row);
+        box(src.y.data() + t * static_cast<std::size_t>(src.width), src.y.data() + (t + 1) * static_cast<std::size_t>(src.width),
+            dst.y.data() + d * static_cast<std::size_t>(dst.width) + static_cast<std::size_t>(rect.x), rect.w);
+        box(src.cb.data() + t * static_cast<std::size_t>(scw), src.cb.data() + (t + 1) * static_cast<std::size_t>(scw),
+            dst.cb.data() + d * static_cast<std::size_t>(dcw) + static_cast<std::size_t>(rect.x / 2), rect.w / 2);
+        box(src.cr.data() + t * static_cast<std::size_t>(scw), src.cr.data() + (t + 1) * static_cast<std::size_t>(scw),
+            dst.cr.data() + d * static_cast<std::size_t>(dcw) + static_cast<std::size_t>(rect.x / 2), rect.w / 2);
+    }
+}
+} // namespace
+
+void scaleFrameInto(Frame10& dst, TileRect const& rect, Frame10 const& src, int rowBegin, int rowEnd)
+{
+    if (rowEnd < 0)
+    {
+        rowEnd = rect.h;
+    }
     if (src.empty())
     {
         return;
     }
+    if (inside(dst, rect) && src.width == rect.w && src.height == rect.h)
+    {
+        copyInto(dst, rect, src, rowBegin, rowEnd);
+        return;
+    }
+    if (inside(dst, rect) && src.width == 2 * rect.w && src.height == 2 * rect.h)
+    {
+        halveInto(dst, rect, src, rowBegin, rowEnd);
+        return;
+    }
     int const scw = src.width / 2;
-    scaleLines(dst, rect, src.width, src.height, [&src, scw](int row, int) {
+    scaleLines(dst, rect, src.width, src.height, rowBegin, rowEnd, [&src, scw](int row, int) {
         auto const r = static_cast<std::size_t>(row);
         return LineRef{src.y.data() + r * static_cast<std::size_t>(src.width), src.cb.data() + r * static_cast<std::size_t>(scw),
             src.cr.data() + r * static_cast<std::size_t>(scw)};
@@ -218,32 +285,14 @@ void scaleFrameInto(Frame10& dst, TileRect const& rect, Frame10 const& src)
 namespace
 {
 // scaleV210Into at exactly half the size (two channels in the multiview): the 2×2 box the bilinear scale gives there,
-// straight from the packed words, two groups (12 pixels, 6 out) at a time.
-void halveV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210, int width)
+// straight from the packed words, two groups (12 pixels, 6 out) at a time. The top and bottom words are summed
+// before the samples are taken apart: fields 0 and 2 of a word are 10 bits apart, so their 11-bit sums do not meet.
+void halveV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210, int width, int rowBegin, int rowEnd)
 {
     auto const rowBytes = v210RowBytes(width);
     int const dcw = dst.width / 2;
-    auto const unpack = [](std::uint8_t const* group, std::uint32_t* y, std::uint32_t* cb, std::uint32_t* cr) {
-        std::uint32_t w[8];
-        std::memcpy(w, group, sizeof(w));
-        for (int g = 0; g < 2; ++g, y += 6, cb += 3, cr += 3)
-        {
-            auto const* v = w + 4 * g;
-            cb[0] = v[0] & 0x3ffu;
-            y[0] = (v[0] >> 10) & 0x3ffu;
-            cr[0] = (v[0] >> 20) & 0x3ffu;
-            y[1] = v[1] & 0x3ffu;
-            cb[1] = (v[1] >> 10) & 0x3ffu;
-            y[2] = (v[1] >> 20) & 0x3ffu;
-            cr[1] = v[2] & 0x3ffu;
-            y[3] = (v[2] >> 10) & 0x3ffu;
-            cb[2] = (v[2] >> 20) & 0x3ffu;
-            y[4] = v[3] & 0x3ffu;
-            cr[2] = (v[3] >> 10) & 0x3ffu;
-            y[5] = (v[3] >> 20) & 0x3ffu;
-        }
-    };
-    for (int dy = 0; dy < rect.h; ++dy)
+    constexpr std::uint32_t kOuter = 0x3ff003ffu;
+    for (int dy = std::max(0, rowBegin); dy < std::min(rect.h, rowEnd); ++dy)
     {
         auto const* top = v210 + static_cast<std::size_t>(2 * dy) * rowBytes;
         auto const* bottom = top + rowBytes;
@@ -252,25 +301,49 @@ void halveV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210,
         auto* outCr = dst.cr.data() + static_cast<std::size_t>(rect.y + dy) * static_cast<std::size_t>(dcw) + static_cast<std::size_t>(rect.x / 2);
         for (int g = 0; g < width / 12; ++g)
         {
-            std::uint32_t y0[12], cb0[6], cr0[6], y1[12], cb1[6], cr1[6];
-            unpack(top + static_cast<std::size_t>(g) * 32u, y0, cb0, cr0);
-            unpack(bottom + static_cast<std::size_t>(g) * 32u, y1, cb1, cr1);
-            for (int k = 0; k < 6; ++k)
+            std::uint32_t t[8];
+            std::uint32_t b[8];
+            std::memcpy(t, top + static_cast<std::size_t>(g) * 32u, sizeof(t));
+            std::memcpy(b, bottom + static_cast<std::size_t>(g) * 32u, sizeof(b));
+            // Per word: the vertical sums of its fields 0 and 2 (bits 0–10 and 20–30) and of field 1.
+            std::uint32_t outer[8];
+            std::uint32_t middle[8];
+            for (int k = 0; k < 8; ++k)
             {
-                outY[6 * g + k] = static_cast<std::uint16_t>((y0[2 * k] + y0[2 * k + 1] + y1[2 * k] + y1[2 * k + 1] + 2) >> 2);
+                outer[k] = (t[k] & kOuter) + (b[k] & kOuter);
+                middle[k] = ((t[k] >> 10) & 0x3ffu) + ((b[k] >> 10) & 0x3ffu);
             }
-            for (int k = 0; k < 3; ++k)
-            {
-                outCb[3 * g + k] = static_cast<std::uint16_t>((cb0[2 * k] + cb0[2 * k + 1] + cb1[2 * k] + cb1[2 * k + 1] + 2) >> 2);
-                outCr[3 * g + k] = static_cast<std::uint16_t>((cr0[2 * k] + cr0[2 * k + 1] + cr1[2 * k] + cr1[2 * k + 1] + 2) >> 2);
-            }
+            auto const lo = [&](int k) { return outer[k] & 0x7ffu; };
+            auto const hi = [&](int k) { return outer[k] >> 20; };
+            auto const mid = [&](int k) { return middle[k]; };
+            // Group 0 words 0–3, group 1 words 4–7: Y0 = w0.1, Y1 = w1.0, Y2 = w1.2, Y3 = w2.1, Y4 = w3.0, Y5 = w3.2;
+            // Cb0 = w0.0, Cb1 = w1.1, Cb2 = w2.2; Cr0 = w0.2, Cr1 = w2.0, Cr2 = w3.1.
+            auto* y = outY + 6 * g;
+            y[0] = static_cast<std::uint16_t>((mid(0) + lo(1) + 2) >> 2);
+            y[1] = static_cast<std::uint16_t>((hi(1) + mid(2) + 2) >> 2);
+            y[2] = static_cast<std::uint16_t>((lo(3) + hi(3) + 2) >> 2);
+            y[3] = static_cast<std::uint16_t>((mid(4) + lo(5) + 2) >> 2);
+            y[4] = static_cast<std::uint16_t>((hi(5) + mid(6) + 2) >> 2);
+            y[5] = static_cast<std::uint16_t>((lo(7) + hi(7) + 2) >> 2);
+            auto* cb = outCb + 3 * g;
+            auto* cr = outCr + 3 * g;
+            cb[0] = static_cast<std::uint16_t>((lo(0) + mid(1) + 2) >> 2);
+            cb[1] = static_cast<std::uint16_t>((hi(2) + lo(4) + 2) >> 2);
+            cb[2] = static_cast<std::uint16_t>((mid(5) + hi(6) + 2) >> 2);
+            cr[0] = static_cast<std::uint16_t>((hi(0) + lo(2) + 2) >> 2);
+            cr[1] = static_cast<std::uint16_t>((mid(3) + hi(4) + 2) >> 2);
+            cr[2] = static_cast<std::uint16_t>((lo(6) + mid(7) + 2) >> 2);
         }
     }
 }
 } // namespace
 
-void scaleV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210, int width, int height)
+void scaleV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210, int width, int height, int rowBegin, int rowEnd)
 {
+    if (rowEnd < 0)
+    {
+        rowEnd = rect.h;
+    }
     if (v210 == nullptr || width < 2 || height < 1)
     {
         return;
@@ -278,7 +351,7 @@ void scaleV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210,
     if (rect.w * 2 == width && rect.h * 2 == height && width % 12 == 0 && rect.x % 2 == 0 && rect.x >= 0 && rect.y >= 0 && rect.x + rect.w <= dst.width &&
         rect.y + rect.h <= dst.height)
     {
-        halveV210Into(dst, rect, v210, width);
+        halveV210Into(dst, rect, v210, width, rowBegin, rowEnd);
         return;
     }
     auto const rowBytes = v210RowBytes(width);
@@ -290,7 +363,7 @@ void scaleV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210,
         buffer.allocate(width, 1);
     }
     int pinned = 0; // the slot of the top line while the bottom one is wanted
-    scaleLines(dst, rect, width, height, [&](int row, int which) {
+    scaleLines(dst, rect, width, height, rowBegin, rowEnd, [&](int row, int which) {
         int slot = unpacked[0] == row ? 0 : unpacked[1] == row ? 1 : -1;
         if (slot < 0)
         {
