@@ -360,17 +360,24 @@ int main(int argc, char** argv)
         // per browser for a UI that draws at 10 Hz.
         auto nextPush = next;
         std::uint64_t synthetic = 0;
+        std::uint64_t lastSyntheticGrain = 0;
         while (!gStop.load())
         {
             auto const tai = replay::taiNowNs();
-            if (engine.config().synthetic && engine.config().syntheticFile.empty())
+            // Stamped on the grain grid, as MXL grains are: the synced pick (docs/plans/multiview.md §2) looks
+            // within half a period of a grid position. Consecutive grains, so a late loop catches up instead of
+            // leaving holes; more than a few grains behind, it jumps to now.
+            auto const nowGrain = replay::timestampToIndex(engine.config().format.rateNum, engine.config().format.rateDen, tai);
+            if (engine.config().synthetic && engine.config().syntheticFile.empty() && nowGrain > lastSyntheticGrain)
             {
+                lastSyntheticGrain = lastSyntheticGrain == 0 || nowGrain - lastSyntheticGrain > 5 ? nowGrain : lastSyntheticGrain + 1;
+                auto const grainTai = replay::indexToTimestamp(engine.config().format.rateNum, engine.config().format.rateDen, lastSyntheticGrain);
                 for (auto const& camera : engine.config().cameras)
                 {
                     replay::Frame10 frame;
                     frame.allocate(engine.config().format.width, engine.config().format.height);
                     frame.fill(static_cast<std::uint16_t>(64 + (synthetic + static_cast<std::uint64_t>(camera.index) * 40) % 800), 512, 512);
-                    engine.ingestVideo(camera.index, 1, tai, std::move(frame));
+                    engine.ingestVideo(camera.index, 1, grainTai, std::move(frame));
                 }
                 ++synthetic;
             }

@@ -188,7 +188,7 @@ const ACTION_LABELS = { ...Object.fromEntries(ACTIONS.map((a) => [a.id, a.label]
 
   <div class="grid two">
     <div class="panel">
-      <h3>Keyboard <span class="muted small">(Shotbox and LSM; kept in this browser)</span></h3>
+      <h3>Keyboard <span class="muted small">(Shotbox, LSM and Multiview; kept in this browser)</span></h3>
       <table>
         <tbody>
           <tr v-for="a in ACTIONS" :key="a.id">

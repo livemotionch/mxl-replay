@@ -331,13 +331,18 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
         CHECK(item.get("version")->text == REPLAY_VERSION);
         CHECK(item.get("params")->get("type")->text == "object");
     }
-    CHECK(ids == std::vector<std::string>{"transport", "clip-list", "playlist-editor", "timeline"});
+    CHECK(ids == std::vector<std::string>{"transport", "clip-list", "playlist-editor", "timeline", "multiview"});
     auto const& transport = widgets.items[0];
     CHECK(transport.get("min_size")->get("w")->text == "480");
     CHECK(transport.get("min_size")->get("h")->text == "180");
     auto const* transportParams = transport.get("params")->get("properties");
     CHECK(transportParams->get("channel")->get("maximum")->text == "2");
-    CHECK(transport.get("params")->get("required")->items[0].text == "channel");
+    // channel, or operator (follows its primary): one of them.
+    CHECK(transport.get("params")->get("required") == nullptr);
+    REQUIRE(transport.get("params")->get("anyOf")->items.size() == 2);
+    CHECK(transport.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
+    CHECK(transport.get("params")->get("anyOf")->items[1].get("required")->items[0].text == "operator");
+    CHECK(transportParams->get("operator")->get("maximum")->text == "1");
     // The optional sections: clip off, presets on (the look before them).
     CHECK(transportParams->get("clip")->get("type")->text == "boolean");
     CHECK_FALSE(transportParams->get("clip")->get("default")->boolean);
@@ -349,8 +354,12 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
     CHECK(editor.get("params")->get("properties")->get("playlist")->get("type")->text == "string");
     CHECK(editor.get("params")->get("required") == nullptr);
     auto const& timeline = widgets.items[3];
-    CHECK(timeline.get("params")->get("required")->items[0].text == "channel");
+    CHECK(timeline.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
     CHECK(timeline.get("min_size")->get("w")->text == "600");
+    auto const& multiview = widgets.items[4];
+    CHECK(multiview.get("min_size")->get("w")->text == "480");
+    CHECK(multiview.get("params")->get("properties")->get("operator")->get("type")->text == "integer");
+    CHECK(multiview.get("params")->get("required") == nullptr);
 
     auto const page = get(*engine, "/widget/transport", "channel=2&theme=transparent");
     CHECK(page.status == 200);
@@ -383,6 +392,15 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
     CHECK(get(*engine, "/widget/timeline", "channel=2").status == 200);
     CHECK(get(*engine, "/widget/timeline").status == 400);
     CHECK(get(*engine, "/widget/timeline", "channel=0").status == 400);
+    // ?operator= instead of ?channel=: that operator's primary.
+    CHECK(get(*engine, "/widget/transport", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/timeline", "operator=1&theme=dark").status == 200);
+    CHECK(get(*engine, "/widget/clip-list", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/transport", "operator=2").status == 400);
+    CHECK(get(*engine, "/widget/transport", "operator=x").status == 400);
+    CHECK(get(*engine, "/widget/multiview").status == 200);
+    CHECK(get(*engine, "/widget/multiview", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/multiview", "operator=0").status == 400);
     CHECK(get(*engine, "/widget/tally").status == 404);
     CHECK(get(*engine, "/widget/").status == 404);
     CHECK(get(*engine, "/widget/transport/x", "channel=1").status == 404);

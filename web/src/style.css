@@ -352,3 +352,32 @@ fieldset.aux label.check input { width: auto; flex: none; margin: 0; }
 .widget-entry .own.off { opacity: .45; text-decoration: line-through; }
 input.narrow { width: 4.6rem; }
 select.end-select { min-width: 7rem; }
+
+/* Multiview (docs/plans/multiview.md §4): the composed picture, or the same layout from the previews */
+.mv { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .5rem; }
+.mv .mv-bar { margin-bottom: 0; }
+.mv-off { margin: 0; }
+.mv-off code { font-family: ui-monospace, monospace; }
+.mv-wrap { flex: 1; min-height: 160px; container-type: size; display: flex; justify-content: center; }
+.mv-canvas { position: relative; width: min(100cqw, 100cqh * var(--ratio)); align-self: center; background: #000; border-radius: 6px; overflow: hidden; cursor: pointer; user-select: none; }
+.mv-canvas > .picture { position: absolute; inset: 0; aspect-ratio: auto; border-radius: 0; }
+.mv-canvas > .picture img { object-fit: fill; }
+.mv-head { position: absolute; display: flex; align-items: center; gap: .6rem; padding: 0 .6rem; background: #111820; color: #fff; font-size: .8rem; font-weight: 700; letter-spacing: .04em; }
+.mv-head .mono, .mv-tile .mono { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.mv-tile { position: absolute; border: 1px solid #000; }
+.mv-tile .picture { position: absolute; inset: 0; aspect-ratio: auto; border-radius: 0; }
+.mv-tile .ov { font-size: .7rem; padding: .1rem .35rem; }
+.mv-tile .ov.tl { top: .25rem; left: .25rem; }
+.mv-tile .ov.bl { bottom: .25rem; left: .25rem; }
+.mv-tile .ov.br { bottom: .25rem; right: .25rem; }
+.mv-tile.channel.controlled { box-shadow: inset 0 0 0 2px var(--accent); }
+.mv-tile.channel.primary { box-shadow: inset 0 0 0 4px var(--accent); }
+.mv-tile.channel.controlled .picture, .mv-tile.channel.primary .picture { inset: 4px; }
+.mv-selected { position: absolute; box-shadow: inset 0 0 0 3px var(--warn); background: rgba(224, 168, 58, .12); pointer-events: none; }
+.picture-empty.no-frame { font-weight: 700; letter-spacing: .06em; color: #c9d4df; }
+.cam .ov.bl { bottom: .3rem; left: .3rem; font-size: .7rem; padding: .05rem .35rem; }
+.mono { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.angle-choice { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.angle-choice label.check { margin: .35rem 0; }
+.op-picker { display: flex; align-items: center; gap: .5rem; }
+.op-picker .caption { font-size: .74rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }

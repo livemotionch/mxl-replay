@@ -146,12 +146,25 @@ std::vector<WidgetSpec> const& widgetSpecs()
          "Replay transport",
          480,
          180,
-         {{"channel", "channel", "Channel", true, false},
+         {{"channel", "channel", "Channel", true, false, "operator"},
+          {"operator", "operator", "Operator: follows its primary channel (instead of channel)", false, false},
           {"clip", "boolean", "IN / OUT, Go IN / Go OUT and Create clip", false, false},
           {"presets", "boolean", "Speed presets", false, true}}},
-        {"clip-list", "Replay clips and playlists", 400, 300, {{"channel", "channel", "Channel to load into (empty: a channel picker)", false, false}}},
+        {"clip-list",
+         "Replay clips and playlists",
+         400,
+         300,
+         {{"channel", "channel", "Channel to load into (empty: a channel picker)", false, false},
+          {"operator", "operator", "Operator: loads into its primary channel (instead of channel)", false, false}}},
         {"playlist-editor", "Replay playlist editor", 480, 320, {{"playlist", "playlist", "Playlist (empty: a playlist picker)", false, false}}},
-        {"timeline", "Replay timeline", 600, 180, {{"channel", "channel", "Channel", true, false}}},
+        {"timeline",
+         "Replay timeline",
+         600,
+         180,
+         {{"channel", "channel", "Channel", true, false, "operator"},
+          {"operator", "operator", "Operator: follows its primary channel (instead of channel)", false, false}}},
+        // docs/plans/multiview.md §4: the operator's composed multiview (or the previews in its layout); clicks control.
+        {"multiview", "Replay multiview", 480, 300, {{"operator", "operator", "Operator (empty: operator 1)", false, false}}},
     };
     return specs;
 }
@@ -170,24 +183,34 @@ WidgetSpec const* findWidget(std::string const& id)
 
 std::string widgetQueryError(Config const& cfg, WidgetSpec const& widget, std::function<std::string(std::string const&)> const& value)
 {
+    auto const operators = static_cast<int>(cfg.operators.list().size());
+    auto const inRange = [](std::string const& text, int last) {
+        return text.size() <= 2 && text.find_first_not_of("0123456789") == std::string::npos && std::stoi(text) >= 1 && std::stoi(text) <= last;
+    };
     for (auto const& param : widget.params)
     {
         auto const text = value(param.name);
         if (text.empty())
         {
-            if (param.required)
+            if (param.required && (param.orParam.empty() || value(param.orParam).empty()))
             {
-                return param.kind == "channel" ? "channel must be a channel 1.." + std::to_string(cfg.channels) : param.name + " is required";
+                auto const instead = param.orParam.empty() ? std::string{} : " (or " + param.orParam + ")";
+                return param.kind == "channel" ? "channel must be a channel 1.." + std::to_string(cfg.channels) + instead : param.name + " is required" + instead;
             }
             continue;
         }
         if (param.kind == "channel")
         {
-            bool const valid = text.size() <= 2 && text.find_first_not_of("0123456789") == std::string::npos && std::stoi(text) >= 1 &&
-                               std::stoi(text) <= cfg.channels;
-            if (!valid)
+            if (!inRange(text, cfg.channels))
             {
                 return "channel must be a channel 1.." + std::to_string(cfg.channels);
+            }
+        }
+        else if (param.kind == "operator")
+        {
+            if (!inRange(text, operators))
+            {
+                return "operator must be an operator 1.." + std::to_string(operators);
             }
         }
         else if (param.kind == "boolean")
@@ -222,12 +245,17 @@ std::string widgetsJson(Config const& cfg)
         out << (&spec == &widgetSpecs().front() ? "" : ",") << R"({"id":)" << quote(spec.id) << R"(,"title":)" << quote(spec.title)
             << R"(,"params":{"type":"object","properties":{)";
         std::string required;
+        std::string anyOf; // a required param another one may stand in for: one of them
         for (auto const& param : spec.params)
         {
             out << (&param == &spec.params.front() ? "" : ",") << quote(param.name) << ":{";
             if (param.kind == "channel")
             {
                 out << R"("type":"integer","minimum":1,"maximum":)" << cfg.channels;
+            }
+            else if (param.kind == "operator")
+            {
+                out << R"("type":"integer","minimum":1,"maximum":)" << cfg.operators.list().size();
             }
             else if (param.kind == "boolean")
             {
@@ -238,7 +266,11 @@ std::string widgetsJson(Config const& cfg)
                 out << R"("type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$")";
             }
             out << R"(,"title":)" << quote(param.title) << "}";
-            if (param.required)
+            if (param.required && !param.orParam.empty())
+            {
+                anyOf = R"([{"required":[)" + quote(param.name) + R"(]},{"required":[)" + quote(param.orParam) + "]}]";
+            }
+            else if (param.required)
             {
                 required += (required.empty() ? "" : ",") + quote(param.name);
             }
@@ -247,6 +279,10 @@ std::string widgetsJson(Config const& cfg)
         if (!required.empty())
         {
             out << R"(,"required":[)" << required << "]";
+        }
+        if (!anyOf.empty())
+        {
+            out << R"(,"anyOf":)" << anyOf;
         }
         out << R"(},"min_size":{"w":)" << spec.minW << R"(,"h":)" << spec.minH << R"(},"version":)" << quote(REPLAY_VERSION) << "}";
     }

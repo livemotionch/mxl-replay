@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import Pill from "./components/Pill.vue";
+import Segmented from "./components/Segmented.vue";
+import Multiview from "./components/Multiview.vue";
 import ShotboxTab from "./components/ShotboxTab.vue";
 import LsmTab from "./components/LsmTab.vue";
 import LibraryTab from "./components/LibraryTab.vue";
@@ -15,11 +17,15 @@ import {
   active,
   cameras,
   channels,
+  currentOperator,
   marks,
+  nextChannel,
   nudgeSpeed,
+  operators,
   scrubFrames,
   scrubSeconds,
   setAngle,
+  setOperator,
   setSpeed,
   start,
   state,
@@ -31,6 +37,7 @@ import {
 const tabs = [
   { id: "shotbox", label: "Shotbox", component: ShotboxTab, fill: true },
   { id: "lsm", label: "LSM", component: LsmTab, fill: true },
+  { id: "multiview", label: "Multiview", component: Multiview, fill: true },
   { id: "library", label: "Library", component: LibraryTab },
   { id: "playlists", label: "Playlists", component: PlaylistsTab },
   { id: "cameras", label: "Cameras", component: CamerasTab },
@@ -69,6 +76,20 @@ const identity = computed(() => {
   return `${s.label} · ${s.format} · ${cameras.value.length} cameras · ${channels.value.length} channels`;
 });
 
+// The page's operator (docs/plans/multiview.md §4): ?operator=<n>, kept in this browser; a picker only with
+// several operators.
+const operatorOptions = computed(() => operators.value.map((o) => ({ value: o.index, label: o.label })));
+function pickOperator(index) {
+  setOperator(index);
+  const url = new URL(location.href);
+  url.searchParams.set("operator", String(index));
+  history.replaceState(null, "", url);
+}
+{
+  const fromUrl = Number(new URLSearchParams(location.search).get("operator"));
+  if (fromUrl >= 1) setOperator(fromUrl);
+}
+
 // Actions from the keyboard and the jog/shuttle. The page gets the first look (digits,
 // Enter, banks, create clip); the rest works on the selected channel.
 function dispatch(action, value) {
@@ -82,6 +103,8 @@ function dispatch(action, value) {
       return togglePlay();
     case "live":
       return transport("live");
+    case "nextChannel":
+      return nextChannel();
     case "markIn":
       return marks("in");
     case "markOut":
@@ -160,6 +183,10 @@ onUnmounted(() => {
     <header>
       <h1>mxl-replay</h1>
       <span v-if="identity" class="node">{{ identity }}</span>
+      <div v-if="operators.length > 1" class="op-picker">
+        <span class="caption">Operator</span>
+        <Segmented :options="operatorOptions" :model-value="currentOperator?.index" label="Operator" @update:model-value="pickOperator" />
+      </div>
       <span class="spacer"></span>
       <template v-if="status">
         <Pill :text="`REC ${recording.ok}/${recording.total}`" :kind="recording.kind" title="cameras recording" />

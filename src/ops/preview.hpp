@@ -68,10 +68,11 @@ struct PreviewStatus
 struct WidgetParam
 {
     std::string name;
-    std::string kind; // "channel", "boolean" or "playlist"
+    std::string kind; // "channel", "operator", "boolean" or "playlist"
     std::string title;
     bool required = false;
     bool defaultTrue = false; // a boolean's default
+    std::string orParam;      // a required param another one may stand in for ("channel" or "operator")
 };
 // The one list of widgets that GET /widgets answers and GET /widget/<id> accepts.
 struct WidgetSpec

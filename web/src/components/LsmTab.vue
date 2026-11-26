@@ -9,8 +9,10 @@ import Segmented from "./Segmented.vue";
 import Timeline from "./Timeline.vue";
 import { fmtNs, fmtSpeed, SPEED_PRESETS } from "../api.js";
 import { keyLabel, keymap } from "../keys.js";
+import { useSyncedFrames } from "../synced.js";
 import {
   active,
+  currentOperator,
   cameraColour,
   cameraLabel,
   cameras,
@@ -95,6 +97,15 @@ function onAction(action, value) {
 }
 defineExpose({ onAction });
 
+// The camera row in JPEG mode (docs/plans/multiview.md §4): each camera's stored frame at the channel's position
+// (the operator's synced pick, when it follows this channel and it is not live); else the live pictures.
+const synced = computed(() => {
+  const mv = currentOperator.value?.multiview;
+  if (state.status?.preview?.mode === "webrtc" || !mv || !active.value || mv.follow !== active.value.index || mv.live) return null;
+  return mv.cameras;
+});
+const syncedFrames = useSyncedFrames(() => synced.value);
+
 const recordKind = (cam) => (!cam.record ? "neutral" : cam.recording ? "ok" : "bad");
 const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO SIGNAL");
 </script>
@@ -139,7 +150,12 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
           :title="`Switch ${active.label} to ${cam.label} (key ${cam.index})`"
           @click="setAngle(cam.index)"
         >
-          <LivePicture :src="`/api/v1/cameras/${cam.index}/preview.jpg`" :tile="`cam${cam.index}`" :interval="1000" :alt="cam.label" />
+          <div v-if="synced && syncedFrames" class="picture">
+            <img v-if="syncedFrames[cam.index]?.url" :src="syncedFrames[cam.index].url" :alt="cam.label" />
+            <div v-else class="picture-empty no-frame">NO FRAME</div>
+            <span v-if="syncedFrames[cam.index]?.tc" class="ov bl mono small">{{ syncedFrames[cam.index].tc }}</span>
+          </div>
+          <LivePicture v-else :src="`/api/v1/cameras/${cam.index}/preview.jpg`" :tile="`cam${cam.index}`" :interval="1000" :alt="cam.label" />
           <span class="cam-label">
             <kbd v-if="cam.index < 10">{{ cam.index }}</kbd>
             <span class="swatch" :style="{ background: cam.colour }"></span>
@@ -199,7 +215,7 @@ const recordText = (cam) => (!cam.record ? "OFF" : cam.recording ? "REC" : "NO S
         Keys: <kbd>{{ keyLabel(keymap.markIn) }}</kbd> IN · <kbd>{{ keyLabel(keymap.markOut) }}</kbd> OUT · <kbd>{{ keyLabel(keymap.playPause) }}</kbd> play/pause ·
         <kbd>{{ keyLabel(keymap.frameBack) }}</kbd> <kbd>{{ keyLabel(keymap.frameForward) }}</kbd> frame · <kbd>{{ keyLabel(keymap.secondBack) }}</kbd>
         <kbd>{{ keyLabel(keymap.secondForward) }}</kbd> second · <kbd>{{ keyLabel(keymap.speedUp) }}</kbd> <kbd>{{ keyLabel(keymap.speedDown) }}</kbd> speed ·
-        <kbd>1</kbd>–<kbd>9</kbd> camera · <kbd>{{ keyLabel(keymap.live) }}</kbd> live · <kbd>{{ keyLabel(keymap.createClip) }}</kbd> clip.
+        <kbd>1</kbd>–<kbd>9</kbd> camera · <kbd>{{ keyLabel(keymap.live) }}</kbd> live · <kbd>{{ keyLabel(keymap.createClip) }}</kbd> clip · <kbd>{{ keyLabel(keymap.nextChannel) }}</kbd> next channel.
         Mouse wheel on the monitor or the timeline: ±1 frame (Shift ±1 s); on the speed panel: ±5 %.
       </div>
     </div>

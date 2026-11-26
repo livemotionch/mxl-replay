@@ -110,6 +110,24 @@ mix: the incoming entry's).
 - Clips with a chosen set of angles: `POST /api/v1/clips` takes `angles: [..]` (cameras) next to
   `all_angles`; one clip per camera with one `groupId`, as all-angles.
 
+As built (UI):
+
+- The channel follows the status (`operators[].primary`); a pick posts `control` and holds the page's channel
+  until the answer, so pushes already on their way do not flicker it back. A widget with `?channel=` keeps its own
+  channel; `clip-list` without `channel`/`operator` keeps a local picker over all channels (it does not set
+  control). `/widgets` lists `operator` (integer 1..operators) and, for `transport`/`timeline`, `anyOf`
+  `channel`|`operator` instead of `required: [channel]`. `multiview` takes an optional `operator` (default 1),
+  480×300.
+- The WebHID button: every ShuttleXpress and ShuttlePRO button was taken; the ShuttlePRO's button 13 (bit 12,
+  was "speed 100 %", the ring's position 6 gives it too) is *next channel*. The ShuttleXpress has none.
+- The synced row asks `preview.jpg?tai_ns=<frame_ns>` (the status's pick, so `P` itself is not sent: the pick of
+  a stored frame's own time is that frame, and the cache key is the URL). Rounds of at most ~5/s, one at a time;
+  the row shows the live pictures until the first round has loaded. Live channel or WebRTC mode: live pictures.
+- Without `OP<n>_MULTIVIEW` the page shows a hint and the layout from the previews: the channel previews and
+  the synced camera pictures (live ones in WebRTC mode or when the primary is live), the same click mapping.
+- `REPLAY_SYNTHETIC` (no file) now stamps its frames on the grain grid (consecutive grains, as MXL grains are);
+  before, wall-clock stamps were never within half a period of a grid position and the pick was always NO FRAME.
+
 ## 5. Out of scope now
 
 Operator-level ganged transport, per-operator server keymap, PRV channels, access control per operator,
