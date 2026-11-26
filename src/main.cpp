@@ -235,7 +235,7 @@ int main(int argc, char** argv)
         }
         // WebRTC mode: each multiview is also a stream (SPECIFICATION.md §8.9), at the composer's rate. The composer hands
         // its latest picture over after each compose and goes on; the publisher's own thread (nice +10, as the composer)
-        // scales it to 1280×720, converts and encodes it with libx264 (a host picture: no NVENC).
+        // fits it into 1920×1080, converts and encodes it with libx264 at 10 Mbit/s (a host picture: no NVENC).
         for (auto const& stream : preview.multiview)
         {
             auto const found = std::find_if(composers.begin(), composers.end(), [&](auto const& c) { return c->op() == stream.op; });
@@ -252,6 +252,7 @@ int main(int argc, char** argv)
             options.threadName = "rp-mvpub-" + std::to_string(stream.op);
             options.nice = 10;
             options.threads = 4;
+            options.bitrate = replay::kMultiviewStreamBitrate;
             made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, stream.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             (*found)->onComposed([publisher = made.publisher.get()](std::uint64_t tai) { publisher->picture(tai); });
             replay::Labels const labels{{"operator", std::to_string(stream.op)}};

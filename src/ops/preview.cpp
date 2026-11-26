@@ -51,7 +51,7 @@ std::pair<int, int> multiviewStreamSize(int width, int height)
     {
         return {0, 0};
     }
-    double const scale = std::min({1.0, 1280.0 / width, 720.0 / height});
+    double const scale = std::min({1.0, 1920.0 / width, 1080.0 / height});
     auto const even = [scale](int size) { return std::max(2, static_cast<int>(size * scale + 0.5) & ~1); };
     return {even(width), even(height)};
 }

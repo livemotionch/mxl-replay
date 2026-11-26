@@ -23,7 +23,9 @@ struct MultiviewStreamPlan
     int height = 0;
 };
 
-// The size of a multiview stream: the house raster fit into 1280×720 (its aspect kept, never larger than the
+// A multiview stream's CBR bitrate: 400 kbit per picture at 25 pictures a second.
+constexpr std::int64_t kMultiviewStreamBitrate = 10'000'000;
+// The size of a multiview stream: the house raster fit into 1920×1080 (its aspect kept, never larger than the
 // raster), even edges.
 [[nodiscard]] std::pair<int, int> multiviewStreamSize(int width, int height);
 

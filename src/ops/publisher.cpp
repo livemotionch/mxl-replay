@@ -30,9 +30,6 @@ namespace replay
 {
 namespace
 {
-// CBR: 200 kbit per picture at 25 pictures a second.
-constexpr std::int64_t kBitrate = 5'000'000;
-
 std::string avError(int code)
 {
     char text[AV_ERROR_MAX_STRING_SIZE] = {};
@@ -142,9 +139,9 @@ struct PreviewPublisher::Impl
         ctx->colorspace = AVCOL_SPC_BT709;
         ctx->color_primaries = AVCOL_PRI_BT709;
         ctx->color_trc = AVCOL_TRC_BT709;
-        ctx->bit_rate = kBitrate;
-        ctx->rc_max_rate = kBitrate;
-        ctx->rc_buffer_size = static_cast<int>(kBitrate * fps.den / fps.num * 2);
+        ctx->bit_rate = options.bitrate;
+        ctx->rc_max_rate = options.bitrate;
+        ctx->rc_buffer_size = static_cast<int>(options.bitrate * fps.den / fps.num * 2);
         // One second GOP: a new WHEP viewer has a picture within a second. No B-frames.
         ctx->gop_size = std::max(1, static_cast<int>(std::lround(av_q2d(fps))));
         ctx->max_b_frames = 0;
@@ -267,7 +264,7 @@ struct PreviewPublisher::Impl
             status.encoder = name;
         }
         logInfo("preview_encoder", {{"url", url}, {"encoder", name}, {"width", std::to_string(enc->width)}, {"height", std::to_string(enc->height)},
-                                       {"fps", std::to_string(av_q2d(fps))}, {"bitrate", std::to_string(kBitrate)}});
+                                       {"fps", std::to_string(av_q2d(fps))}, {"bitrate", std::to_string(options.bitrate)}});
         return true;
     }
 

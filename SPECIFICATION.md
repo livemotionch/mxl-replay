@@ -600,9 +600,10 @@ document. There are no secret settings.
     `error`, `encoder`, `frames`), then each multiview stream (`kind` `multiview`,
     `operator`, the same fields, `width`, `height`). Metrics in §10.
 - **Multiview streams** (WebRTC mode, one per operator with `OP<n>_MULTIVIEW`): the composed
-  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit 1280×720
-  with its aspect kept, never larger than the house raster, even edges (1280×720 for a
-  16:9 house), H.264 with libx264 (the picture is in host memory: no NVENC), published as
+  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit 1920×1080
+  with its aspect kept, never larger than the house raster, even edges (1920×1080, not
+  scaled, for a 1080 house), H.264 with libx264 at 10 Mbit/s CBR (the picture is in host
+  memory: no NVENC; the mosaic stays at 5 Mbit/s), published as
   the mosaic is. After each compose the composer hands the stream its latest picture and
   goes on (latest wins: a picture that arrives while the last is still encoded replaces it);
   the stream's thread (nice +10, as the composer) scales, converts and encodes it, its

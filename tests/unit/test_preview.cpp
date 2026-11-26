@@ -208,14 +208,15 @@ TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
     CHECK(map.get("tiles")->items[3].get("y")->text == "360");
 }
 
-TEST_CASE("multiview streams: the house raster fit into 1280x720, even edges, never larger")
+TEST_CASE("multiview streams: the house raster fit into 1920x1080, even edges, never larger")
 {
-    CHECK(multiviewStreamSize(1920, 1080) == std::pair{1280, 720});
-    CHECK(multiviewStreamSize(3840, 2160) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(1920, 1080) == std::pair{1920, 1080});
+    CHECK(multiviewStreamSize(3840, 2160) == std::pair{1920, 1080});
     CHECK(multiviewStreamSize(1280, 720) == std::pair{1280, 720});
-    CHECK(multiviewStreamSize(1440, 1080) == std::pair{960, 720});
+    CHECK(multiviewStreamSize(1440, 1080) == std::pair{1440, 1080});
+    CHECK(multiviewStreamSize(2880, 2160) == std::pair{1440, 1080});
     CHECK(multiviewStreamSize(720, 576) == std::pair{720, 576});
-    CHECK(multiviewStreamSize(2048, 858) == std::pair{1280, 536});
+    CHECK(multiviewStreamSize(2048, 858) == std::pair{1920, 804});
     CHECK(multiviewStreamSize(64, 32) == std::pair{64, 32});
     CHECK(multiviewStreamSize(0, 0) == std::pair{0, 0});
 }
@@ -241,7 +242,7 @@ TEST_CASE("multiview streams: one per operator with OP<n>_MULTIVIEW in WebRTC mo
     CHECK(plan.multiview[0].op == 1);
     CHECK(plan.multiview[0].path == "stack/replay/multiview-1");
     CHECK(plan.multiview[0].publishUrl == "rtsp://127.0.0.1:8554/stack/replay/multiview-1");
-    CHECK((plan.multiview[0].width == 1280 && plan.multiview[0].height == 720));
+    CHECK((plan.multiview[0].width == 1920 && plan.multiview[0].height == 1080));
     CHECK(plan.multiview[1].op == 3);
     CHECK(plan.multiview[1].path == "stack/replay/multiview-3");
 
@@ -254,8 +255,8 @@ TEST_CASE("multiview streams: one per operator with OP<n>_MULTIVIEW in WebRTC mo
     CHECK(streams[0].get("whep")->text == "https://studio.test:8889/stack/replay/multiview-1/whep");
     // No public HLS base: the own address.
     CHECK(streams[0].get("hls")->text == "http://10.4.4.4:8688/stack/replay/multiview-1/index.m3u8");
-    CHECK(streams[0].get("width")->text == "1280");
-    CHECK(streams[0].get("height")->text == "720");
+    CHECK(streams[0].get("width")->text == "1920");
+    CHECK(streams[0].get("height")->text == "1080");
     CHECK(streams[0].get("fps")->text == "25");
     CHECK(streams[1].get("operator")->text == "3");
 
