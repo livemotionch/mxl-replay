@@ -150,7 +150,9 @@ int main(int argc, char** argv)
             auto const& cfg = engine.config();
             // With VMX the pictures never pass through the GPU: the tiles are drawn on the CPU.
             mosaic = std::make_unique<replay::PreviewMosaic>(replay::mosaicLayout(cfg), replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
-            publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg));
+            replay::PreviewPublisher::Options options;
+            options.bitrate = std::int64_t{cfg.previewBitrateKbps} * 1000;
+            publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             engine.setPreviewMosaic(mosaic.get());
             publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
             replay::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.ownMediamtx ? "own" : "shared"}, {"url", preview.publishUrl},
@@ -235,7 +237,8 @@ int main(int argc, char** argv)
         }
         // WebRTC mode: each multiview is also a stream (SPECIFICATION.md §8.9), at the composer's rate. The composer hands
         // its latest picture over after each compose and goes on; the publisher's own thread (nice +10, as the composer)
-        // fits it into 1920×1080, converts and encodes it with libx264 at 10 Mbit/s (a host picture: no NVENC).
+        // fits it into PREVIEW_MULTIVIEW_MAX_HEIGHT, converts and encodes it with libx264 at PREVIEW_MULTIVIEW_BITRATE_KBPS (a
+        // host picture: no NVENC).
         for (auto const& stream : preview.multiview)
         {
             auto const found = std::find_if(composers.begin(), composers.end(), [&](auto const& c) { return c->op() == stream.op; });
@@ -252,7 +255,7 @@ int main(int argc, char** argv)
             options.threadName = "rp-mvpub-" + std::to_string(stream.op);
             options.nice = 10;
             options.threads = 4;
-            options.bitrate = replay::kMultiviewStreamBitrate;
+            options.bitrate = std::int64_t{cfg.previewMultiviewBitrateKbps} * 1000;
             made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, stream.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             (*found)->onComposed([publisher = made.publisher.get()](std::uint64_t tai) { publisher->picture(tai); });
             replay::Labels const labels{{"operator", std::to_string(stream.op)}};

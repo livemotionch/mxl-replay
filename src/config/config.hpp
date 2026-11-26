@@ -144,6 +144,11 @@ struct Config
     std::string previewPathPrefix = "mxl-replay";
     std::string previewWhepUrl;
     std::string previewHlsUrl;
+    // The H.264 streams' CBR bitrates (kbit/s): the mosaic and each operator's multiview. A multiview stream fits
+    // into previewMultiviewMaxHeight lines (16:9 box, aspect kept, never larger than the house raster).
+    int previewBitrateKbps = 5000;
+    int previewMultiviewBitrateKbps = 10000;
+    int previewMultiviewMaxHeight = 1080;
     // The built-in MediaMTX: RTSP ingest on 127.0.0.1, WHEP, HLS and ICE (UDP and TCP).
     int mediamtxRtspPort = 8854;
     int mediamtxWhepPort = 8689;

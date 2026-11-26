@@ -3500,7 +3500,8 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_HOST_ADDRESS", "MXL_OUTPUT_DOMAIN_DIR", "MXL_OUTPUT_DOMAIN_ID", "NMOS_REGISTRY_ADDRESS",
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-            "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT"};
+            "PREVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT",
+            "TSL_TCP_PORT"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};

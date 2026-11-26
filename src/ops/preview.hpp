@@ -23,11 +23,9 @@ struct MultiviewStreamPlan
     int height = 0;
 };
 
-// A multiview stream's CBR bitrate: 400 kbit per picture at 25 pictures a second.
-constexpr std::int64_t kMultiviewStreamBitrate = 10'000'000;
-// The size of a multiview stream: the house raster fit into 1920×1080 (its aspect kept, never larger than the
-// raster), even edges.
-[[nodiscard]] std::pair<int, int> multiviewStreamSize(int width, int height);
+// The size of a multiview stream: the house raster fit into a 16:9 box `maxHeight` lines high (PREVIEW_MULTIVIEW_MAX_HEIGHT,
+// 1080: 1920×1080), its aspect kept, never larger than the raster, even edges.
+[[nodiscard]] std::pair<int, int> multiviewStreamSize(int width, int height, int maxHeight = 1080);
 
 // What runs for the UI previews (SPECIFICATION.md §8.6). Never both: REPLAY_PREVIEW_MODE=jpeg makes
 // JPEG pictures on request and publishes nothing; webrtc draws, encodes and publishes the mosaic (and each

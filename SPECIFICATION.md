@@ -586,6 +586,10 @@ document. There are no secret settings.
     RTSP ingest on `127.0.0.1:MEDIAMTX_RTSP_PORT`.
   - `PREVIEW_PATH_PREFIX` (default `mxl-replay`): the stream is `<prefix>/mosaic`, an
     operator's multiview `<prefix>/multiview-<n>`.
+  - `PREVIEW_BITRATE_KBPS` (default 5000) and `PREVIEW_MULTIVIEW_BITRATE_KBPS` (default
+    10000): the CBR bitrates of the mosaic and of each multiview stream, 500–50000;
+    `PREVIEW_MULTIVIEW_MAX_HEIGHT` (default 1080, even, 360–2160): a multiview stream fits
+    into a 16:9 box this many lines high. Read at start.
   - `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL`: public bases, `<base>/<prefix>/mosaic/whep`
     and `.../index.m3u8`; empty: the own MediaMTX on `NMOS_HOST_ADDRESS` (the page puts in
     its own host name).
@@ -600,10 +604,11 @@ document. There are no secret settings.
     `error`, `encoder`, `frames`), then each multiview stream (`kind` `multiview`,
     `operator`, the same fields, `width`, `height`). Metrics in §10.
 - **Multiview streams** (WebRTC mode, one per operator with `OP<n>_MULTIVIEW`): the composed
-  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit 1920×1080
-  with its aspect kept, never larger than the house raster, even edges (1920×1080, not
-  scaled, for a 1080 house), H.264 with libx264 at 10 Mbit/s CBR (the picture is in host
-  memory: no NVENC; the mosaic stays at 5 Mbit/s), published as
+  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit a 16:9 box
+  of `PREVIEW_MULTIVIEW_MAX_HEIGHT` lines (default 1080: 1920×1080, not scaled for a 1080
+  house) with its aspect kept, never larger than the house raster, even edges, H.264 with
+  libx264 at `PREVIEW_MULTIVIEW_BITRATE_KBPS` CBR (default 10 Mbit/s; the picture is in host
+  memory: no NVENC), published as
   the mosaic is. After each compose the composer hands the stream its latest picture and
   goes on (latest wins: a picture that arrives while the last is still encoded replaces it);
   the stream's thread (nice +10, as the composer) scales, converts and encodes it, its
@@ -869,6 +874,7 @@ grain's wait for the recorder).
 | `PREVIEW_PUBLISH_URL` / `PREVIEW_PATH_PREFIX` | empty (own MediaMTX) / `mxl-replay` |
 | `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` | empty (the own MediaMTX) |
 | `MEDIAMTX_RTSP_PORT` / `_WHEP_PORT` / `_HLS_PORT` / `_ICE_UDP_PORT` | 8854 / 8689 / 8688 / 8489 |
+| `PREVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 5000 / 10000 / 1080 |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
 | `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
 | `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |

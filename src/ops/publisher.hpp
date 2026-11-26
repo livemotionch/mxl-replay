@@ -30,7 +30,7 @@ public:
         int nice = 0;
         // The encoder's threads (0: FFmpeg's choice).
         int threads = 0;
-        // CBR target and maximum, bits per second (the mosaic: 200 kbit per picture at 25 pictures a second).
+        // CBR target and maximum, bits per second (PREVIEW_BITRATE_KBPS, PREVIEW_MULTIVIEW_BITRATE_KBPS).
         std::int64_t bitrate = 5'000'000;
     };
     // `fpsNum / fpsDen`: pictures per second. `url`: rtsp://host:port/path. The source outlives the publisher.

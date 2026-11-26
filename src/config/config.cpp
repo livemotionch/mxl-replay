@@ -299,7 +299,7 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -795,6 +795,13 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.mediamtxWhepPort = parseInt("MEDIAMTX_WHEP_PORT", take(values, "MEDIAMTX_WHEP_PORT", "8689"), 1, 65535);
     cfg.mediamtxHlsPort = parseInt("MEDIAMTX_HLS_PORT", take(values, "MEDIAMTX_HLS_PORT", "8688"), 1, 65535);
     cfg.mediamtxIcePort = parseInt("MEDIAMTX_ICE_UDP_PORT", take(values, "MEDIAMTX_ICE_UDP_PORT", "8489"), 1, 65535);
+    cfg.previewBitrateKbps = parseInt("PREVIEW_BITRATE_KBPS", take(values, "PREVIEW_BITRATE_KBPS", "5000"), 500, 50000);
+    cfg.previewMultiviewBitrateKbps = parseInt("PREVIEW_MULTIVIEW_BITRATE_KBPS", take(values, "PREVIEW_MULTIVIEW_BITRATE_KBPS", "10000"), 500, 50000);
+    cfg.previewMultiviewMaxHeight = parseInt("PREVIEW_MULTIVIEW_MAX_HEIGHT", take(values, "PREVIEW_MULTIVIEW_MAX_HEIGHT", "1080"), 360, 2160);
+    if (cfg.previewMultiviewMaxHeight % 2 != 0)
+    {
+        throw ConfigError("PREVIEW_MULTIVIEW_MAX_HEIGHT must be even");
+    }
     cfg.widgetFrameAncestors = take(values, "WIDGET_FRAME_ANCESTORS", "");
     if (cfg.widgetFrameAncestors.find_first_not_of(' ') == std::string::npos)
     {

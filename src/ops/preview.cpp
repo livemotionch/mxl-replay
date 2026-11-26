@@ -27,7 +27,7 @@ PreviewPlan previewPlan(Config const& cfg)
     plan.publishUrl = plan.publishBase + "/" + plan.path;
     if (plan.webrtc)
     {
-        auto const [width, height] = multiviewStreamSize(cfg.format.width, cfg.format.height);
+        auto const [width, height] = multiviewStreamSize(cfg.format.width, cfg.format.height, cfg.previewMultiviewMaxHeight);
         for (auto const& op : cfg.operators.list())
         {
             if (op.multiview)
@@ -45,13 +45,13 @@ PreviewPlan previewPlan(Config const& cfg)
     return plan;
 }
 
-std::pair<int, int> multiviewStreamSize(int width, int height)
+std::pair<int, int> multiviewStreamSize(int width, int height, int maxHeight)
 {
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0 || maxHeight <= 0)
     {
         return {0, 0};
     }
-    double const scale = std::min({1.0, 1920.0 / width, 1080.0 / height});
+    double const scale = std::min({1.0, maxHeight * 16.0 / 9.0 / width, static_cast<double>(maxHeight) / height});
     auto const even = [scale](int size) { return std::max(2, static_cast<int>(size * scale + 0.5) & ~1); };
     return {even(width), even(height)};
 }

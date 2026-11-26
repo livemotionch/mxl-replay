@@ -219,6 +219,11 @@ TEST_CASE("multiview streams: the house raster fit into 1920x1080, even edges, n
     CHECK(multiviewStreamSize(2048, 858) == std::pair{1920, 804});
     CHECK(multiviewStreamSize(64, 32) == std::pair{64, 32});
     CHECK(multiviewStreamSize(0, 0) == std::pair{0, 0});
+    // PREVIEW_MULTIVIEW_MAX_HEIGHT: another 16:9 box.
+    CHECK(multiviewStreamSize(1920, 1080, 720) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(3840, 2160, 2160) == std::pair{3840, 2160});
+    CHECK(multiviewStreamSize(1920, 1080, 2160) == std::pair{1920, 1080});
+    CHECK(multiviewStreamSize(1440, 1080, 720) == std::pair{960, 720});
 }
 
 TEST_CASE("multiview streams: one per operator with OP<n>_MULTIVIEW in WebRTC mode, in the map and the status")
@@ -560,4 +565,26 @@ TEST_CASE("a camera's audio that stops while its video records is reported once,
     CHECK(watch.frame(false) == AudioWatch::Change::None);
     CHECK(watch.frame(false) == AudioWatch::Change::None);
     CHECK(watch.frame(false) == AudioWatch::Change::Stopped);
+}
+
+TEST_CASE("preview bitrates and the multiview stream height are settings")
+{
+    auto const defaults = configOf();
+    CHECK(defaults.previewBitrateKbps == 5000);
+    CHECK(defaults.previewMultiviewBitrateKbps == 10000);
+    CHECK(defaults.previewMultiviewMaxHeight == 1080);
+
+    auto const set = configOf({{"REPLAY_FORMAT", "1080p50"}, {"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}, {"PREVIEW_BITRATE_KBPS", "3000"},
+        {"PREVIEW_MULTIVIEW_BITRATE_KBPS", "20000"}, {"PREVIEW_MULTIVIEW_MAX_HEIGHT", "720"}});
+    CHECK(set.previewBitrateKbps == 3000);
+    CHECK(set.previewMultiviewBitrateKbps == 20000);
+    auto const plan = previewPlan(set);
+    REQUIRE(plan.multiview.size() == 1);
+    CHECK((plan.multiview[0].width == 1280 && plan.multiview[0].height == 720));
+
+    CHECK_THROWS_AS(configOf({{"PREVIEW_BITRATE_KBPS", "499"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_BITRATE_KBPS", "50001"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_BITRATE_KBPS", "ten"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "721"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "4320"}}), ConfigError);
 }
