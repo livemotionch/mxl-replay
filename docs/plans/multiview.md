@@ -1,6 +1,8 @@
 # Operators and the replay multiview (plan)
 
-Status: in progress on branch `feat/operators-multiview`. Modelled on EVS LSM: an LSM remote owns
+Status: implemented (branch `feat/operators-multiview`). The specification is `SPECIFICATION.md` §8.9; the
+decisions and the deviations from this plan are `IMPLEMENTATION_PLAN.md` deviation 64, the measured cost README
+"Multiview". This file is kept as the design record. Modelled on EVS LSM: an LSM remote owns
 outputs, controls some of them, and has its own multiviewer head; record trains and clips are shared.
 EVS's multiviewer can "follow the controlled PGM"; MultiReview browses all angles on one playhead.
 
