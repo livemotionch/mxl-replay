@@ -15,6 +15,8 @@ struct MultiviewSource
     std::uint64_t periodNs = 0;
     // The TAI of its stored frame nearest a time (FrameRing::nearestNs); 0 when it has none.
     std::function<std::uint64_t(std::uint64_t)> nearestNs;
+    // The TAI of its newest stored frame (FrameRing::newestNs); 0 when it has none. Only a live pick asks it.
+    std::function<std::uint64_t()> newestNs;
 };
 
 struct MultiviewTile
@@ -29,7 +31,11 @@ struct MultiviewTile
 // The synced pick (docs/plans/multiview.md §2): each camera's stored frame nearest `positionNs` within half its
 // source period (an HFR camera lands on its nearest phase), else none, never a distant frame. `sourceCamera` is the
 // camera the followed channel plays: 0 (uploads) has no TAI relation to the cameras, so every tile is none.
-[[nodiscard]] std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cameras, std::uint64_t positionNs, int sourceCamera);
+// `liveSlackNs` (non-zero only while the followed channel is live): a camera whose frame at the position is not
+// recorded yet shows its newest frame when that is at or before the position and at most `liveSlackNs` before it (a
+// camera that stopped recording still shows none).
+[[nodiscard]] std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cameras, std::uint64_t positionNs, int sourceCamera,
+    std::uint64_t liveSlackNs = 0);
 
 // One rectangle of the composed multiview picture. x and w are even, and so are y and h.
 struct MultiviewRect

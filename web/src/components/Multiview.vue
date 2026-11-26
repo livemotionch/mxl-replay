@@ -22,18 +22,25 @@ const enabled = computed(() => Boolean(mv.value?.enabled));
 const primary = computed(() => channels.value.find((c) => c.index === op.value?.primary) || null);
 const webrtc = computed(() => state.status?.preview?.mode === "webrtc");
 
-// The layout: fetched again when the operator, its channels or the cameras change.
+// The layout: fetched again when the operator, its channels or the cameras change. Only the newest request's answer
+// is used: switching operators quickly must not leave the previous operator's layout.
 const layout = ref(null);
 const layoutError = ref("");
 const layoutKey = computed(() => (op.value ? `${op.value.index}:${op.value.channels.join(",")}:${state.status?.cameras?.length ?? 0}` : ""));
+let layoutRequest = 0;
 watch(
   layoutKey,
   async (key) => {
     if (!key) return;
+    const request = ++layoutRequest;
+    const index = op.value.index;
     try {
-      layout.value = await api.get(`/api/v1/operators/${op.value.index}/multiview/layout`);
+      const answer = await api.get(`/api/v1/operators/${index}/multiview/layout`);
+      if (request !== layoutRequest) return;
+      layout.value = answer;
       layoutError.value = "";
     } catch (e) {
+      if (request !== layoutRequest) return;
       layoutError.value = e.message;
     }
   },
@@ -45,7 +52,8 @@ const pct = (r) => ({
   width: `${(100 * r.w) / layout.value.width}%`,
   height: `${(100 * r.h) / layout.value.height}%`,
 });
-const tiles = computed(() => layout.value?.tiles || []);
+// Another operator's layout (the new one is on its way) maps no clicks.
+const tiles = computed(() => (layout.value && layout.value.operator === op.value?.index ? layout.value.tiles : []));
 const tileStyle = (t) => pct(t);
 
 // Without the composer: the camera tiles show the synced pick (JPEG mode, not live), else the live pictures.

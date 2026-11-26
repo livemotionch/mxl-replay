@@ -76,9 +76,15 @@ std::string Operators::channelList(std::vector<int> const& channels)
 bool Operators::parseChannelList(std::string const& text, std::vector<int>& out)
 {
     out.clear();
-    if (trim(text).empty())
+    auto const trimmed = trim(text);
+    if (trimmed.empty())
     {
         return true;
+    }
+    // "1," or ",1": an empty element (getline drops the one after a trailing comma).
+    if (trimmed.front() == ',' || trimmed.back() == ',')
+    {
+        return false;
     }
     std::stringstream stream(text);
     std::string item;
@@ -112,6 +118,34 @@ bool Operators::parse(std::map<std::string, std::string> const& values, int chan
             return false;
         }
         count = std::stoi(value);
+    }
+    // OP<n>_LABEL, _CHANNELS or _MULTIVIEW of an operator that does not exist is a mistake, not a key to ignore
+    // (OP<n>_CONTROLLED is state: one left by more operators before is dropped).
+    for (auto const& [key, value] : values)
+    {
+        (void)value;
+        if (key.size() < 4 || key.rfind("OP", 0) != 0 || std::isdigit(static_cast<unsigned char>(key[2])) == 0)
+        {
+            continue;
+        }
+        auto const underscore = key.find('_');
+        if (underscore == std::string::npos || underscore > 5)
+        {
+            continue;
+        }
+        auto const digits = key.substr(2, underscore - 2);
+        auto const field = key.substr(underscore + 1);
+        if (!std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c) != 0; }) ||
+            (field != "LABEL" && field != "CHANNELS" && field != "MULTIVIEW"))
+        {
+            continue;
+        }
+        if (int const n = std::stoi(digits); n < 1 || n > count)
+        {
+            error = key + " is set but there is no operator " + std::to_string(n) + " (REPLAY_OPERATORS is " + std::to_string(count) + ", at most " +
+                    std::to_string(kMax) + ")";
+            return false;
+        }
     }
     std::vector<int> owner(static_cast<std::size_t>(channels) + 1, 0);
     for (int n = 1; n <= count; ++n)

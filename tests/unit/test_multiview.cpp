@@ -226,6 +226,57 @@ TEST_CASE("the multiview follows the primary's last grain: replay, live, angles 
     CHECK(view.get("cameras")->items[1].get("frame_ns")->text == std::to_string(12 * kHouse));
 }
 
+TEST_CASE("live: a camera's newest frame stands in for the one not recorded yet, a stopped camera shows none")
+{
+    auto const recorded = every(kHouse, 13); // frames 0..12
+    auto const withNewest = [](MultiviewSource source, std::set<std::uint64_t> const& frames) {
+        source.newestNs = [frames] { return frames.empty() ? 0 : *frames.rbegin(); };
+        return source;
+    };
+    std::vector<MultiviewSource> const sources{withNewest(camera(1, kHouse, recorded), recorded),
+        withNewest(camera(2, kHouse, every(kHouse, 6)), every(kHouse, 6))};
+    // Replay keeps the strict rule: frame 13 is not stored, 12 is a period away.
+    auto tiles = multiviewPick(sources, 13 * kHouse, 1);
+    CHECK_FALSE(tiles[0].found);
+    // Live: the newest frame, a period before the position.
+    tiles = multiviewPick(sources, 13 * kHouse, 1, 4 * kHouse);
+    REQUIRE(tiles[0].found);
+    CHECK(tiles[0].frameNs == 12 * kHouse);
+    CHECK(tiles[0].offsetNs == -static_cast<std::int64_t>(kHouse));
+    // Camera 2 stopped at frame 5: further back than the slack.
+    CHECK_FALSE(tiles[1].found);
+    // An upload still shows none.
+    CHECK_FALSE(multiviewPick(sources, 13 * kHouse, 0, 4 * kHouse)[0].found);
+}
+
+TEST_CASE("live follow: the cameras show the frame the channel shows, not NO FRAME")
+{
+    Bench bench("mxl-replay-multiview-live", 2, 1);
+    for (int i = 0; i <= 12; ++i)
+    {
+        bench.record(1, static_cast<std::uint64_t>(i) * kHouse);
+        bench.record(2, static_cast<std::uint64_t>(i) * kHouse);
+    }
+    auto& engine = *bench.engine;
+    engine.live(1);
+    // The live position is frame 13, which the recorders have not stored yet.
+    (void)engine.render(1, 15 * kHouse);
+    auto const view = bench.multiview();
+    CHECK(view.get("live")->boolean);
+    for (auto const& camera : view.get("cameras")->items)
+    {
+        REQUIRE(camera.get("frame_ns")->kind != Json::Kind::Null);
+        CHECK(camera.get("frame_ns")->text == std::to_string(12 * kHouse));
+    }
+    MultiviewState state;
+    REQUIRE(engine.multiviewState(1, state));
+    CHECK(state.state == "LIVE");
+    for (auto const& camera : state.cameras)
+    {
+        CHECK(camera.found);
+    }
+}
+
 TEST_CASE("camera preview at a position: the synced frame or 404")
 {
     Bench bench("mxl-replay-multiview-preview", 1, 1);
@@ -242,6 +293,13 @@ TEST_CASE("camera preview at a position: the synced frame or 404")
     CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(50 * kHouse)).status == 404);
     CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=abc").status == 400);
     CHECK(call(engine, "GET", "/api/v1/cameras/2/preview.jpg", {}, "tai_ns=0").status == 404);
+    // The synced previews have a cache of their own: they do not fill (and clear) the thumbnails' cache.
+    auto const before = engine.previewCacheSize();
+    for (int i = 1; i < 10; ++i)
+    {
+        CHECK_FALSE(engine.cameraPreviewJpegAt(1, static_cast<std::uint64_t>(i) * kHouse).empty());
+    }
+    CHECK(engine.previewCacheSize() == before);
 }
 
 TEST_CASE("clips of chosen angles: one clip per camera in one group")

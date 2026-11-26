@@ -146,8 +146,9 @@ MultiviewComposer::MultiviewComposer(Engine& engine, int op, MultiviewTileCache&
     base_.fill(kBlackY, kBlackC, kBlackC);
     shown_.resize(layout_.tiles.size());
     overlay_.resize(width_, height_);
-    pool_.push_back(std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_)));
-    packV210WithOverlay(base_, nullptr, pool_.front()->data());
+    auto first = std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_));
+    packV210WithOverlay(base_, nullptr, first->data());
+    current_ = std::move(first);
     for (char const* result : {"drawn", "repeat", "missing"})
     {
         engine_.metrics().inc("multiview_tiles_total", {{"operator", std::to_string(op_)}, {"result", result}}, 0);
@@ -165,7 +166,7 @@ std::vector<std::uint8_t> const& MultiviewComposer::compose(std::uint64_t taiNs)
         lastIndex_ = index;
         refresh();
     }
-    return *pool_[current_];
+    return *current_;
 }
 
 void MultiviewComposer::countTile(char const* result)
@@ -179,7 +180,7 @@ void MultiviewComposer::refresh()
 {
     auto const began = std::chrono::steady_clock::now();
     MultiviewState state;
-    // The only part under the engine lock: the state and a copy of each channel's last picture.
+    // The only part under the engine lock: the state and a reference to each channel's last picture.
     if (!engine_.multiviewState(op_, state, &pictures_))
     {
         return;
@@ -194,9 +195,9 @@ void MultiviewComposer::refresh()
         TileRect const rect{tile.rect.x, tile.rect.y, tile.rect.w, tile.rect.h};
         if (tile.kind == "channel")
         {
-            auto& picture = channel < pictures_.size() ? pictures_[channel] : shown.picture;
+            auto const picture = channel < pictures_.size() ? std::move(pictures_[channel]) : nullptr;
             ++channel;
-            if (picture.empty())
+            if (!picture || picture->empty())
             {
                 if (!shown.valid || !shown.missing)
                 {
@@ -205,19 +206,22 @@ void MultiviewComposer::refresh()
                 }
                 shown.valid = true;
                 shown.missing = true;
-                shown.picture.clear();
+                shown.picture.reset();
                 countTile("missing");
                 continue;
             }
-            // A paused channel repeats its picture: compared, not scaled again.
-            if (shown.valid && !shown.missing && shown.picture.size() == picture.size() && std::memcmp(shown.picture.data(), picture.data(), picture.size()) == 0)
+            // A paused channel repeats its picture (the same one, or an equal one rendered again): compared, not
+            // scaled again. Without the engine lock: a channel's picture is never written into.
+            if (shown.valid && !shown.missing && shown.picture &&
+                (shown.picture == picture ||
+                    (shown.picture->size() == picture->size() && std::memcmp(shown.picture->data(), picture->data(), picture->size()) == 0)))
             {
+                shown.picture = picture;
                 countTile("repeat");
                 continue;
             }
-            scaleV210Into(base_, rect, picture.data(), width_, height_);
-            // The copy becomes the tile's picture; the old one is the buffer of the next copy.
-            shown.picture.swap(picture);
+            scaleV210Into(base_, rect, picture->data(), width_, height_);
+            shown.picture = picture;
             shown.valid = true;
             shown.missing = false;
             changed = true;
@@ -267,23 +271,11 @@ void MultiviewComposer::refresh()
     changed = updateOverlay(state) || changed;
     if (changed)
     {
-        // A picture nobody else holds (the preview may still read the last one).
-        std::size_t next = pool_.size();
-        for (std::size_t i = 0; i < pool_.size(); ++i)
-        {
-            if (i != current_ && pool_[i].use_count() == 1)
-            {
-                next = i;
-                break;
-            }
-        }
-        if (next == pool_.size())
-        {
-            pool_.push_back(std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_)));
-        }
-        packV210WithOverlay(base_, &prepared_, pool_[next]->data());
-        current_ = next;
-        engine_.keepMultiviewPicture(op_, pool_[current_]);
+        // A buffer of its own: the last picture may still be read by the preview, and is never written into again.
+        auto next = std::make_shared<std::vector<std::uint8_t>>(v210Size(width_, height_));
+        packV210WithOverlay(base_, &prepared_, next->data());
+        current_ = std::move(next);
+        engine_.keepMultiviewPicture(op_, current_);
         ++counts_.composes;
     }
     engine_.metrics().observe("multiview_compose_seconds", {{"operator", std::to_string(op_)}},
@@ -297,7 +289,8 @@ bool MultiviewComposer::updateOverlay(MultiviewState const& state)
     auto const& cfg = engine_.config();
     std::string const positionTc = formatTimecode(state.positionNs, cfg.format.rateNum, cfg.format.rateDen);
     std::string const headerLeft = state.label + dot + "FOLLOWING " + state.followLabel;
-    std::string const headerRight = (state.live ? std::string("LIVE") : percent(state.speed)) + "  " + positionTc;
+    // The followed channel's state as its tile shows it; the speed only while it plays.
+    std::string const headerRight = stateText(state.state, state.speed) + "  " + positionTc;
     // Everything the overlay shows: drawn again only when this changes.
     std::ostringstream key;
     key << headerLeft << '|' << headerRight;
@@ -309,9 +302,9 @@ bool MultiviewComposer::updateOverlay(MultiviewState const& state)
     for (auto const& camera : state.cameras)
     {
         key << "|k" << camera.index << ':' << camera.label << ':' << camera.colour << ':' << camera.found << ':' << camera.timecode;
-        for (auto const& [on, red] : camera.on)
+        for (auto const& on : camera.on)
         {
-            key << ',' << on << red;
+            key << ',' << on.channel << ':' << on.label << ':' << on.red;
         }
     }
     if (key.str() == overlayKey_)
@@ -403,11 +396,11 @@ bool MultiviewComposer::updateOverlay(MultiviewState const& state)
                 int const segment = (r.w - 2 * thin) / count;
                 for (int i = 0; i < count; ++i)
                 {
-                    auto const [on, red] = cam.on[static_cast<std::size_t>(i)];
+                    auto const& on = cam.on[static_cast<std::size_t>(i)];
                     int const x = r.x + thin + i * segment;
-                    overlay.fillRect(x, r.y + thin, segment - (i + 1 < count ? thin : 0), strip, red ? tallyColour(1) : multiviewChannelColour(on));
-                    auto const& channels = cfg.channelList;
-                    auto const label = on >= 1 && on <= static_cast<int>(channels.size()) ? channels[static_cast<std::size_t>(on - 1)].label : std::to_string(on);
+                    overlay.fillRect(x, r.y + thin, segment - (i + 1 < count ? thin : 0), strip, on.red ? tallyColour(1) : multiviewChannelColour(on.channel));
+                    // The label taken with the state, under the engine lock (an import may change it).
+                    auto const& label = on.label;
                     int const textSize = std::max(8, strip * 3 / 4);
                     barText(overlay, x + small, r.y + thin, strip, fitText(overlay, label, textSize, segment - 2 * small), textSize, {0, 0, 0, 255});
                 }

@@ -4,7 +4,7 @@
 
 namespace replay
 {
-std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cameras, std::uint64_t positionNs, int sourceCamera)
+std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cameras, std::uint64_t positionNs, int sourceCamera, std::uint64_t liveSlackNs)
 {
     std::vector<MultiviewTile> tiles;
     tiles.reserve(cameras.size());
@@ -16,11 +16,22 @@ std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cam
         {
             auto const frame = source.nearestNs(positionNs);
             auto const distance = frame > positionNs ? frame - positionNs : positionNs - frame;
-            if (frame != 0 && distance <= source.periodNs / 2)
+            auto shown = frame != 0 && distance <= source.periodNs / 2 ? frame : 0;
+            // Live: the recorder may not have stored this camera's frame at the position yet; its newest one, when
+            // that is just before.
+            if (shown == 0 && liveSlackNs != 0 && source.newestNs)
+            {
+                auto const newest = source.newestNs();
+                if (newest != 0 && newest <= positionNs && positionNs - newest <= liveSlackNs)
+                {
+                    shown = newest;
+                }
+            }
+            if (shown != 0)
             {
                 tile.found = true;
-                tile.frameNs = frame;
-                tile.offsetNs = static_cast<std::int64_t>(frame) - static_cast<std::int64_t>(positionNs);
+                tile.frameNs = shown;
+                tile.offsetNs = static_cast<std::int64_t>(shown) - static_cast<std::int64_t>(positionNs);
             }
         }
         tiles.push_back(tile);

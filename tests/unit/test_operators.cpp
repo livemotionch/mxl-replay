@@ -128,6 +128,30 @@ TEST_CASE("invalid operator configuration names the key")
     CHECK(configError(base, {{"OP1_CHANNELS", "1"}, {"OP1_LABEL", "A"}, {"OP1_MULTIVIEW", "false"}, {"OP1_CONTROLLED", "1"}}).empty());
     CHECK(configError(base, {{"OP1_FOO", "1"}}).find("unknown configuration key OP1_FOO") != std::string::npos);
     CHECK(configError(base, {{"REPLAY_OPERATORS", "1"}}).empty());
+    // An empty element.
+    CHECK(with({{"OP1_CHANNELS", "1,"}}).find("OP1_CHANNELS") != std::string::npos);
+    CHECK(with({{"OP1_CHANNELS", ",1"}}).find("OP1_CHANNELS") != std::string::npos);
+    CHECK(with({{"OP1_CHANNELS", "1,,2"}}).find("OP1_CHANNELS") != std::string::npos);
+    // Keys of an operator that does not exist (env or config file), not silently ignored.
+    CHECK(with({{"REPLAY_OPERATORS", "2"}, {"OP1_CHANNELS", "1"}, {"OP2_CHANNELS", "2"}, {"OP3_LABEL", "C"}}).find("OP3_LABEL") != std::string::npos);
+    CHECK(with({{"OP2_MULTIVIEW", "true"}}).find("OP2_MULTIVIEW") != std::string::npos);
+    CHECK(with({{"OP9_CHANNELS", "1"}}).find("OP9_CHANNELS") != std::string::npos);
+    CHECK(configError(base, {{"OP4_LABEL", "D"}}).find("OP4_LABEL") != std::string::npos);
+    // A control left in the state by more operators before is state, not an error.
+    CHECK(configError(base, {{"OP3_CONTROLLED", "1"}}).empty());
+}
+
+TEST_CASE("export: one operator owning some of the channels keeps its OP1_CHANNELS")
+{
+    auto env = baseEnv(freshDir("mxl-replay-op-export"), 3);
+    auto const all = exportKeyValue(loadConfig(env, {}).config);
+    CHECK(all.find("OP1_CHANNELS") == std::string::npos);
+    env["OP1_CHANNELS"] = "1,2";
+    auto const some = exportKeyValue(loadConfig(env, {}).config);
+    CHECK(some.find("OP1_CHANNELS=1,2\n") != std::string::npos);
+    // Every channel in another order is written out too.
+    env["OP1_CHANNELS"] = "3,2,1";
+    CHECK(exportKeyValue(loadConfig(env, {}).config).find("OP1_CHANNELS=3,2,1\n") != std::string::npos);
 }
 
 TEST_CASE("an invalid stored OP<n>_CONTROLLED falls back to the first channel")
@@ -214,6 +238,38 @@ TEST_CASE("import: control applies at once, operators and ownership need a resta
     result = engine.importConfigJson(R"({"OP1_CHANNELS":"1","OP2_CHANNELS":"1,3"})");
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("OP2_CHANNELS") != std::string::npos);
+    result = engine.importConfigJson(R"({"OP3_LABEL":"Three"})");
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("OP3_LABEL") != std::string::npos);
+    engine.openBuffer();
+    CHECK(call(engine, "POST", "/api/v1/config/import", R"({"OP3_LABEL":"Three"})").status == 400);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("import: a new label of an operator with a multiview sender applies at once and needs a restart for the sender")
+{
+    auto const dir = freshDir("mxl-replay-op-import-label");
+    auto env = baseEnv(dir, 2);
+    env["REPLAY_OPERATORS"] = "2";
+    env["OP1_CHANNELS"] = "1";
+    env["OP2_CHANNELS"] = "2";
+    env["OP1_MULTIVIEW"] = "true";
+    auto const loaded = loadConfig(env, {});
+    Engine engine(loaded.config, loaded.flat, loaded.state);
+    // Operator 2 has no sender: nothing to restart.
+    auto result = engine.importConfigJson(R"({"OP2_LABEL":"Slomo"})");
+    CHECK(result.ok);
+    CHECK_FALSE(result.restartRequired);
+    result = engine.importConfigJson(R"({"OP1_LABEL":"EVS 1"})");
+    CHECK(result.ok);
+    CHECK(result.restartRequired);
+    CHECK(engine.operators().find(1)->label == "EVS 1");
+    MultiviewState state;
+    REQUIRE(engine.multiviewState(1, state));
+    CHECK(state.label == "EVS 1");
+    // The same label again: no change.
+    result = engine.importConfigJson(R"({"OP1_LABEL":"EVS 1"})");
+    CHECK_FALSE(result.restartRequired);
     std::filesystem::remove_all(dir);
 }
 
@@ -294,6 +350,12 @@ TEST_CASE("channel commands do not change control; the status and the API show t
     CHECK(call(engine, "POST", "/api/v1/operators/1/control", R"({"channels":"2"})").status == 400);
     CHECK(call(engine, "POST", "/api/v1/operators/1/control", "{}").status == 400);
     CHECK(call(engine, "POST", "/api/v1/operators/9/control", R"({"channels":[1]})").status == 404);
+    // Exact paths only.
+    CHECK(call(engine, "POST", "/api/v1/operators/1/anything/control", R"({"channels":[1]})").status == 404);
+    CHECK(call(engine, "POST", "/api/v1/operators/1/control/", R"({"channels":[1]})").status == 404);
+    CHECK(call(engine, "GET", "/api/v1/operators/1/x/multiview/layout").status == 404);
+    CHECK(call(engine, "GET", "/api/v1/operators/1/layout").status == 404);
+    CHECK(call(engine, "GET", "/api/v1/operators/1/multiview/layout").status == 200);
     CHECK(controlled(engine, 1) == "2");
     // The multiview follows the new primary.
     doc = status(engine);

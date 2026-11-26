@@ -47,8 +47,9 @@ private:
 // One operator's multiview picture (docs/plans/multiview.md §3): v210 at the house raster, the operator's channels and
 // every camera at the synced pick, with their overlays. Called by the operator's own output thread once per house
 // grain; it composes again on every mosaicStep-th grain (25/s at 50p) and gives the last picture in between. It takes
-// the engine lock only to copy what it shows (Engine::multiviewState): the decodes, the scaling and the overlay run
-// without it, so channel playout never waits for it.
+// the engine lock only to take what it shows (Engine::multiviewState: the state and references to the channels' last
+// pictures, nothing copied): the compares, decodes, the scaling and the overlay run without it, so channel playout
+// never waits for it.
 class MultiviewComposer
 {
 public:
@@ -92,18 +93,18 @@ private:
         bool valid = false;
         bool missing = false;
         std::uint64_t frameNs = 0;
-        std::vector<std::uint8_t> picture;
+        std::shared_ptr<std::vector<std::uint8_t> const> picture;
     };
     std::vector<TileShown> shown_;
-    // Copies of the channels' last pictures (Engine::multiviewState).
-    std::vector<std::vector<std::uint8_t>> pictures_;
+    // The channels' last pictures (Engine::multiviewState).
+    std::vector<std::shared_ptr<std::vector<std::uint8_t> const>> pictures_;
     Overlay overlay_;
     PreparedOverlay prepared_;
     std::string overlayKey_;
-    // The composed pictures: the one handed out (`current_`) and the ones the preview may still read; a picture is
-    // written again only when nobody else holds it.
-    std::vector<std::shared_ptr<std::vector<std::uint8_t>>> pool_;
-    std::size_t current_ = 0;
+    // The last composed picture. A new picture is packed into a buffer of its own and handed out (to the output and
+    // the preview, Engine::keepMultiviewPicture) only when it is complete; a picture handed out is never written into
+    // again, so a reader holding it needs no lock.
+    std::shared_ptr<std::vector<std::uint8_t> const> current_;
     bool composed_ = false;
     std::uint64_t lastIndex_ = 0;
     Counts counts_;

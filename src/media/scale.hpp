@@ -25,7 +25,8 @@ struct TileRect
 };
 
 // Bilinear scale (fixed point, pixel centres; 2:1 is a 2×2 box) of a whole picture into `rect` of `dst`. Only the
-// source lines the rectangle needs are read; a packed v210 source is unpacked a line at a time.
+// source lines the rectangle needs are read; a packed v210 source is unpacked a line at a time. A rectangle with an
+// odd x or w is not drawn.
 void scaleFrameInto(Frame10& dst, TileRect const& rect, Frame10 const& src);
 void scaleV210Into(Frame10& dst, TileRect const& rect, std::uint8_t const* v210, int width, int height);
 // `rect` of `dst` in one colour.

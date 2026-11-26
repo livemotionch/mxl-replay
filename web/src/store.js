@@ -58,14 +58,23 @@ export const pickableChannels = computed(() => {
 });
 export const operatorLabel = (index) => operators.value.find((o) => o.index === index)?.label || `Operator ${index}`;
 
-// After a control change, the pushes already on their way still carry the old primary: hold the page's
-// channel until the answer is in.
-let controlHold = 0;
+// A control change: the page shows the channel it asked for until the answer is in (`wanted`, the newest request),
+// and a status made before the answer (a push already on its way, `tai_ns` older than the answer's) does not move
+// it back. The requests go out one after the other, so the server ends on the last pick.
+let wanted = null; // { op, channel } of the newest request not answered yet
+let answeredNs = 0; // the newest control answer's tai_ns
+let controlQueue = Promise.resolve();
 
 function followPrimary() {
-  if (!state.follow || Date.now() < controlHold) return;
+  if (!state.follow) return;
   const op = currentOperator.value;
-  if (op && op.primary) state.channel = op.primary;
+  if (!op || !op.primary) return;
+  if (wanted && wanted.op === op.index) {
+    state.channel = wanted.channel;
+    return;
+  }
+  if ((state.status?.tai_ns ?? 0) < answeredNs) return;
+  state.channel = op.primary;
 }
 
 /** The app's operator (?operator=, the picker): kept in this browser. */
@@ -81,20 +90,31 @@ export function setOperator(index) {
 
 /** POST /api/v1/operators/{o}/control: operator `op` controls `channel` (its primary). */
 export function controlChannel(op, channel) {
+  const request = { op, channel };
   if (op === currentOperator.value?.index && state.follow) {
     state.channel = channel;
-    controlHold = Date.now() + 1000;
+    wanted = request;
   }
-  return act(async () => {
-    try {
-      const status = await api.post(`/api/v1/operators/${op}/control`, { channels: [channel] });
-      controlHold = 0;
-      applyStatus(status);
-      return status;
-    } finally {
-      controlHold = 0;
-    }
-  });
+  const run = controlQueue.then(() =>
+    act(async () => {
+      try {
+        const status = await api.post(`/api/v1/operators/${op}/control`, { channels: [channel] });
+        if (wanted === request) wanted = null;
+        answeredNs = Math.max(answeredNs, status?.tai_ns ?? 0);
+        applyStatus(status);
+        return status;
+      } catch (e) {
+        // Refused or lost: the page follows the server again.
+        if (wanted === request) {
+          wanted = null;
+          followPrimary();
+        }
+        throw e;
+      }
+    }),
+  );
+  controlQueue = run;
+  return run;
 }
 
 /** The page's channel: the server's control of the page's operator, or (a widget's own channel) only here. */
@@ -104,7 +124,12 @@ export function selectChannel(index) {
     state.channel = index;
     return undefined;
   }
-  if (index === op.primary && op.controlled.length === 1) return undefined;
+  // Compared with the pick on its way, if there is one (a second quick pick, a double Tab), not the server's.
+  if (wanted && wanted.op === op.index) {
+    if (index === wanted.channel) return undefined;
+  } else if (index === op.primary && op.controlled.length === 1) {
+    return undefined;
+  }
   return controlChannel(op.index, index);
 }
 

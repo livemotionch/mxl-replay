@@ -152,6 +152,10 @@ constexpr int kDecodeAheadGrains = 2;
 constexpr int kDecodeAheadNext = 6;
 constexpr std::chrono::milliseconds kDecodeAheadWait{5};
 
+// The synced pick of a live channel (docs/plans/multiview.md §2): a camera's newest frame up to this many house
+// grains before the position stands in for the one the recorder has not stored yet.
+constexpr std::int64_t kMultiviewLiveSlackFrames = 4;
+
 std::string jsonString(std::string const& text)
 {
     return "\"" + jsonEscape(text) + "\"";
@@ -314,8 +318,11 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     Frame10 black;
     black.allocate(config_.format.width, config_.format.height);
     black.fill(64, 512, 512);
-    blackV210_.resize(v210Size(black.width, black.height));
-    packV210(black, blackV210_.data(), 0);
+    {
+        auto blackV210 = std::make_shared<std::vector<std::uint8_t>>(v210Size(black.width, black.height));
+        packV210(black, blackV210->data(), 0);
+        blackV210_ = std::move(blackV210);
+    }
     for (auto const& channel : config_.channelList)
     {
         ChannelRuntime runtime;
@@ -924,22 +931,31 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     readAhead(channel);
     int const camera = runtime.scheduler.camera;
     auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
-    runtime.rendered = true;
-    runtime.renderedNs = position;
-    runtime.renderedCamera = camera;
+    // What the multiview follows (docs/plans/multiview.md §2): the grain's position, and live the stored frame it shows.
+    std::uint64_t followNs = position;
     // Live: the recorder stores frame M-2 just as grain M starts. Wait briefly for it instead of
     // showing the frame before (and skipping it on the next grain). A camera that is not
     // recording close to live is not waited for.
     if (auto const* ring = ringOf(camera); runtime.liveMode && ring != nullptr)
     {
+        auto const slack = 3 * static_cast<std::uint64_t>(period);
         auto const newest = ring->newestNs();
-        if (newest < position && newest + 3 * static_cast<std::uint64_t>(period) >= position)
+        if (newest < position && newest + slack >= position)
         {
             lock.unlock();
             ring->waitFor(position, std::chrono::nanoseconds(period / 2));
             lock.lock();
         }
+        // The frame this grain shows (the nearest stored one), when it is near: the other cameras are picked at it.
+        auto const shown = ring->nearestNs(position);
+        if (shown != 0 && (shown > position ? shown - position : position - shown) <= slack)
+        {
+            followNs = shown;
+        }
     }
+    runtime.rendered = true;
+    runtime.renderedNs = followNs;
+    runtime.renderedCamera = camera;
     // The grain's audio comes first (1.8.7): it needs only the position, not the picture, so it goes
     // out before the picture is rendered (10–20 ms on a busy GPU) and is no longer late by that much.
     int const samples = audioSamplesForFrame(timestampToIndex(config_.format.rateNum, config_.format.rateDen, outputTaiNs), config_.format.rateNum,
@@ -1197,7 +1213,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             lock.lock();
             if (renderedOnGpu || mixedV210)
             {
-                runtime.lastV210 = rendered.v210;
+                runtime.lastV210 = std::make_shared<std::vector<std::uint8_t> const>(rendered.v210);
             }
         }
     }
@@ -1246,7 +1262,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         if (onGpu)
         {
             rendered.v210 = std::move(gpuPicture.v210);
-            runtime.lastV210 = rendered.v210;
+            runtime.lastV210 = std::make_shared<std::vector<std::uint8_t> const>(rendered.v210);
             renderedOnGpu = true;
             devicePicture = true;
             if (wantFlow)
@@ -1342,9 +1358,9 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     bool blackFrame = false;
     if (runtime.black || (!foundA && !foundB))
     {
-        if (!runtime.black && cfg.idle == IdleSource::Last && !runtime.lastV210.empty())
+        if (!runtime.black && cfg.idle == IdleSource::Last && runtime.lastV210 && !runtime.lastV210->empty())
         {
-            rendered.v210 = runtime.lastV210;
+            rendered.v210 = *runtime.lastV210;
             renderedOnGpu = true;
         }
         else if (!runtime.black && cfg.idle == IdleSource::Last && !runtime.last.empty())
@@ -1414,18 +1430,18 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     if (blackFrame)
     {
-        rendered.v210 = blackV210_;
+        rendered.v210 = *blackV210_;
         runtime.lastV210 = blackV210_;
     }
     else if (directV210 || blendedV210)
     {
-        runtime.lastV210 = rendered.v210;
+        runtime.lastV210 = std::make_shared<std::vector<std::uint8_t> const>(rendered.v210);
     }
     else if (!renderedOnGpu && !mixedV210)
     {
         rendered.v210.resize(v210Size(picture.width, picture.height));
         packV210(picture, rendered.v210.data(), 0);
-        runtime.lastV210 = rendered.v210;
+        runtime.lastV210 = std::make_shared<std::vector<std::uint8_t> const>(rendered.v210);
         runtime.last = std::move(picture);
     }
     rendered.positionNs = position;
@@ -2315,18 +2331,12 @@ void Engine::writeOperator(std::ostream& out, Operator const& op) const
         << ",\"controlled\":" << list(op.controlled) << ",\"primary\":" << op.primary();
     // The synced pick (docs/plans/multiview.md §2): every camera at the primary's position at its last grain.
     auto const& primary = channels_[static_cast<std::size_t>(op.primary() - 1)];
-    auto const position = primary.rendered ? primary.renderedNs : static_cast<std::uint64_t>(std::max<std::int64_t>(0, primary.scheduler.positionNs));
-    int const followed = primary.rendered ? primary.renderedCamera : primary.scheduler.camera;
-    std::vector<MultiviewSource> sources;
-    for (std::size_t i = 0; i < cameras_.size(); ++i)
-    {
-        auto const* ring = &cameras_[i].ring;
-        sources.push_back({config_.cameras[i].index, sourcePeriod(config_.cameras[i].index), [ring](std::uint64_t ns) { return ring->nearestNs(ns); }});
-    }
+    std::uint64_t position = 0;
+    auto const tiles = multiviewPickOf(op, position);
     out << ",\"multiview\":{\"enabled\":" << (op.multiview ? "true" : "false") << ",\"follow\":" << op.primary() << ",\"position_ns\":" << position
         << ",\"live\":" << (primary.liveMode ? "true" : "false") << ",\"cameras\":[";
     bool first = true;
-    for (auto const& tile : multiviewPick(sources, position, followed))
+    for (auto const& tile : tiles)
     {
         out << (first ? "" : ",") << "{\"camera\":" << tile.camera;
         first = false;
@@ -2356,7 +2366,25 @@ void Engine::writeOperator(std::ostream& out, Operator const& op) const
     out << "]}}";
 }
 
-bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::vector<std::uint8_t>>* pictures) const
+std::vector<MultiviewTile> Engine::multiviewPickOf(Operator const& op, std::uint64_t& positionNs) const
+{
+    auto const& primary = channels_[static_cast<std::size_t>(op.primary() - 1)];
+    positionNs = primary.rendered ? primary.renderedNs : static_cast<std::uint64_t>(std::max<std::int64_t>(0, primary.scheduler.positionNs));
+    int const followed = primary.rendered ? primary.renderedCamera : primary.scheduler.camera;
+    std::vector<MultiviewSource> sources;
+    for (std::size_t i = 0; i < cameras_.size(); ++i)
+    {
+        auto const* ring = &cameras_[i].ring;
+        sources.push_back({config_.cameras[i].index, sourcePeriod(config_.cameras[i].index), [ring](std::uint64_t ns) { return ring->nearestNs(ns); },
+            [ring] { return ring->newestNs(); }});
+    }
+    // Live, a camera the recorder has not stored the position's frame of yet shows its newest frame of the last few
+    // grains; a replay keeps the strict rule.
+    auto const slack = primary.liveMode ? kMultiviewLiveSlackFrames * framePeriodNs(config_.format.rateNum, config_.format.rateDen) : 0;
+    return multiviewPick(sources, positionNs, followed, static_cast<std::uint64_t>(slack));
+}
+
+bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::shared_ptr<std::vector<std::uint8_t> const>>* pictures) const
 {
     std::lock_guard lock{mutex_};
     auto const* found = operators_.find(op);
@@ -2366,13 +2394,23 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::vect
     }
     auto const& primary = channels_[static_cast<std::size_t>(found->primary() - 1)];
     // The synced pick, as the status's (writeOperator).
-    auto const position = primary.rendered ? primary.renderedNs : static_cast<std::uint64_t>(std::max<std::int64_t>(0, primary.scheduler.positionNs));
-    int const followed = primary.rendered ? primary.renderedCamera : primary.scheduler.camera;
+    std::uint64_t position = 0;
+    auto const tiles = multiviewPickOf(*found, position);
     state.label = found->label;
     state.follow = found->primary();
     state.followLabel = config_.channelList[static_cast<std::size_t>(found->primary() - 1)].label;
     state.positionNs = position;
+    // LIVE, PLAY, PAUSE, CUE, END or BLACK, as its tile shows it.
+    auto const stateOf = [](ChannelRuntime const& runtime) {
+        return runtime.liveMode                          ? "LIVE"
+               : runtime.black                           ? "BLACK"
+               : runtime.shot.state == ShotState::Cued  ? "CUE"
+               : runtime.shot.state == ShotState::Ended ? "END"
+               : runtime.scheduler.playing               ? "PLAY"
+                                                         : "PAUSE";
+    };
     state.live = primary.liveMode;
+    state.state = stateOf(primary);
     state.speed = primary.liveMode ? 1.0 : primary.scheduler.speed;
     state.channels.clear();
     if (pictures != nullptr)
@@ -2387,42 +2425,21 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::vect
         MultiviewState::Channel channel;
         channel.index = index;
         channel.label = config_.channelList[static_cast<std::size_t>(index - 1)].label;
-        bool const playing = runtime.scheduler.playing;
-        channel.state = runtime.liveMode               ? "LIVE"
-                        : runtime.black                ? "BLACK"
-                        : runtime.shot.state == ShotState::Cued  ? "CUE"
-                        : runtime.shot.state == ShotState::Ended ? "END"
-                        : playing                      ? "PLAY"
-                                                       : "PAUSE";
+        channel.state = stateOf(runtime);
         channel.speed = runtime.liveMode ? 1.0 : runtime.scheduler.speed;
         channel.timecode = runtime.timecode;
         channel.tally = effectiveTally(runtime.tslLh, runtime.tslRh, runtime.tslText);
         channel.controlled = std::find(found->controlled.begin(), found->controlled.end(), index) != found->controlled.end();
         channel.primary = index == found->primary();
-        channel.hasPicture = runtime.lastV210.size() >= pictureBytes;
+        channel.hasPicture = runtime.lastV210 && runtime.lastV210->size() >= pictureBytes;
         if (pictures != nullptr)
         {
-            // A copy (a memcpy of one picture), so the composer scales it without the lock.
-            auto& picture = (*pictures)[i];
-            if (channel.hasPicture)
-            {
-                picture.assign(runtime.lastV210.begin(), runtime.lastV210.begin() + static_cast<std::ptrdiff_t>(pictureBytes));
-            }
-            else
-            {
-                picture.clear();
-            }
+            // A reference: the picture is replaced each grain, never written into.
+            (*pictures)[i] = channel.hasPicture ? runtime.lastV210 : nullptr;
         }
         state.channels.push_back(std::move(channel));
     }
-    std::vector<MultiviewSource> sources;
-    for (std::size_t i = 0; i < cameras_.size(); ++i)
-    {
-        auto const* ring = &cameras_[i].ring;
-        sources.push_back({config_.cameras[i].index, sourcePeriod(config_.cameras[i].index), [ring](std::uint64_t ns) { return ring->nearestNs(ns); }});
-    }
     state.cameras.clear();
-    auto const tiles = multiviewPick(sources, position, followed);
     for (std::size_t i = 0; i < tiles.size(); ++i)
     {
         auto const& tile = tiles[i];
@@ -2441,7 +2458,7 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::vect
             auto const& channel = channels_[c];
             if ((channel.rendered ? channel.renderedCamera : channel.scheduler.camera) == tile.camera)
             {
-                camera.on.emplace_back(static_cast<int>(c) + 1, effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) == 1);
+                camera.on.push_back({static_cast<int>(c) + 1, config_.channelList[c].label, effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) == 1});
             }
         }
         state.cameras.push_back(std::move(camera));
@@ -3505,6 +3522,12 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             {
                 std::string ignored;
                 operators_.setControl(op.index, op.controlled, ignored);
+                // The status and the overlay show a new label at once; the multiview sender's MXL flow and NMOS
+                // labels are made at start.
+                if (auto const* now = operators_.find(op.index); now != nullptr && now->multiview && now->label != op.label)
+                {
+                    result.restartRequired = true;
+                }
             }
             operators_.setLabels(loaded.config.operators);
         }
@@ -3690,21 +3713,21 @@ std::vector<std::uint8_t> Engine::previewJpeg(int channel) const
     {
         return cached;
     }
-    Frame10 small;
+    std::shared_ptr<std::vector<std::uint8_t> const> v210;
     {
-        // Sampling 640 pixels across is cheap; the encode runs without the lock.
+        // A reference under the lock; the sampling and the encode run without it (the picture is never written into).
         std::lock_guard lock{mutex_};
         if (channel < 1 || channel > static_cast<int>(channels_.size()))
         {
             return {};
         }
-        auto const& v210 = channels_[static_cast<std::size_t>(channel - 1)].lastV210;
-        if (v210.size() < v210Size(config_.format.width, config_.format.height))
-        {
-            return {};
-        }
-        small = sampleV210(v210.data(), config_.format.width, config_.format.height, 640);
+        v210 = channels_[static_cast<std::size_t>(channel - 1)].lastV210;
     }
+    if (!v210 || v210->size() < v210Size(config_.format.width, config_.format.height))
+    {
+        return {};
+    }
+    auto const small = sampleV210(v210->data(), config_.format.width, config_.format.height, 640);
     auto jpeg = encodeJpeg422(small, kPreviewQuality);
     keepPreview(key, jpeg);
     return jpeg;
@@ -3770,18 +3793,37 @@ std::vector<std::uint8_t> Engine::cameraPreviewJpegAt(int camera, std::uint64_t 
     {
         return {};
     }
-    // A stored frame does not change: every UI asking for a position near it gets this one.
-    auto const key = "camera:" + std::to_string(camera) + ":" + std::to_string(frame);
-    if (auto cached = recentPreview(key, std::chrono::milliseconds(0)); !cached.empty())
+    // A stored frame does not change: every UI asking for a position near it gets this one. Kept in a small cache of
+    // its own (the newest few frames per camera), so a playing channel's synced row does not push the clip
+    // thumbnails out of previews_.
     {
-        return cached;
+        std::lock_guard lock{previewMutex_};
+        for (auto const& [ns, jpeg] : syncedPreviews_[camera])
+        {
+            if (ns == frame)
+            {
+                return jpeg;
+            }
+        }
     }
     auto jpeg = storedPreview(camera, frame);
     if (!jpeg.empty())
     {
-        keepPreview(key, jpeg);
+        std::lock_guard lock{previewMutex_};
+        auto& kept = syncedPreviews_[camera];
+        kept.emplace_back(frame, jpeg);
+        while (kept.size() > kSyncedPreviewsPerCamera)
+        {
+            kept.pop_front();
+        }
     }
     return jpeg;
+}
+
+std::size_t Engine::previewCacheSize() const
+{
+    std::lock_guard lock{previewMutex_};
+    return previews_.size();
 }
 
 std::vector<std::uint8_t> Engine::clipThumbnailJpeg(std::string const& id) const

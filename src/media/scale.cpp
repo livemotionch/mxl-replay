@@ -140,6 +140,12 @@ Taps taps(int dst, int src)
 // The scale itself; `line(row)` gives source line `row` (valid until the next call with another row).
 void scaleLines(Frame10& dst, TileRect const& rect, int width, int height, std::function<LineRef(int, int)> const& line)
 {
+    // x and w are even (TileRect): an odd x would read a luma tap before the rectangle's first (out of bounds) and
+    // split a chroma pair. Such a rectangle is not drawn.
+    if ((rect.x & 1) != 0 || (rect.w & 1) != 0)
+    {
+        return;
+    }
     int const x0 = std::clamp(rect.x & ~1, 0, dst.width);
     int const y0 = std::clamp(rect.y, 0, dst.height);
     int const w = (std::min(rect.x + rect.w, dst.width) - x0) & ~1;

@@ -1002,8 +1002,11 @@ std::string exportKeyValue(Config const& config)
     for (auto const& op : operators)
     {
         out << "OP" << op.index << "_LABEL=" << op.label << "\n";
-        // One operator owns every channel by default: an export without the key keeps following REPLAY_CHANNELS.
-        if (operators.size() > 1)
+        // One operator owning every channel (the default) is exported without the key, so it keeps following
+        // REPLAY_CHANNELS; any other ownership is written out.
+        bool const everyChannel = static_cast<int>(op.channels.size()) == config.channels &&
+                                  std::is_sorted(op.channels.begin(), op.channels.end()) && op.channels.front() == 1 && op.channels.back() == config.channels;
+        if (operators.size() > 1 || !everyChannel)
         {
             out << "OP" << op.index << "_CHANNELS=" << Operators::channelList(op.channels) << "\n";
         }

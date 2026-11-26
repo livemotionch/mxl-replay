@@ -14,21 +14,18 @@ set(NMOS_CPP_DIR "" CACHE PATH "Path to sony/nmos-cpp Development/")
 option(REPLAY_WITH_BLEND2D "Rasterise the multiview overlays with Blend2D" ON)
 
 if(REPLAY_WITH_BLEND2D)
+    # Offline: -DFETCHCONTENT_SOURCE_DIR_BLEND2D_SRC=<an unpacked blend2d-0.21.2> builds from there (README, Build).
     include(FetchContent)
     FetchContent_Declare(blend2d_src
         URL https://blend2d.com/download/blend2d-0.21.2.tar.gz
         URL_HASH SHA256=234ba57a64153c96885a6271f15fdcf6c594ac8cb03adaad19abb8d3b2b533fa
     )
-    FetchContent_GetProperties(blend2d_src)
-    if(NOT blend2d_src_POPULATED)
-        FetchContent_Populate(blend2d_src)
-    endif()
     set(BLEND2D_STATIC ON CACHE BOOL "" FORCE)
     set(BLEND2D_TEST OFF CACHE BOOL "" FORCE)
     set(BLEND2D_DEMOS OFF CACHE BOOL "" FORCE)
     set(BLEND2D_NO_INSTALL ON CACHE BOOL "" FORCE)
     set(BLEND2D_NO_JIT_LOGGING ON CACHE BOOL "" FORCE)
-    add_subdirectory(${blend2d_src_SOURCE_DIR} ${CMAKE_BINARY_DIR}/blend2d EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(blend2d_src)
 endif()
 
 find_package(Threads REQUIRED)

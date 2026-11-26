@@ -959,18 +959,23 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     if (path.rfind("/api/v1/operators/", 0) == 0)
     {
         int const op = pathIndex(path, "/api/v1/operators/");
-        auto const action = path.find('/', std::string("/api/v1/operators/").size()) == std::string::npos ? std::string{} : suffixAfter(path, "/");
         if (engine.operators().find(op) == nullptr)
         {
             return error(404, "unknown operator");
         }
-        if (action.empty() && method == "GET")
+        // The exact paths only: /api/v1/operators/{o}, /control, /multiview/layout, /multiview/preview.jpg.
+        auto const base = "/api/v1/operators/" + std::to_string(op);
+        if (path.rfind(base, 0) != 0 || (path.size() > base.size() && path[base.size()] != '/'))
+        {
+            return error(404, "not found");
+        }
+        auto const rest = path.substr(base.size());
+        if (rest.empty() && method == "GET")
         {
             return json(200, engine.operatorJson(op));
         }
         // The multiview (docs/plans/multiview.md §3): its layout for click mapping, and its picture as a JPEG.
-        auto const multiview = path.find("/multiview/") != std::string::npos;
-        if (multiview && action == "layout" && method == "GET")
+        if (rest == "/multiview/layout" && method == "GET")
         {
             auto const operators = engine.operators();
             auto const& cfg = engine.config();
@@ -993,7 +998,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             }
             return json(200, out + "]}");
         }
-        if (multiview && action == "preview.jpg" && method == "GET")
+        if (rest == "/multiview/preview.jpg" && method == "GET")
         {
             if (!engine.operators().find(op)->multiview)
             {
@@ -1001,7 +1006,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             }
             return jpeg(engine.multiviewPreviewJpeg(op));
         }
-        if (action == "control" && method == "POST")
+        if (rest == "/control" && method == "POST")
         {
             auto const* list = body.get("channels");
             if (list == nullptr || list->kind != Json::Kind::Array)

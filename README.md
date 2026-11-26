@@ -70,6 +70,8 @@ cmake --build build
 
 Dependencies: libjpeg-turbo, SQLite, FFmpeg libraries (libavcodec, libavformat, libavutil, libswscale, libswresample). libmxl and nmos-cpp are optional and follow the pins in `IMPLEMENTATION_PLAN.md`. CUDA ≥ 12.4 enables `src/flow/dis_cuda.cu`.
 
+The multiview's overlays use Blend2D 0.21.2, which CMake downloads at configure time (FetchContent). Offline, `-DFETCHCONTENT_SOURCE_DIR_BLEND2D_SRC=<dir>` builds it from an unpacked `blend2d-0.21.2` source tree instead; `-DREPLAY_WITH_BLEND2D=OFF` builds without it and draws the overlays with the 8×8 bitmap font.
+
 ```
 tests/integration/replay.sh ./build/mxl-replay
 MEDIAMTX_BIN=/path/to/mediamtx tests/integration/preview.sh ./build/mxl-replay

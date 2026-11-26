@@ -224,6 +224,12 @@ TEST_CASE("scaled tiles: a flat picture stays flat, from v210 and from a frame")
     CHECK(canvas.y[static_cast<std::size_t>(20 * 200 + 8)] == 64);
     CHECK(canvas.y[static_cast<std::size_t>(74 * 200 + 50)] == 64);
     CHECK(canvas.y[static_cast<std::size_t>(30 * 200 + 158)] == 64);
+    // An odd x or width would read before the rectangle's first tap: not drawn.
+    auto const before = canvas.y;
+    scaleFrameInto(canvas, {3, 0, 48, 30}, source);
+    scaleV210Into(canvas, {3, 0, 48, 30}, v210.data(), 192, 108);
+    scaleFrameInto(canvas, {0, 0, 47, 30}, source);
+    CHECK(canvas.y == before);
 }
 
 TEST_CASE("the composer shows each camera's synced frame and decodes nothing while paused")
@@ -310,6 +316,46 @@ TEST_CASE("the composer shows each camera's synced frame and decodes nothing whi
     CHECK(doc.get("tiles")->items[3].get("index")->text == "3");
     CHECK(engine.metrics().render().find("multiview_tiles_total{operator=\"1\",result=\"repeat\"}") != std::string::npos);
     CHECK(engine.metrics().render().find("multiview_compose_seconds") != std::string::npos);
+}
+
+TEST_CASE("multiview state: the channels' pictures by reference, labels and the followed channel's state")
+{
+    Bench bench("mxl-replay-composer-state", "64x32p50", 1, 1, {{"CH1_LABEL", "Replay A"}});
+    auto& engine = *bench.engine;
+    for (int i = 0; i < 10; ++i)
+    {
+        bench.record(1, static_cast<std::uint64_t>(i) * kHouse, 300);
+    }
+    engine.setPosition(1, 5 * kHouse);
+    (void)engine.render(1, 100 * kHouse);
+    MultiviewState state;
+    std::vector<std::shared_ptr<std::vector<std::uint8_t> const>> pictures;
+    REQUIRE(engine.multiviewState(1, state, &pictures));
+    REQUIRE(pictures.size() == 1);
+    REQUIRE(pictures[0]);
+    auto const first = pictures[0];
+    auto const bytes = *first;
+    // Nothing is copied: the same picture until the channel renders again.
+    REQUIRE(engine.multiviewState(1, state, &pictures));
+    CHECK(pictures[0] == first);
+    (void)engine.render(1, 101 * kHouse);
+    REQUIRE(engine.multiviewState(1, state, &pictures));
+    CHECK(pictures[0] != first);
+    // A picture handed out is never written into.
+    CHECK(*first == bytes);
+    // The header shows the state as the channel tile does, not a speed while it stands still.
+    CHECK(state.state == state.channels[0].state);
+    CHECK(state.state != "PLAY");
+    REQUIRE(state.cameras.size() == 1);
+    REQUIRE(state.cameras[0].on.size() == 1);
+    CHECK(state.cameras[0].on[0].channel == 1);
+    CHECK(state.cameras[0].on[0].label == "Replay A");
+    // The channel preview still comes from the last picture.
+    CHECK_FALSE(engine.previewJpeg(1).empty());
+    engine.live(1);
+    (void)engine.render(1, 102 * kHouse);
+    REQUIRE(engine.multiviewState(1, state, &pictures));
+    CHECK(state.state == "LIVE");
 }
 
 TEST_CASE("multiview preview: 404 without OP<n>_MULTIVIEW or a picture")

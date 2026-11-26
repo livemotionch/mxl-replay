@@ -205,6 +205,19 @@ int main(int argc, char** argv)
         std::signal(SIGTERM, onSignal);
         std::signal(SIGINT, onSignal);
         auto const period = std::chrono::nanoseconds(replay::framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen));
+        // Each operator with OP<n>_MULTIVIEW composes its multiview on its own thread and output grid, as a channel's
+        // playout (docs/plans/multiview.md §3): nobody waits for it, it waits for nobody. The decoded camera tiles are
+        // shared between the operators. Made before any thread starts: an exception here must not unwind past
+        // joinable threads (std::terminate).
+        replay::MultiviewTileCache tileCache;
+        std::vector<std::unique_ptr<replay::MultiviewComposer>> composers;
+        for (auto const& op : engine.config().operators.list())
+        {
+            if (op.multiview)
+            {
+                composers.push_back(std::make_unique<replay::MultiviewComposer>(engine, op.index, tileCache));
+            }
+        }
         // Each channel renders and writes on its own thread. One thread rendering every
         // channel in turn made four channels late while the GPU was far from busy.
         std::vector<std::thread> playout;
@@ -258,18 +271,7 @@ int main(int argc, char** argv)
                 }
             });
         }
-        // Each operator with OP<n>_MULTIVIEW composes its multiview on its own thread and output grid, as a channel's
-        // playout (docs/plans/multiview.md §3): nobody waits for it, it waits for nobody. The decoded camera tiles are
-        // shared between the operators.
-        replay::MultiviewTileCache tileCache;
-        std::vector<std::unique_ptr<replay::MultiviewComposer>> composers;
-        for (auto const& op : engine.config().operators.list())
-        {
-            if (op.multiview)
-            {
-                composers.push_back(std::make_unique<replay::MultiviewComposer>(engine, op.index, tileCache));
-            }
-        }
+        // The composers' threads start after the channels'.
         for (auto& owned : composers)
         {
             playout.emplace_back([&engine, &bridge, composer = owned.get()] {

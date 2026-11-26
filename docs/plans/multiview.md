@@ -35,8 +35,12 @@ Configuration:
 | `OP<n>_MULTIVIEW` | `false` | its multiview sender |
 
 Exit 78 (key named): a channel owned twice, an operator with no channels, a channel outside
-1..`REPLAY_CHANNELS`, more than one operator without `OP<n>_CHANNELS`. Operator count and ownership need
-a restart (import: `restart_required`); `controlled` applies at once.
+1..`REPLAY_CHANNELS`, an empty element in `OP<n>_CHANNELS` (`1,`), more than one operator without
+`OP<n>_CHANNELS`, an `OP<n>_LABEL|CHANNELS|MULTIVIEW` of an operator that does not exist (n above
+`REPLAY_OPERATORS`; an import answers 400). A stored `OP<n>_CONTROLLED` of such an operator is dropped. Operator
+count and ownership need a restart (import: `restart_required`); `controlled` applies at once; a label applies at
+once to the status and the overlay, and `restart_required` when that operator has a multiview sender (its MXL flow
+and NMOS labels are made at start). The export writes `OP<n>_CHANNELS` whenever it is not every channel in order.
 
 API (channel API unchanged):
 
@@ -51,11 +55,15 @@ API (channel API unchanged):
 ## 2. Synced pick
 
 The multiview's camera tiles follow the operator's primary channel. One position `P` per composed picture:
-the channel's scheduler position at its last rendered grain (live: output time minus the live delay; in a
-mix: the incoming entry's).
+the channel's scheduler position at its last rendered grain (in a mix: the incoming entry's); live, the TAI of
+the stored frame that grain showed (taken after the grain's wait for the recorder, so near output time minus the
+live delay).
 
 - Each camera shows its stored frame nearest `P` within half its source period (HFR: its nearest phase),
-  else *NO FRAME*, never a distant frame. Camera 0 (uploads) has no TAI relation to the cameras: while the
+  else *NO FRAME*, never a distant frame. Live only: a camera whose frame at `P` is not recorded yet (the
+  recorder stores frame M−2 just as grain M starts, and the composer samples at the grain boundary) shows its
+  newest frame when that is at or before `P` and at most 4 house periods before it; a camera that stopped
+  recording still shows NO FRAME. A replay keeps the strict rule. Camera 0 (uploads) has no TAI relation to the cameras: while the
   primary plays an upload clip, the camera tiles show NO FRAME (the channel tile shows the upload).
 - Pure function `multiviewPick` in `src/playout/multiview.{hpp,cpp}`, index only (`nearestNs`), no reads.
 - Status per operator: `multiview: {follow, position_ns, live, cameras:[{camera, frame_ns|null,
@@ -69,7 +77,9 @@ mix: the incoming entry's).
   in 1080), the cameras below (four a row at 480×270 for ≤4 cameras; more cameras smaller tiles); even
   edges; scaled for 720p/2160p rasters. `GET /api/v1/operators/{o}/multiview/layout` lists tiles
   (`kind` channel|camera, `index`, x,y,w,h, canvas size) for click mapping.
-- Channel tiles: scaled from the channel's last output picture (`lastV210`), nothing decoded again.
+- Channel tiles: scaled from the channel's last output picture (`lastV210`), nothing decoded again. The picture is
+  a `shared_ptr` replaced each grain and never written into: the composer takes a reference under the engine lock
+  (with the labels it draws) and compares and scales it without the lock.
 - Camera tiles: the synced pick, decoded scaled (`decodePicturePreview`: JPEG DCT 1/4, VMX 1/8) and
   scaled into the tile. A tile whose `(camera, frame_ns)` did not change is not decoded again (paused ≈
   free). A shared small decode cache between operators. Tiles refresh at most at the mosaic rate
@@ -82,7 +92,8 @@ mix: the incoming entry's).
   - Camera tile: label and colour swatch, timecode of the frame shown, `NO FRAME`, a strip in each
     playing channel's colour for every channel showing this camera (any operator; red when that channel's
     tally is red).
-  - Header: `<operator label> · FOLLOWING <channel label>`, position timecode, speed.
+  - Header: `<operator label> · FOLLOWING <channel label>`, position timecode, the followed channel's state as
+    its tile shows it (LIVE/PAUSE/CUE/…; the speed only while it plays).
 - MXL/NMOS: video sender `<operator label> Multiview` (`video/v210`) in the replay's output domain, ids
   from the operator index (`NmosIds::multiviewSender(op)` / flow), stable when operators are added.
   No audio, no ANC in this version.
@@ -112,8 +123,9 @@ mix: the incoming entry's).
 
 As built (UI):
 
-- The channel follows the status (`operators[].primary`); a pick posts `control` and holds the page's channel
-  until the answer, so pushes already on their way do not flicker it back. A widget with `?channel=` keeps its own
+- The channel follows the status (`operators[].primary`); a pick posts `control` (one request after the other) and
+  holds the page's channel on the newest pick until its answer; a status older than the answer (`tai_ns`) does not
+  move it back. A second pick is compared with the pick on its way, not the server's primary (a double Tab). A widget with `?channel=` keeps its own
   channel; `clip-list` without `channel`/`operator` keeps a local picker over all channels (it does not set
   control). `/widgets` lists `operator` (integer 1..operators) and, for `transport`/`timeline`, `anyOf`
   `channel`|`operator` instead of `required: [channel]`. `multiview` takes an optional `operator` (default 1),
@@ -125,6 +137,10 @@ As built (UI):
   the row shows the live pictures until the first round has loaded. Live channel or WebRTC mode: live pictures.
 - Without `OP<n>_MULTIVIEW` the page shows a hint and the layout from the previews: the channel previews and
   the synced camera pictures (live ones in WebRTC mode or when the primary is live), the same click mapping.
+- The synced row's pictures are kept in a cache of their own (the newest 8 frames per camera), not the previews'
+  cache of channel pictures and clip thumbnails.
+- Keys: a stored keymap that already binds the new default's key (Tab) to another action keeps it, and *next
+  channel* is shown unbound (one key, one action, as setting a key does).
 - `REPLAY_SYNTHETIC` (no file) now stamps its frames on the grain grid (consecutive grains, as MXL grains are);
   before, wall-clock stamps were never within half a period of a grid position and the pick was always NO FRAME.
 
