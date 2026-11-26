@@ -6,13 +6,30 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace replay
 {
+// An operator's multiview stream in WebRTC mode (SPECIFICATION.md §8.9): its composed picture, scaled down.
+struct MultiviewStreamPlan
+{
+    int op = 0;
+    // <PREVIEW_PATH_PREFIX>/multiview-<op>.
+    std::string path;
+    // <publishBase>/<path>.
+    std::string publishUrl;
+    int width = 0;
+    int height = 0;
+};
+
+// The size of a multiview stream: the house raster fit into 1280×720 (its aspect kept, never larger than the
+// raster), even edges.
+[[nodiscard]] std::pair<int, int> multiviewStreamSize(int width, int height);
+
 // What runs for the UI previews (SPECIFICATION.md §8.6). Never both: REPLAY_PREVIEW_MODE=jpeg makes
-// JPEG pictures on request and publishes nothing; webrtc draws, encodes and publishes the mosaic and
-// makes no camera or channel JPEG.
+// JPEG pictures on request and publishes nothing; webrtc draws, encodes and publishes the mosaic (and each
+// operator's multiview with OP<n>_MULTIVIEW) and makes no camera or channel JPEG.
 struct PreviewPlan
 {
     bool webrtc = false;
@@ -24,6 +41,8 @@ struct PreviewPlan
     std::string publishBase;
     // <publishBase>/<path>.
     std::string publishUrl;
+    // webrtc: one stream per operator with OP<n>_MULTIVIEW, in operator order.
+    std::vector<MultiviewStreamPlan> multiview;
 };
 [[nodiscard]] PreviewPlan previewPlan(Config const& cfg);
 
@@ -31,6 +50,9 @@ struct PreviewPlan
 // NMOS_HOST_ADDRESS when the setting is empty (the page then puts in its own host name).
 [[nodiscard]] std::string previewWhepUrl(Config const& cfg);
 [[nodiscard]] std::string previewHlsUrl(Config const& cfg);
+// The same for another path (a multiview stream).
+[[nodiscard]] std::string previewWhepUrl(Config const& cfg, std::string const& path);
+[[nodiscard]] std::string previewHlsUrl(Config const& cfg, std::string const& path);
 
 // Tile `channels + camera - 1` is camera `camera`, tile `channel - 1` channel `channel`.
 [[nodiscard]] MosaicLayout mosaicLayout(Config const& cfg);
@@ -57,6 +79,16 @@ struct PreviewStatus
     // The built-in MediaMTX (own mode).
     bool mediamtxRunning = false;
     std::uint64_t mediamtxRestarts = 0;
+    // The operators' multiview streams (PreviewPlan::multiview), by operator.
+    struct Stream
+    {
+        int op = 0;
+        std::string state = "connecting";
+        std::string error;
+        std::string encoder;
+        std::uint64_t frames = 0;
+    };
+    std::vector<Stream> multiview;
 };
 
 // The "preview" object of /statusz.

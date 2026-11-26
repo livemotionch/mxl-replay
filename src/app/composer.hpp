@@ -2,6 +2,7 @@
 
 #include "app/engine.hpp"
 #include "media/frame.hpp"
+#include "media/mosaic.hpp"
 #include "media/overlay.hpp"
 #include "media/scale.hpp"
 #include "playout/multiview.hpp"
@@ -117,6 +118,9 @@ public:
         std::uint64_t packedPixels = 0;
     };
     [[nodiscard]] Counts const& counts() const { return counts_; }
+    // Called on the composer thread after each compose in run(), with the tile grain's time (the WebRTC stream's
+    // latest-picture handoff, PreviewPublisher::picture): it must not wait. Set before run() starts.
+    void onComposed(std::function<void(std::uint64_t)> hook) { onComposed_ = std::move(hook); }
 
 private:
     // One part of the overlay drawn on its own: drawn again (cleared and drawn clipped to `rect`) only when `key`
@@ -171,6 +175,28 @@ private:
     std::vector<std::shared_ptr<std::vector<std::uint8_t>>> pool_;
     std::unique_ptr<MultiviewWorkers> workers_;
     Counts counts_;
+    std::function<void(std::uint64_t)> onComposed_;
+};
+
+// An operator's multiview for its WebRTC stream (SPECIFICATION.md §8.9): the composer's latest picture, scaled
+// (bilinear) to `width`×`height` and converted to NV12 on the encoder's thread; the composer never waits for it.
+class MultiviewPreviewSource final : public PreviewSource
+{
+public:
+    MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height);
+    [[nodiscard]] int width() const override { return width_; }
+    [[nodiscard]] int height() const override { return height_; }
+    [[nodiscard]] bool onDevice() const override { return false; }
+    bool copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const override;
+
+private:
+    std::shared_ptr<MultiviewComposer const> composer_;
+    int width_;
+    int height_;
+    int sourceWidth_;
+    int sourceHeight_;
+    // The scaled picture (the encoder's thread only).
+    mutable Frame10 scaled_;
 };
 
 // The colour of a channel in the multiview's camera strips (channels have no colour of their own yet).

@@ -573,8 +573,9 @@ document. There are no secret settings.
     one `MediaStream`, cropped to its tile in every browser: a box with the tile's aspect
     ratio and `overflow: hidden`, the video in it scaled and moved by a CSS transform
     (CSS `object-view-box` crops only in Chrome and Edge).
-  - The operators' multiviews (§8.9) are not in the mosaic; their own JPEG preview answers
-    in both modes. The camera picture at a position (`?tai_ns=`) is a camera JPEG and answers
+  - The operators' multiviews (§8.9) are not in the mosaic: each operator with
+    `OP<n>_MULTIVIEW` publishes its own stream `<prefix>/multiview-<n>` (below); their JPEG
+    preview answers in both modes. The camera picture at a position (`?tai_ns=`) is a camera JPEG and answers
     404 here: the LSM camera row and a multiview page without `OP<n>_MULTIVIEW` show the
     mosaic's live camera tiles.
 - **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
@@ -583,7 +584,8 @@ document. There are no secret settings.
     image's MediaMTX runs as a supervised child (restarted 1 s after it exits, doubling to
     10 s; SIGTERM and after 3 s SIGKILL on shutdown; SIGTERM when the replay dies), with
     RTSP ingest on `127.0.0.1:MEDIAMTX_RTSP_PORT`.
-  - `PREVIEW_PATH_PREFIX` (default `mxl-replay`): the stream is `<prefix>/mosaic`.
+  - `PREVIEW_PATH_PREFIX` (default `mxl-replay`): the stream is `<prefix>/mosaic`, an
+    operator's multiview `<prefix>/multiview-<n>`.
   - `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL`: public bases, `<base>/<prefix>/mosaic/whep`
     and `.../index.m3u8`; empty: the own MediaMTX on `NMOS_HOST_ADDRESS` (the page puts in
     its own host name).
@@ -594,7 +596,19 @@ document. There are no secret settings.
   - `/statusz` (and the status) has `preview`: `mode`; in WebRTC mode `publish` (`own` or
     `shared`), `publish_url`, `path_prefix`, `path`, `state` (`connecting`, `publishing`,
     `error`), `error`, `encoder` (`nvenc`, `x264`), `frames`, in own mode `mediamtx`
-    (`running`, `restarts`), and `streams` (`path`, `state`, `error`). Metrics in §10.
+    (`running`, `restarts`), and `streams`: the mosaic (`kind` `mosaic`, `path`, `state`,
+    `error`, `encoder`, `frames`), then each multiview stream (`kind` `multiview`,
+    `operator`, the same fields, `width`, `height`). Metrics in §10.
+- **Multiview streams** (WebRTC mode, one per operator with `OP<n>_MULTIVIEW`): the composed
+  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit 1280×720
+  with its aspect kept, never larger than the house raster, even edges (1280×720 for a
+  16:9 house), H.264 with libx264 (the picture is in host memory: no NVENC), published as
+  the mosaic is. After each compose the composer hands the stream its latest picture and
+  goes on (latest wins: a picture that arrives while the last is still encoded replaces it);
+  the stream's thread (nice +10, as the composer) scales, converts and encodes it, its
+  timestamps on the tile grid, and sends the last picture again after 500 ms without one.
+  `GET /api/v1/preview/map` lists them in `multiview` (`operator`, `path`, `whep`, `hls`,
+  `width`, `height`, `fps`; empty in JPEG mode).
 
 ### 8.7 Widgets (1.4.0, operator screens)
 
@@ -791,8 +805,11 @@ grain's wait for the recorder).
 - The *next channel* key (default Tab) and the ShuttlePRO's button 13 step to the
   operator's next channel. A stored keymap that already binds Tab keeps its action, and
   *next channel* is then unbound.
-- `#multiview` page and the `multiview` widget (§8.7): the composed picture five times a
-  second; clicks are mapped with the layout. Without `OP<n>_MULTIVIEW` the same layout is
+- `#multiview` page and the `multiview` widget (§8.7): the composed picture; in WebRTC mode
+  the operator's multiview stream (§8.6) over WHEP (one session per stream and page, shared
+  by its views, connected again 2 s after a drop), with the JPEG preview while it connects;
+  in JPEG mode the JPEG preview five times a second. Clicks are mapped with the layout,
+  through the rectangle the video shows its picture in (`object-fit: contain`). Without `OP<n>_MULTIVIEW` the same layout is
   drawn from the channel previews and the synced camera pictures (live pictures in WebRTC
   mode or while the primary is live).
 
@@ -879,7 +896,9 @@ utilisation; per channel `output_resyncs_total` and `read_ahead_bytes_total` (§
 (§5.3); previews `preview_mode{mode}`,
 and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_publish_state{stream,state}`, `preview_encoder{encoder}`, `preview_frames_total`,
-`preview_encode_seconds` (histogram: copy, encode, send of one picture) and in own mode
+`preview_encode_seconds` (histogram: copy, encode, send of one picture), per multiview stream
+`preview_publish_state{stream,state}`, `preview_multiview_frames_total{operator}` and
+`preview_multiview_encode_seconds{operator}` (histogram: scale, convert, encode, send), and in own mode
 `preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total` and per
 channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
 `multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and

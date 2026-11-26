@@ -208,6 +208,97 @@ TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
     CHECK(map.get("tiles")->items[3].get("y")->text == "360");
 }
 
+TEST_CASE("multiview streams: the house raster fit into 1280x720, even edges, never larger")
+{
+    CHECK(multiviewStreamSize(1920, 1080) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(3840, 2160) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(1280, 720) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(1440, 1080) == std::pair{960, 720});
+    CHECK(multiviewStreamSize(720, 576) == std::pair{720, 576});
+    CHECK(multiviewStreamSize(2048, 858) == std::pair{1280, 536});
+    CHECK(multiviewStreamSize(64, 32) == std::pair{64, 32});
+    CHECK(multiviewStreamSize(0, 0) == std::pair{0, 0});
+}
+
+TEST_CASE("multiview streams: one per operator with OP<n>_MULTIVIEW in WebRTC mode, in the map and the status")
+{
+    std::map<std::string, std::string> const ops{{"REPLAY_FORMAT", "1920x1080p50"}, {"REPLAY_CHANNELS", "3"}, {"REPLAY_OPERATORS", "3"},
+        {"OP1_CHANNELS", "1"}, {"OP2_CHANNELS", "2"}, {"OP3_CHANNELS", "3"}, {"OP1_MULTIVIEW", "true"}, {"OP3_MULTIVIEW", "true"}};
+    auto jpegSettings = ops;
+    CHECK(previewPlan(configOf(jpegSettings)).multiview.empty());
+    Json jpegMap;
+    REQUIRE(parseJson(previewMapJson(configOf(jpegSettings)), jpegMap));
+    CHECK(jpegMap.get("multiview")->items.empty());
+
+    auto webrtcSettings = ops;
+    webrtcSettings["REPLAY_PREVIEW_MODE"] = "webrtc";
+    webrtcSettings["PREVIEW_PUBLISH_URL"] = "rtsp://127.0.0.1:8554";
+    webrtcSettings["PREVIEW_PATH_PREFIX"] = "stack/replay";
+    webrtcSettings["PREVIEW_WHEP_URL"] = "https://studio.test:8889";
+    auto const cfg = configOf(webrtcSettings);
+    auto const plan = previewPlan(cfg);
+    REQUIRE(plan.multiview.size() == 2);
+    CHECK(plan.multiview[0].op == 1);
+    CHECK(plan.multiview[0].path == "stack/replay/multiview-1");
+    CHECK(plan.multiview[0].publishUrl == "rtsp://127.0.0.1:8554/stack/replay/multiview-1");
+    CHECK((plan.multiview[0].width == 1280 && plan.multiview[0].height == 720));
+    CHECK(plan.multiview[1].op == 3);
+    CHECK(plan.multiview[1].path == "stack/replay/multiview-3");
+
+    Json map;
+    REQUIRE(parseJson(previewMapJson(cfg), map));
+    auto const& streams = map.get("multiview")->items;
+    REQUIRE(streams.size() == 2);
+    CHECK(streams[0].get("operator")->text == "1");
+    CHECK(streams[0].get("path")->text == "stack/replay/multiview-1");
+    CHECK(streams[0].get("whep")->text == "https://studio.test:8889/stack/replay/multiview-1/whep");
+    // No public HLS base: the own address.
+    CHECK(streams[0].get("hls")->text == "http://10.4.4.4:8688/stack/replay/multiview-1/index.m3u8");
+    CHECK(streams[0].get("width")->text == "1280");
+    CHECK(streams[0].get("height")->text == "720");
+    CHECK(streams[0].get("fps")->text == "25");
+    CHECK(streams[1].get("operator")->text == "3");
+
+    auto dir = std::filesystem::temp_directory_path() / "mxl-replay-preview-multiview-status";
+    std::filesystem::remove_all(dir);
+    auto engineSettings = webrtcSettings;
+    engineSettings["REPLAY_FORMAT"] = "64x32p50";
+    engineSettings["REPLAY_STORAGE_DIR"] = (dir / "media").string();
+    engineSettings["REPLAY_STATE_DIR"] = (dir / "state").string();
+    auto const loaded = loadConfig(settings(engineSettings), {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    engine.setPreviewStatus([] {
+        PreviewStatus status;
+        status.state = "publishing";
+        status.encoder = "x264";
+        status.frames = 7;
+        status.multiview.push_back({1, "publishing", "", "x264", 99});
+        return status;
+    });
+    Json status;
+    REQUIRE(parseJson(engine.statusJson(), status));
+    auto const& items = status.get("preview")->get("streams")->items;
+    REQUIRE(items.size() == 3);
+    CHECK(items[0].get("kind")->text == "mosaic");
+    CHECK(items[0].get("frames")->text == "7");
+    CHECK(items[1].get("kind")->text == "multiview");
+    CHECK(items[1].get("operator")->text == "1");
+    CHECK(items[1].get("path")->text == "stack/replay/multiview-1");
+    CHECK(items[1].get("state")->text == "publishing");
+    CHECK(items[1].get("encoder")->text == "x264");
+    CHECK(items[1].get("frames")->text == "99");
+    CHECK((items[1].get("width")->text == "64" && items[1].get("height")->text == "32"));
+    // Operator 3's publisher has not reported: connecting.
+    CHECK(items[2].get("operator")->text == "3");
+    CHECK(items[2].get("state")->text == "connecting");
+    auto const metrics = get(engine, "/metrics").body;
+    CHECK(metrics.find("mxl_replay_preview_publish_state{state=\"publishing\",stream=\"stack/replay/multiview-1\"} 1") != std::string::npos);
+    CHECK(metrics.find("mxl_replay_preview_publish_state{state=\"connecting\",stream=\"stack/replay/multiview-3\"} 1") != std::string::npos);
+    CHECK(metrics.find("mxl_replay_preview_multiview_frames_total{operator=\"1\"} 99") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("the mosaic canvas takes each tile from its picture")
 {
     PreviewMosaic mosaic(mosaicLayout({"PGM"}, {"Cam 1"}), false);

@@ -1,7 +1,8 @@
 <script setup>
-// The operator's multiview (docs/plans/multiview.md §3, §4): the composed picture (JPEG preview of the
-// OP<n>_MULTIVIEW sender, ~5/s while visible), or, without the composer, the same layout built from the channel
-// previews and the synced camera pictures. Clicks are mapped with GET /api/v1/operators/{o}/multiview/layout: a
+// The operator's multiview (docs/plans/multiview.md §3, §4): the composed picture of the OP<n>_MULTIVIEW sender — in
+// WebRTC mode its own stream at the composer's rate (WHEP, SPECIFICATION.md §8.9), with the JPEG preview while it
+// connects; in JPEG mode the JPEG preview ~5/s while visible — or, without the composer, the same layout built from the
+// channel previews and the synced camera pictures. Clicks are mapped with GET /api/v1/operators/{o}/multiview/layout: a
 // channel tile sets the operator's control, a camera tile sets the angle on the primary, Shift-click chooses
 // angles for Create clip (outlined on top). The #multiview tab and the /widget/multiview?operator=<n> widget.
 import { computed, ref, watch } from "vue";
@@ -9,6 +10,7 @@ import CreateClipDialog from "./CreateClipDialog.vue";
 import LivePicture from "./LivePicture.vue";
 import { api } from "../api.js";
 import { keyLabel, keymap } from "../keys.js";
+import { useMultiviewStream, videoContentRect } from "../preview.js";
 import { useSyncedFrames } from "../synced.js";
 import { cameraColour, cameraLabel, channels, channelState, controlChannel, operators, setAngle, state } from "../store.js";
 
@@ -21,6 +23,29 @@ const mv = computed(() => op.value?.multiview || null);
 const enabled = computed(() => Boolean(mv.value?.enabled));
 const primary = computed(() => channels.value.find((c) => c.index === op.value?.primary) || null);
 const webrtc = computed(() => state.status?.preview?.mode === "webrtc");
+
+// WebRTC mode: the composed picture's own stream. The JPEG preview shows until the video plays pictures.
+const mvStream = useMultiviewStream(
+  () => op.value?.index || 0,
+  () => enabled.value && webrtc.value,
+);
+const video = ref(null);
+const videoPlaying = ref(false);
+const videoLive = computed(() => Boolean(mvStream.state?.stream && mvStream.state.connected && videoPlaying.value));
+watch([video, () => mvStream.state?.stream], ([element, stream]) => {
+  if (!element) return;
+  if (element.srcObject !== (stream || null)) {
+    videoPlaying.value = false;
+    element.srcObject = stream || null;
+    if (stream) element.play().catch(() => {});
+  }
+});
+watch(
+  () => mvStream.state?.connected,
+  (connected) => {
+    if (!connected) videoPlaying.value = false;
+  },
+);
 
 // The layout: fetched again when the operator, its channels or the cameras change. Only the newest request's answer
 // is used: switching operators quickly must not leave the previous operator's layout.
@@ -74,7 +99,9 @@ const bump = ref(0);
 const canvas = ref(null);
 async function onClick(event) {
   if (!layout.value || !op.value) return;
-  const rect = canvas.value.getBoundingClientRect();
+  // The video's picture where it is drawn (object-fit: contain), else the canvas.
+  const rect = videoLive.value && video.value ? videoContentRect(video.value) : canvas.value.getBoundingClientRect();
+  if (event.clientX < rect.left || event.clientY < rect.top || event.clientX >= rect.left + rect.width || event.clientY >= rect.top + rect.height) return;
   const x = ((event.clientX - rect.left) / rect.width) * layout.value.width;
   const y = ((event.clientY - rect.top) / rect.height) * layout.value.height;
   const tile = tiles.value.find((t) => x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h);
@@ -138,7 +165,21 @@ defineExpose({ onAction });
         :style="{ aspectRatio: `${layout.width} / ${layout.height}`, '--ratio': layout.width / layout.height }"
         @click="onClick"
       >
-        <LivePicture v-if="enabled" :src="`/api/v1/operators/${op.index}/multiview/preview.jpg`" :interval="200" :bump="bump" alt="multiview" />
+        <template v-if="enabled">
+          <LivePicture v-if="!videoLive" :src="`/api/v1/operators/${op.index}/multiview/preview.jpg`" :interval="200" :bump="bump" alt="multiview" />
+          <video
+            v-if="mvStream.state"
+            ref="video"
+            class="mv-video"
+            :class="{ live: videoLive }"
+            muted
+            autoplay
+            playsinline
+            aria-label="multiview"
+            @playing="videoPlaying = true"
+            @emptied="videoPlaying = false"
+          ></video>
+        </template>
         <template v-else>
           <div class="mv-head" :style="pct(layout.header)">
             <span>{{ op.label }} · FOLLOWING {{ primary?.label?.toUpperCase() }}</span>

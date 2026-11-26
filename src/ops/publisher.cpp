@@ -15,6 +15,8 @@ extern "C" {
 }
 
 #include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -80,9 +82,13 @@ std::string lastAvError(int code)
 
 struct PreviewPublisher::Impl
 {
-    PreviewMosaic const& mosaic;
+    PreviewSource const& source;
     std::string url;
     AVRational fps;
+    PreviewPublisher::Options options;
+    // Driven mode: a picture is ready (picture()), with its time.
+    bool fresh = false;
+    std::uint64_t freshTai = 0;
     std::function<void(double)> observe;
     std::thread thread;
     std::mutex runMu;
@@ -101,10 +107,11 @@ struct PreviewPublisher::Impl
     bool nvencFailed = false;
     bool idr = true;
 
-    Impl(PreviewMosaic const& mosaicIn, std::string urlIn, int fpsNum, int fpsDen)
-        : mosaic(mosaicIn)
+    Impl(PreviewSource const& sourceIn, std::string urlIn, int fpsNum, int fpsDen, PreviewPublisher::Options optionsIn)
+        : source(sourceIn)
         , url(std::move(urlIn))
         , fps(AVRational{std::max(1, fpsNum), std::max(1, fpsDen)})
+        , options(std::move(optionsIn))
     {
     }
 
@@ -126,9 +133,9 @@ struct PreviewPublisher::Impl
     AVCodecContext* context(AVCodec const* codec) const
     {
         AVCodecContext* ctx = avcodec_alloc_context3(codec);
-        auto const& layout = mosaic.layout();
-        ctx->width = layout.width;
-        ctx->height = layout.height;
+        ctx->width = source.width();
+        ctx->height = source.height();
+        ctx->thread_count = std::max(0, options.threads);
         ctx->time_base = AVRational{fps.den, fps.num};
         ctx->framerate = fps;
         ctx->color_range = AVCOL_RANGE_MPEG;
@@ -198,7 +205,7 @@ struct PreviewPublisher::Impl
         if (!nvencFailed)
         {
             std::string reason = avcodec_find_encoder_by_name("h264_nvenc") == nullptr ? "h264_nvenc is not in this FFmpeg build"
-                                 : !mosaic.onDevice()                                 ? "no CUDA device"
+                                 : !source.onDevice()                                 ? "the picture is in host memory"
                                                                                       : std::string{};
             if (reason.empty())
             {
@@ -259,7 +266,7 @@ struct PreviewPublisher::Impl
             std::lock_guard lock{statusMu};
             status.encoder = name;
         }
-        logInfo("preview_encoder", {{"encoder", name}, {"width", std::to_string(enc->width)}, {"height", std::to_string(enc->height)},
+        logInfo("preview_encoder", {{"url", url}, {"encoder", name}, {"width", std::to_string(enc->width)}, {"height", std::to_string(enc->height)},
                                        {"fps", std::to_string(av_q2d(fps))}, {"bitrate", std::to_string(kBitrate)}});
         return true;
     }
@@ -321,17 +328,17 @@ struct PreviewPublisher::Impl
         {
             onDevice = av_frame_alloc();
             if (av_hwframe_get_buffer(frames, onDevice, 0) < 0 ||
-                !mosaic.copyTo(onDevice->data[0], onDevice->linesize[0], onDevice->data[1], onDevice->linesize[1], true))
+                !source.copyTo(onDevice->data[0], onDevice->linesize[0], onDevice->data[1], onDevice->linesize[1], true))
             {
                 av_frame_free(&onDevice);
-                setState("error", "cannot copy the mosaic on the GPU");
+                setState("error", "cannot copy the picture on the GPU");
                 return false;
             }
             picture = onDevice;
         }
-        else if (av_frame_make_writable(frame) < 0 || !mosaic.copyTo(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1], false))
+        else if (av_frame_make_writable(frame) < 0 || !source.copyTo(frame->data[0], frame->linesize[0], frame->data[1], frame->linesize[1], false))
         {
-            setState("error", "cannot copy the mosaic");
+            setState("error", "cannot copy the picture");
             return false;
         }
         picture->pts = pts;
@@ -375,22 +382,50 @@ struct PreviewPublisher::Impl
 
     void loop()
     {
-        pthread_setname_np(pthread_self(), "rp-preview");
+        pthread_setname_np(pthread_self(), options.threadName.c_str());
+        if (options.nice != 0)
+        {
+            // This thread only (Linux: a thread's nice value); the encoder's threads, started here, inherit it.
+            if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), options.nice) != 0)
+            {
+                logWarn("preview_nice_failed", {{"url", url}, {"nice", std::to_string(options.nice)}});
+            }
+        }
         using Clock = std::chrono::steady_clock;
         auto const period = std::chrono::nanoseconds(1'000'000'000LL * fps.den / fps.num);
+        // Driven: the last picture again after this long without a new one (a new WHEP viewer still gets pictures).
+        auto const repeatAfter = std::chrono::milliseconds(500);
         auto const start = Clock::now();
         auto next = start;
         Clock::time_point retryEncoder{};
         Clock::time_point retryOutput{};
         std::int64_t lastPts = -1;
+        // Driven: the last picture's time and when it was sent.
+        std::uint64_t lastTai = 0;
+        Clock::time_point lastAt{};
         for (;;)
         {
-            next += period;
-            if (next < Clock::now())
+            bool fromSource = false;
+            std::uint64_t tai = 0;
+            if (options.driven)
             {
-                next = Clock::now() + period;
+                std::unique_lock lock{runMu};
+                wake.wait_until(lock, Clock::now() + repeatAfter, [this] { return stopping || fresh; });
+                if (stopping)
+                {
+                    break;
+                }
+                fromSource = fresh;
+                tai = freshTai;
+                fresh = false;
             }
+            else
             {
+                next += period;
+                if (next < Clock::now())
+                {
+                    next = Clock::now() + period;
+                }
                 std::unique_lock lock{runMu};
                 if (wake.wait_until(lock, next, [this] { return stopping; }))
                 {
@@ -409,8 +444,28 @@ struct PreviewPublisher::Impl
                 retryOutput = now < retryOutput ? retryOutput : now + std::chrono::seconds(2);
                 continue;
             }
-            // Timestamps follow the clock, so a skipped picture does not slow the stream down.
-            std::int64_t const pts = std::max(lastPts + 1, static_cast<std::int64_t>((now - start) / period));
+            // Timestamps follow the clock, so a skipped picture does not slow the stream down. Driven: they follow
+            // the pictures' times (on the source's grid, so the stream plays evenly however long a compose took),
+            // and a repeat moves the time on by the clock.
+            std::int64_t pts = 0;
+            if (options.driven)
+            {
+                auto const periodNs = static_cast<std::uint64_t>(period.count());
+                std::uint64_t elapsedNs = lastPts < 0 ? 0 : static_cast<std::uint64_t>(std::chrono::nanoseconds(now - lastAt).count());
+                if (fromSource && lastTai != 0 && tai > lastTai)
+                {
+                    elapsedNs = tai - lastTai;
+                }
+                auto const steps = std::max<std::uint64_t>(1, (elapsedNs + periodNs / 2) / periodNs);
+                pts = lastPts + static_cast<std::int64_t>(steps);
+                lastTai = fromSource ? tai : (lastTai == 0 ? 0 : lastTai + steps * periodNs);
+                lastAt = now;
+            }
+            else
+            {
+                pts = static_cast<std::int64_t>((now - start) / period);
+            }
+            pts = std::max(lastPts + 1, pts);
             lastPts = pts;
             auto const began = Clock::now();
             if (!publish(pts))
@@ -429,8 +484,8 @@ struct PreviewPublisher::Impl
     }
 };
 
-PreviewPublisher::PreviewPublisher(PreviewMosaic const& mosaic, std::string url, int fpsNum, int fpsDen)
-    : impl_(std::make_unique<Impl>(mosaic, std::move(url), fpsNum, fpsDen))
+PreviewPublisher::PreviewPublisher(PreviewSource const& source, std::string url, int fpsNum, int fpsDen, Options options)
+    : impl_(std::make_unique<Impl>(source, std::move(url), fpsNum, fpsDen, std::move(options)))
 {
     static std::once_flag logging;
     std::call_once(logging, [] { av_log_set_callback(avLog); });
@@ -458,6 +513,16 @@ void PreviewPublisher::stop()
     {
         impl_->thread.join();
     }
+}
+
+void PreviewPublisher::picture(std::uint64_t taiNs)
+{
+    {
+        std::lock_guard lock{impl_->runMu};
+        impl_->fresh = true;
+        impl_->freshTai = taiNs;
+    }
+    impl_->wake.notify_one();
 }
 
 PreviewStatus PreviewPublisher::status() const

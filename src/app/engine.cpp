@@ -3924,6 +3924,23 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
             metrics_.set("preview_encoder", {{"encoder", encoder}}, preview.encoder == encoder ? 1 : 0);
         }
         metrics_.set("preview_frames_total", {}, static_cast<double>(preview.frames));
+        // The operators' multiview streams.
+        for (auto const& stream : plan.multiview)
+        {
+            PreviewStatus::Stream shown;
+            for (auto const& s : preview.multiview)
+            {
+                if (s.op == stream.op)
+                {
+                    shown = s;
+                }
+            }
+            for (char const* state : {"connecting", "publishing", "error"})
+            {
+                metrics_.set("preview_publish_state", {{"stream", stream.path}, {"state", state}}, shown.state == state ? 1 : 0);
+            }
+            metrics_.set("preview_multiview_frames_total", {{"operator", std::to_string(stream.op)}}, static_cast<double>(shown.frames));
+        }
         if (plan.ownMediamtx)
         {
             metrics_.set("preview_mediamtx_restarts_total", {}, static_cast<double>(preview.mediamtxRestarts));

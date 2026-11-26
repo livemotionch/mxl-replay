@@ -2,7 +2,8 @@
 # Preview integration (SPECIFICATION.md §8.6, §8.7) with synthetic cameras, no NMOS, no GPU needed:
 #  1. REPLAY_PREVIEW_MODE unset: JPEG pictures, no MediaMTX started, nothing published.
 #  2. webrtc, own mode: the built-in MediaMTX (`mediamtx` from PATH) gets the H.264 mosaic (RTSP DESCRIBE and
-#     HLS), the JPEG pictures are refused, the tile map, /widgets with CORS and the widget pages' CSP;
+#     HLS) and operator 1's multiview stream (OP1_MULTIVIEW, §8.9), the JPEG pictures are refused (not the
+#     multiview's), the tile map with the multiview stream, /widgets with CORS and the widget pages' CSP;
 #     SIGTERM stops MediaMTX.
 #  3. webrtc, shared mode: a separate MediaMTX gets <prefix>/mosaic and none is started here; that MediaMTX
 #     goes away (error) and comes back (publishing).
@@ -132,9 +133,19 @@ stop_replay
 echo "jpeg mode: ok"
 
 # ---- 2. WebRTC, own MediaMTX ----------------------------------------------------------------------
-start_replay own REPLAY_PREVIEW_MODE=webrtc
+start_replay own REPLAY_PREVIEW_MODE=webrtc OP1_MULTIVIEW=true
 wait_state publishing 30
 wait_describe "$RTSP_PORT" mxl-replay/mosaic 10
+wait_describe "$RTSP_PORT" mxl-replay/multiview-1 10
+for _ in $(seq 1 40); do
+  if [[ "$(statusz "p['streams'][1]['state']")" == publishing ]]; then break; fi
+  sleep 0.25
+done
+[[ "$(statusz "(p['streams'][1]['kind'], p['streams'][1]['operator'], p['streams'][1]['path'], p['streams'][1]['state'], p['streams'][1]['encoder'], p['streams'][1]['frames'] > 0)")" == "('multiview', 1, 'mxl-replay/multiview-1', 'publishing', 'x264', True)" ]] || {
+  echo "own: multiview stream $(statusz p)" >&2
+  exit 1
+}
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/operators/1/multiview/preview.jpg")" == 200 ]] || { echo "own: no multiview JPEG" >&2; exit 1; }
 [[ "$(statusz "(p['publish'], p['mediamtx']['running'], p['encoder'] in ('nvenc', 'x264'), p['streams'][0]['state'])")" == "('own', True, True, 'publishing')" ]] || {
   echo "own: statusz $(statusz p)" >&2
   exit 1
@@ -149,6 +160,8 @@ assert m["mode"] == "webrtc" and m["width"] == 1280 and m["height"] == 630 and m
 assert m["whep"] == f"http://{sys.argv[2]}:{sys.argv[3]}/mxl-replay/mosaic/whep", m
 assert [(t["id"], t["x"], t["y"], t["w"], t["h"]) for t in m["tiles"]] == [
     ("ch1", 0, 0, 640, 360), ("ch2", 640, 0, 640, 360), ("cam1", 0, 360, 480, 270), ("cam2", 480, 360, 480, 270)], m
+assert m["multiview"] == [{"operator": 1, "path": "mxl-replay/multiview-1", "whep": f"http://{sys.argv[2]}:{sys.argv[3]}/mxl-replay/multiview-1/whep",
+    "hls": f"http://{sys.argv[2]}:18688/mxl-replay/multiview-1/index.m3u8", "width": 64, "height": 32, "fps": 25}], m
 PY
 hls=0
 for _ in $(seq 1 60); do
@@ -157,6 +170,12 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [[ "$hls" == 1 ]] || { echo "own: no HLS playlist" >&2; exit 1; }
+hls=0
+for _ in $(seq 1 60); do
+  if curl -sfL "http://127.0.0.1:${HLS_PORT}/mxl-replay/multiview-1/index.m3u8" | grep -q '#EXTM3U'; then hls=1; break; fi
+  sleep 0.5
+done
+[[ "$hls" == 1 ]] || { echo "own: no multiview HLS playlist" >&2; exit 1; }
 curl -sf -D "$WORK/widget.headers" -o /dev/null "http://127.0.0.1:${WEB_PORT}/widget/transport?channel=2&theme=transparent"
 grep -qi "^content-security-policy: frame-ancestors 'self' http://designer.test" "$WORK/widget.headers" || { echo "own: widget CSP" >&2; exit 1; }
 ! grep -qi "^x-frame-options" "$WORK/widget.headers" || { echo "own: widget X-Frame-Options" >&2; exit 1; }
@@ -165,10 +184,11 @@ grep -qi "^content-security-policy: frame-ancestors 'self' http://designer.test"
 [[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/timeline?channel=1")" == 200 ]] || { echo "own: timeline widget" >&2; exit 1; }
 [[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/timeline")" == 400 ]] || { echo "own: timeline widget without channel" >&2; exit 1; }
 curl -sf -D "$WORK/widgets.headers" -H 'Origin: http://designer.test' "http://127.0.0.1:${WEB_PORT}/widgets" |
-  python3 -c 'import json,sys; assert [w["id"] for w in json.load(sys.stdin)] == ["transport", "clip-list", "playlist-editor", "timeline"]'
+  python3 -c 'import json,sys; assert [w["id"] for w in json.load(sys.stdin)] == ["transport", "clip-list", "playlist-editor", "timeline", "multiview"]'
 grep -qi "^access-control-allow-origin: http://designer.test" "$WORK/widgets.headers" || { echo "own: /widgets CORS" >&2; exit 1; }
 METRICS=$(curl -sf "http://127.0.0.1:${WEB_PORT}/metrics")
-for line in 'preview_mode{mode="webrtc"} 1' 'preview_publish_mode{mode="own"} 1' 'preview_publish_state{state="publishing",stream="mxl-replay/mosaic"} 1'; do
+for line in 'preview_mode{mode="webrtc"} 1' 'preview_publish_mode{mode="own"} 1' 'preview_publish_state{state="publishing",stream="mxl-replay/mosaic"} 1' \
+  'preview_publish_state{state="publishing",stream="mxl-replay/multiview-1"} 1' 'preview_multiview_encode_seconds_count{operator="1"}'; do
   grep -qF "mxl_replay_${line}" <<<"$METRICS" || { echo "own: metric $line" >&2; exit 1; }
 done
 stop_replay

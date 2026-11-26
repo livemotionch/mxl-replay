@@ -302,6 +302,10 @@ void MultiviewComposer::run(std::atomic<bool> const& stop)
             std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
         }
         (void)compose(indexToTimestamp(num, den, tick));
+        if (onComposed_)
+        {
+            onComposed_(indexToTimestamp(num, den, tick));
+        }
         // The tile grains that began while this compose ran are skipped: the output repeats the last picture.
         auto const now = timestampToIndex(num, den, taiNowNs());
         auto next = tick + step_;
@@ -313,6 +317,29 @@ void MultiviewComposer::run(std::atomic<bool> const& stop)
         }
         tick = next;
     }
+}
+
+MultiviewPreviewSource::MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height)
+    : composer_(std::move(composer))
+    , width_(width)
+    , height_(height)
+    , sourceWidth_(composer_->layout().width)
+    , sourceHeight_(composer_->layout().height)
+{
+    scaled_.allocate(width_, height_);
+}
+
+bool MultiviewPreviewSource::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const
+{
+    auto const picture = composer_->latest();
+    if (deviceTarget || !picture || picture->size() < v210Size(sourceWidth_, sourceHeight_))
+    {
+        return false;
+    }
+    // The picture handed out is never written into again: read without a lock.
+    scaleV210Into(scaled_, TileRect{0, 0, width_, height_}, picture->data(), sourceWidth_, sourceHeight_);
+    frameToNv12Planes(scaled_, luma, lumaPitch, chroma, chromaPitch);
+    return true;
 }
 
 void MultiviewComposer::countTile(char const* result)

@@ -3,6 +3,7 @@
 #include "util/logging.hpp"
 #include "version.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <sstream>
 
@@ -24,19 +25,57 @@ PreviewPlan previewPlan(Config const& cfg)
     plan.path = cfg.previewPathPrefix + "/mosaic";
     plan.publishBase = cfg.previewPublishUrl.empty() ? "rtsp://127.0.0.1:" + std::to_string(cfg.mediamtxRtspPort) : cfg.previewPublishUrl;
     plan.publishUrl = plan.publishBase + "/" + plan.path;
+    if (plan.webrtc)
+    {
+        auto const [width, height] = multiviewStreamSize(cfg.format.width, cfg.format.height);
+        for (auto const& op : cfg.operators.list())
+        {
+            if (op.multiview)
+            {
+                MultiviewStreamPlan stream;
+                stream.op = op.index;
+                stream.path = cfg.previewPathPrefix + "/multiview-" + std::to_string(op.index);
+                stream.publishUrl = plan.publishBase + "/" + stream.path;
+                stream.width = width;
+                stream.height = height;
+                plan.multiview.push_back(std::move(stream));
+            }
+        }
+    }
     return plan;
+}
+
+std::pair<int, int> multiviewStreamSize(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+    {
+        return {0, 0};
+    }
+    double const scale = std::min({1.0, 1280.0 / width, 720.0 / height});
+    auto const even = [scale](int size) { return std::max(2, static_cast<int>(size * scale + 0.5) & ~1); };
+    return {even(width), even(height)};
+}
+
+std::string previewWhepUrl(Config const& cfg, std::string const& path)
+{
+    auto const base = cfg.previewWhepUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxWhepPort) : cfg.previewWhepUrl;
+    return base + "/" + path + "/whep";
+}
+
+std::string previewHlsUrl(Config const& cfg, std::string const& path)
+{
+    auto const base = cfg.previewHlsUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxHlsPort) : cfg.previewHlsUrl;
+    return base + "/" + path + "/index.m3u8";
 }
 
 std::string previewWhepUrl(Config const& cfg)
 {
-    auto const base = cfg.previewWhepUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxWhepPort) : cfg.previewWhepUrl;
-    return base + "/" + previewPlan(cfg).path + "/whep";
+    return previewWhepUrl(cfg, previewPlan(cfg).path);
 }
 
 std::string previewHlsUrl(Config const& cfg)
 {
-    auto const base = cfg.previewHlsUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxHlsPort) : cfg.previewHlsUrl;
-    return base + "/" + previewPlan(cfg).path + "/index.m3u8";
+    return previewHlsUrl(cfg, previewPlan(cfg).path);
 }
 
 MosaicLayout mosaicLayout(Config const& cfg)
@@ -113,8 +152,24 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
         {
             out << ",\"mediamtx\":{\"running\":" << (status.mediamtxRunning ? "true" : "false") << ",\"restarts\":" << status.mediamtxRestarts << "}";
         }
-        // One stream: the mosaic.
-        out << ",\"streams\":[{\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state) << ",\"error\":" << quote(status.error) << "}]";
+        // The mosaic, then each operator's multiview.
+        out << ",\"streams\":[{\"kind\":\"mosaic\",\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state)
+            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << ",\"frames\":" << status.frames << "}";
+        for (auto const& stream : plan.multiview)
+        {
+            PreviewStatus::Stream shown;
+            for (auto const& s : status.multiview)
+            {
+                if (s.op == stream.op)
+                {
+                    shown = s;
+                }
+            }
+            out << ",{\"kind\":\"multiview\",\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"state\":" << quote(shown.state)
+                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames
+                << ",\"width\":" << stream.width << ",\"height\":" << stream.height << "}";
+        }
+        out << "]";
     }
     out << "}";
     return out.str();
@@ -134,6 +189,16 @@ std::string previewMapJson(Config const& cfg)
         auto const& tile = layout.tiles[i];
         out << (i > 0 ? "," : "") << "{\"id\":" << quote(tile.id) << ",\"kind\":" << quote(tile.kind) << ",\"index\":" << tile.index
             << ",\"label\":" << quote(tile.label) << ",\"x\":" << tile.x << ",\"y\":" << tile.y << ",\"w\":" << tile.w << ",\"h\":" << tile.h << "}";
+    }
+    // The operators' multiview streams (WebRTC mode, OP<n>_MULTIVIEW), at the composer's rate (the mosaic's).
+    out << "],\"multiview\":[";
+    auto const plan = previewPlan(cfg);
+    for (std::size_t i = 0; i < plan.multiview.size(); ++i)
+    {
+        auto const& stream = plan.multiview[i];
+        out << (i > 0 ? "," : "") << "{\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"whep\":" << quote(previewWhepUrl(cfg, stream.path))
+            << ",\"hls\":" << quote(previewHlsUrl(cfg, stream.path)) << ",\"width\":" << stream.width << ",\"height\":" << stream.height << ",\"fps\":" << fps
+            << "}";
     }
     out << "]}";
     return out.str();

@@ -135,6 +135,16 @@ int main(int argc, char** argv)
         // The mosaic and its encoder outlive the reader and playout threads that draw into it.
         std::unique_ptr<replay::PreviewMosaic> mosaic;
         std::unique_ptr<replay::PreviewPublisher> publisher;
+        // The operators' multiview streams (WebRTC mode, OP<n>_MULTIVIEW): one publisher each, made with the composers
+        // below. Each owns its source, which shares its composer: no order of destruction leaves one reading a
+        // composer that is gone.
+        struct MultiviewStream
+        {
+            int op = 0;
+            std::unique_ptr<replay::MultiviewPreviewSource> source;
+            std::unique_ptr<replay::PreviewPublisher> publisher;
+        };
+        std::vector<MultiviewStream> multiviewStreams;
         if (preview.webrtc)
         {
             auto const& cfg = engine.config();
@@ -147,10 +157,15 @@ int main(int argc, char** argv)
                                            {"canvas", std::to_string(mosaic->layout().width) + "x" + std::to_string(mosaic->layout().height)},
                                            {"composed_on", mosaic->onDevice() ? "gpu" : "cpu"}});
         }
-        engine.setPreviewStatus([&publisher, &mediamtx] {
+        engine.setPreviewStatus([&publisher, &mediamtx, &multiviewStreams] {
             auto status = publisher ? publisher->status() : replay::PreviewStatus{};
             status.mediamtxRunning = mediamtx.running();
             status.mediamtxRestarts = mediamtx.restarts();
+            for (auto const& stream : multiviewStreams)
+            {
+                auto const published = stream.publisher->status();
+                status.multiview.push_back({stream.op, published.state, published.error, published.encoder, published.frames});
+            }
             return status;
         });
         replay::HttpServer server;
@@ -210,13 +225,40 @@ int main(int argc, char** argv)
         // shared between the operators. Made before any thread starts: an exception here must not unwind past
         // joinable threads (std::terminate).
         replay::MultiviewTileCache tileCache;
-        std::vector<std::unique_ptr<replay::MultiviewComposer>> composers;
+        std::vector<std::shared_ptr<replay::MultiviewComposer>> composers;
         for (auto const& op : engine.config().operators.list())
         {
             if (op.multiview)
             {
-                composers.push_back(std::make_unique<replay::MultiviewComposer>(engine, op.index, tileCache));
+                composers.push_back(std::make_shared<replay::MultiviewComposer>(engine, op.index, tileCache));
             }
+        }
+        // WebRTC mode: each multiview is also a stream (SPECIFICATION.md §8.9), at the composer's rate. The composer hands
+        // its latest picture over after each compose and goes on; the publisher's own thread (nice +10, as the composer)
+        // scales it to 1280×720, converts and encodes it with libx264 (a host picture: no NVENC).
+        for (auto const& stream : preview.multiview)
+        {
+            auto const found = std::find_if(composers.begin(), composers.end(), [&](auto const& c) { return c->op() == stream.op; });
+            if (found == composers.end())
+            {
+                continue;
+            }
+            auto const& cfg = engine.config();
+            MultiviewStream made;
+            made.op = stream.op;
+            made.source = std::make_unique<replay::MultiviewPreviewSource>(*found, stream.width, stream.height);
+            replay::PreviewPublisher::Options options;
+            options.driven = true;
+            options.threadName = "rp-mvpub-" + std::to_string(stream.op);
+            options.nice = 10;
+            options.threads = 4;
+            made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, stream.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
+            (*found)->onComposed([publisher = made.publisher.get()](std::uint64_t tai) { publisher->picture(tai); });
+            replay::Labels const labels{{"operator", std::to_string(stream.op)}};
+            made.publisher->start([&engine, labels](double seconds) { engine.metrics().observe("preview_multiview_encode_seconds", labels, seconds); });
+            replay::logInfo("preview_multiview", {{"operator", std::to_string(stream.op)}, {"url", stream.publishUrl},
+                                                     {"size", std::to_string(stream.width) + "x" + std::to_string(stream.height)}});
+            multiviewStreams.push_back(std::move(made));
         }
         // Each channel renders and writes on its own thread. One thread rendering every
         // channel in turn made four channels late while the GPU was far from busy.
@@ -418,6 +460,10 @@ int main(int argc, char** argv)
         if (publisher)
         {
             publisher->stop();
+        }
+        for (auto& stream : multiviewStreams)
+        {
+            stream.publisher->stop();
         }
         mediamtx.stop();
         if (gSignal.load() == SIGTERM)

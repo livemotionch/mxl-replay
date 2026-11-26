@@ -11,7 +11,12 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -394,6 +399,67 @@ TEST_CASE("the composer redraws only what changed and gives the picture a new co
     MultiviewComposer fresh(engine, 1, cache, 0);
     CHECK(fresh.compose(grain * kHouse) == picture);
     CHECK(*composer.latest() == picture);
+}
+
+TEST_CASE("multiview stream: the composer hands each tile grain's picture over, the source scales it to NV12")
+{
+    Bench bench("mxl-replay-composer-stream", "384x216p50", 2, 2, {{"OP1_MULTIVIEW", "true"}});
+    auto& engine = *bench.engine;
+    for (int i = 0; i < 10; ++i)
+    {
+        bench.record(1, static_cast<std::uint64_t>(i) * kHouse, 700);
+        bench.record(2, static_cast<std::uint64_t>(i) * kHouse, 300);
+    }
+    engine.setPosition(1, 3 * kHouse);
+    engine.setPosition(2, 3 * kHouse);
+    MultiviewTileCache cache;
+    auto composer = std::make_shared<MultiviewComposer>(engine, 1, cache, 1);
+    (void)engine.render(1, 3000 * kHouse);
+    (void)engine.render(2, 3000 * kHouse);
+    auto const picture = composer->compose(3000 * kHouse);
+
+    // Half size: each NV12 luma is the 2x2 box of the composed picture, 10 to 8 bits.
+    MultiviewPreviewSource source(composer, 192, 108);
+    CHECK_FALSE(source.onDevice());
+    std::vector<std::uint8_t> luma(200 * 108);
+    std::vector<std::uint8_t> chroma(200 * 54);
+    CHECK_FALSE(source.copyTo(luma.data(), 200, chroma.data(), 200, true));
+    REQUIRE(source.copyTo(luma.data(), 200, chroma.data(), 200, false));
+    for (auto const& tile : composer->layout().tiles)
+    {
+        auto const& r = tile.rect;
+        int const want = centreLuma(picture, 384, 216, r) >> 2;
+        int const got = luma[static_cast<std::size_t>((r.y + r.h / 2) / 2 * 200 + (r.x + r.w / 2) / 2)];
+        CHECK(std::abs(got - want) <= 2);
+    }
+    // Neutral chroma stays neutral (the cameras are grey).
+    auto const& cam = composer->layout().tiles.back().rect;
+    auto const pair = static_cast<std::size_t>((cam.y + cam.h / 2) / 4 * 200 + ((cam.x + cam.w / 2) / 2 & ~1));
+    CHECK(std::abs(chroma[pair] - 128) <= 1);
+    CHECK(std::abs(chroma[pair + 1] - 128) <= 1);
+
+    // run(): the hook gets each compose's tile grain (every second house grain at 50p).
+    std::vector<std::uint64_t> handed;
+    std::mutex mutex;
+    composer->onComposed([&](std::uint64_t tai) {
+        std::lock_guard lock{mutex};
+        handed.push_back(tai);
+    });
+    std::atomic<bool> stop{false};
+    std::thread thread([&] { composer->run(stop); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    stop = true;
+    thread.join();
+    std::lock_guard lock{mutex};
+    REQUIRE(handed.size() >= 3);
+    for (std::size_t i = 0; i < handed.size(); ++i)
+    {
+        CHECK(handed[i] % (2 * kHouse) == 0);
+        if (i > 0)
+        {
+            CHECK(handed[i] > handed[i - 1]);
+        }
+    }
 }
 
 TEST_CASE("the composer shows each camera's synced frame and decodes nothing while paused")

@@ -362,6 +362,8 @@ select.end-select { min-width: 7rem; }
 .mv-canvas { position: relative; width: min(100cqw, 100cqh * var(--ratio)); align-self: center; background: #000; border-radius: 6px; overflow: hidden; cursor: pointer; user-select: none; }
 .mv-canvas > .picture { position: absolute; inset: 0; aspect-ratio: auto; border-radius: 0; }
 .mv-canvas > .picture img { object-fit: fill; }
+.mv-canvas > .mv-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: #000; opacity: 0; }
+.mv-canvas > .mv-video.live { opacity: 1; }
 .mv-head { position: absolute; display: flex; align-items: center; gap: .6rem; padding: 0 .6rem; background: #111820; color: #fff; font-size: .8rem; font-weight: 700; letter-spacing: .04em; }
 .mv-head .mono, .mv-tile .mono { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 .mv-tile { position: absolute; border: 1px solid #000; }
