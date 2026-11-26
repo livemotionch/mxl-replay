@@ -43,9 +43,11 @@ add_library(replay-core STATIC
     src/playout/readahead.cpp
     src/playout/shotbox.cpp
     src/playout/transition.cpp
+    src/playout/multiview.cpp
     src/tally/tsl.cpp
     src/library/catalog.cpp
     src/config/config.cpp
+    src/control/operators.cpp
     src/domain/scan.cpp
     src/nmos/ids.cpp
     src/ops/metrics.cpp
@@ -112,6 +114,8 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_decodeahead.cpp
         tests/unit/test_vmx.cpp
         tests/unit/test_blend.cpp
+        tests/unit/test_operators.cpp
+        tests/unit/test_multiview.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

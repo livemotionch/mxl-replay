@@ -1,5 +1,6 @@
 #pragma once
 
+#include "control/operators.hpp"
 #include "flow/dis.hpp"
 #include "media/audio.hpp"
 #include "media/format.hpp"
@@ -162,6 +163,8 @@ struct Config
     std::string configFile;
     std::vector<CameraConfig> cameras;
     std::vector<ChannelConfig> channelList;
+    // REPLAY_OPERATORS and OP<n>_*: the control positions; OP<n>_CONTROLLED as stored (docs/plans/multiview.md §1).
+    Operators operators;
 };
 
 struct LoadedConfig

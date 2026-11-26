@@ -824,6 +824,19 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(404, "unknown camera");
         }
+        // ?tai_ns=P: the synced pick's frame (docs/plans/multiview.md §4), not the newest.
+        if (auto const at = queryValue(request.query, "tai_ns"); !at.empty())
+        {
+            Json number;
+            number.kind = Json::Kind::Number;
+            number.text = at;
+            auto const ns = jsonUnsigned(number);
+            if (!ns)
+            {
+                return error(400, "tai_ns must be a non-negative integer");
+            }
+            return jpeg(engine.cameraPreviewJpegAt(camera, *ns));
+        }
         return jpeg(engine.cameraPreviewJpeg(camera));
     }
     if (path.rfind("/api/v1/clips/", 0) == 0 && suffixAfter(path, "/") == "thumbnail.jpg" && method == "GET")
@@ -926,6 +939,54 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return channelCommand(engine, channel, suffixAfter(path, "/"), body);
     }
+    if (path == "/api/v1/operators" && method == "GET")
+    {
+        return json(200, engine.operatorsJson());
+    }
+    if (path.rfind("/api/v1/operators/", 0) == 0)
+    {
+        int const op = pathIndex(path, "/api/v1/operators/");
+        auto const action = path.find('/', std::string("/api/v1/operators/").size()) == std::string::npos ? std::string{} : suffixAfter(path, "/");
+        if (engine.operators().find(op) == nullptr)
+        {
+            return error(404, "unknown operator");
+        }
+        if (action.empty() && method == "GET")
+        {
+            return json(200, engine.operatorJson(op));
+        }
+        if (action == "control" && method == "POST")
+        {
+            auto const* list = body.get("channels");
+            if (list == nullptr || list->kind != Json::Kind::Array)
+            {
+                return error(400, "channels must be an array of channels");
+            }
+            std::vector<int> channels;
+            for (auto const& item : list->items)
+            {
+                auto const channel = item.kind == Json::Kind::Number ? jsonInt(item) : std::nullopt;
+                if (!channel || *channel < 1 || *channel > engine.config().channels)
+                {
+                    return error(400, "channels must be an array of channels");
+                }
+                channels.push_back(static_cast<int>(*channel));
+            }
+            std::string problem;
+            switch (engine.setControl(op, channels, problem))
+            {
+            case Operators::Control::Ok:
+                return json(200, engine.statusJson());
+            case Operators::Control::UnknownOperator:
+                return error(404, problem);
+            case Operators::Control::Invalid:
+                return error(400, problem);
+            case Operators::Control::Unsaved:
+                return error(500, problem);
+            }
+        }
+        return error(404, "not found");
+    }
     if (path == "/api/v1/clips" && method == "GET")
     {
         std::string out = "[";
@@ -956,8 +1017,30 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(400, fields.error());
         }
+        // `angles`: the cameras to clip, one clip each in one group (docs/plans/multiview.md §4).
+        std::vector<int> angles;
+        if (auto const* list = body.get("angles"))
+        {
+            if (list->kind != Json::Kind::Array)
+            {
+                return error(400, "angles must be an array of cameras");
+            }
+            for (auto const& item : list->items)
+            {
+                auto const camera = item.kind == Json::Kind::Number ? jsonInt(item) : std::nullopt;
+                if (!camera)
+                {
+                    return error(400, "angles must be an array of cameras");
+                }
+                if (*camera < 1 || *camera > engine.config().inputs)
+                {
+                    return error(400, "angles: unknown camera " + std::to_string(*camera));
+                }
+                angles.push_back(static_cast<int>(*camera));
+            }
+        }
         std::string problem;
-        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags);
+        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags, angles);
         if (id.empty())
         {
             // 409 only for the protection cap: the caller may retry with force.

@@ -227,6 +227,11 @@ bool knownIndexed(std::string const& key)
         static std::vector<std::string> const fields = {"LABEL", "IDLE", "MOTION", "AUDIO", "TC", "FLOW", "ATMOS", "LOCK", "PLAY_ON_TALLY", "IDLE_PLAYLIST"};
         return std::find(fields.begin(), fields.end(), field) != fields.end();
     }
+    if (isIndexedKey(key, "OP", &index, &field))
+    {
+        static std::vector<std::string> const fields = {"LABEL", "CHANNELS", "MULTIVIEW", "CONTROLLED"};
+        return std::find(fields.begin(), fields.end(), field) != fields.end();
+    }
     return false;
 }
 
@@ -284,7 +289,7 @@ std::map<std::string, std::vector<std::string>> parseNmosTags(std::string const&
 
 std::vector<std::string> configKeys()
 {
-    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
+    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
@@ -913,6 +918,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         channel.idlePlaylist = take(values, "CH" + std::to_string(i) + "_IDLE_PLAYLIST", "");
         cfg.channelList.push_back(channel);
     }
+    if (std::string problem; !Operators::parse(values, cfg.channels, cfg.operators, problem))
+    {
+        throw ConfigError(problem);
+    }
     if (!parseBool(take(values, "TSL_ENABLE", "false"), &cfg.tslEnable))
     {
         throw ConfigError("TSL_ENABLE must be a boolean");
@@ -987,6 +996,18 @@ std::string exportKeyValue(Config const& config)
         out << "CH" << channel.index << "_LABEL=" << channel.label << "\n";
         out << "CH" << channel.index << "_MOTION=" << motionName(channel.motion) << "\n";
         out << "CH" << channel.index << "_AUDIO=" << audioModeName(channel.audio) << "\n";
+    }
+    auto const& operators = config.operators.list();
+    out << "REPLAY_OPERATORS=" << operators.size() << "\n";
+    for (auto const& op : operators)
+    {
+        out << "OP" << op.index << "_LABEL=" << op.label << "\n";
+        // One operator owns every channel by default: an export without the key keeps following REPLAY_CHANNELS.
+        if (operators.size() > 1)
+        {
+            out << "OP" << op.index << "_CHANNELS=" << Operators::channelList(op.channels) << "\n";
+        }
+        out << "OP" << op.index << "_MULTIVIEW=" << (op.multiview ? "true" : "false") << "\n";
     }
     return out.str();
 }
