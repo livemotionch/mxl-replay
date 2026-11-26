@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace replay
@@ -29,4 +30,35 @@ struct MultiviewTile
 // source period (an HFR camera lands on its nearest phase), else none, never a distant frame. `sourceCamera` is the
 // camera the followed channel plays: 0 (uploads) has no TAI relation to the cameras, so every tile is none.
 [[nodiscard]] std::vector<MultiviewTile> multiviewPick(std::vector<MultiviewSource> const& cameras, std::uint64_t positionNs, int sourceCamera);
+
+// One rectangle of the composed multiview picture. x and w are even, and so are y and h.
+struct MultiviewRect
+{
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+struct MultiviewLayoutTile
+{
+    std::string kind; // "channel" or "camera"
+    int index = 1;    // the channel or camera number
+    MultiviewRect rect;
+};
+
+struct MultiviewLayout
+{
+    int width = 0;
+    int height = 0;
+    MultiviewRect header;
+    // The channels first, in the operator's order, then the cameras.
+    std::vector<MultiviewLayoutTile> tiles;
+};
+
+// The multiview's layout (docs/plans/multiview.md §3), laid out on a 1920×1080 raster and scaled to the house's: a
+// header strip 60 lines high; the operator's channels on top (two a row at 960×540, three at 640×360, else four a
+// row at 480×270), centred; the cameras below, four a row at 480×270, more a row and smaller when their rows would
+// not fit the lines left. Edges are even. `channels` and `cameras` are the channel and camera numbers.
+[[nodiscard]] MultiviewLayout multiviewLayout(int width, int height, std::vector<int> const& channels, std::vector<int> const& cameras);
 } // namespace replay

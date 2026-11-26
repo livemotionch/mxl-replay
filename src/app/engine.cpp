@@ -2356,6 +2356,151 @@ void Engine::writeOperator(std::ostream& out, Operator const& op) const
     out << "]}}";
 }
 
+bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::vector<std::uint8_t>>* pictures) const
+{
+    std::lock_guard lock{mutex_};
+    auto const* found = operators_.find(op);
+    if (found == nullptr || found->primary() < 1)
+    {
+        return false;
+    }
+    auto const& primary = channels_[static_cast<std::size_t>(found->primary() - 1)];
+    // The synced pick, as the status's (writeOperator).
+    auto const position = primary.rendered ? primary.renderedNs : static_cast<std::uint64_t>(std::max<std::int64_t>(0, primary.scheduler.positionNs));
+    int const followed = primary.rendered ? primary.renderedCamera : primary.scheduler.camera;
+    state.label = found->label;
+    state.follow = found->primary();
+    state.followLabel = config_.channelList[static_cast<std::size_t>(found->primary() - 1)].label;
+    state.positionNs = position;
+    state.live = primary.liveMode;
+    state.speed = primary.liveMode ? 1.0 : primary.scheduler.speed;
+    state.channels.clear();
+    if (pictures != nullptr)
+    {
+        pictures->resize(found->channels.size());
+    }
+    auto const pictureBytes = v210Size(config_.format.width, config_.format.height);
+    for (std::size_t i = 0; i < found->channels.size(); ++i)
+    {
+        int const index = found->channels[i];
+        auto const& runtime = channels_[static_cast<std::size_t>(index - 1)];
+        MultiviewState::Channel channel;
+        channel.index = index;
+        channel.label = config_.channelList[static_cast<std::size_t>(index - 1)].label;
+        bool const playing = runtime.scheduler.playing;
+        channel.state = runtime.liveMode               ? "LIVE"
+                        : runtime.black                ? "BLACK"
+                        : runtime.shot.state == ShotState::Cued  ? "CUE"
+                        : runtime.shot.state == ShotState::Ended ? "END"
+                        : playing                      ? "PLAY"
+                                                       : "PAUSE";
+        channel.speed = runtime.liveMode ? 1.0 : runtime.scheduler.speed;
+        channel.timecode = runtime.timecode;
+        channel.tally = effectiveTally(runtime.tslLh, runtime.tslRh, runtime.tslText);
+        channel.controlled = std::find(found->controlled.begin(), found->controlled.end(), index) != found->controlled.end();
+        channel.primary = index == found->primary();
+        channel.hasPicture = runtime.lastV210.size() >= pictureBytes;
+        if (pictures != nullptr)
+        {
+            // A copy (a memcpy of one picture), so the composer scales it without the lock.
+            auto& picture = (*pictures)[i];
+            if (channel.hasPicture)
+            {
+                picture.assign(runtime.lastV210.begin(), runtime.lastV210.begin() + static_cast<std::ptrdiff_t>(pictureBytes));
+            }
+            else
+            {
+                picture.clear();
+            }
+        }
+        state.channels.push_back(std::move(channel));
+    }
+    std::vector<MultiviewSource> sources;
+    for (std::size_t i = 0; i < cameras_.size(); ++i)
+    {
+        auto const* ring = &cameras_[i].ring;
+        sources.push_back({config_.cameras[i].index, sourcePeriod(config_.cameras[i].index), [ring](std::uint64_t ns) { return ring->nearestNs(ns); }});
+    }
+    state.cameras.clear();
+    auto const tiles = multiviewPick(sources, position, followed);
+    for (std::size_t i = 0; i < tiles.size(); ++i)
+    {
+        auto const& tile = tiles[i];
+        MultiviewState::Camera camera;
+        camera.index = tile.camera;
+        camera.label = config_.cameras[i].label;
+        camera.colour = config_.cameras[i].colour;
+        camera.found = tile.found;
+        camera.frameNs = tile.frameNs;
+        if (tile.found)
+        {
+            camera.timecode = formatTimecode(tile.frameNs, config_.format.rateNum, config_.format.rateDen);
+        }
+        for (std::size_t c = 0; c < channels_.size(); ++c)
+        {
+            auto const& channel = channels_[c];
+            if ((channel.rendered ? channel.renderedCamera : channel.scheduler.camera) == tile.camera)
+            {
+                camera.on.emplace_back(static_cast<int>(c) + 1, effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) == 1);
+            }
+        }
+        state.cameras.push_back(std::move(camera));
+    }
+    return true;
+}
+
+bool Engine::decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame) const
+{
+    FrameRing const* ring = nullptr;
+    {
+        std::lock_guard lock{mutex_};
+        ring = ringOf(camera);
+    }
+    // The ring has its own lock; the read and the decode run without the engine lock.
+    auto const stored = ring != nullptr ? ring->findNearest(frameNs) : std::nullopt;
+    return stored && !stored->jpeg.empty() && decodePicturePreview(stored->jpeg.data(), stored->jpeg.size(), minWidth, frame);
+}
+
+void Engine::keepMultiviewPicture(int op, std::shared_ptr<std::vector<std::uint8_t> const> v210)
+{
+    std::lock_guard lock{multiviewMutex_};
+    multiviewPictures_[op] = std::move(v210);
+}
+
+std::vector<std::uint8_t> Engine::multiviewPreviewJpeg(int op) const
+{
+    auto const key = "multiview:" + std::to_string(op);
+    if (auto cached = recentPreview(key, std::chrono::milliseconds(150)); !cached.empty())
+    {
+        return cached;
+    }
+    {
+        std::lock_guard lock{mutex_};
+        auto const* found = operators_.find(op);
+        if (found == nullptr || !found->multiview)
+        {
+            return {};
+        }
+    }
+    std::shared_ptr<std::vector<std::uint8_t> const> picture;
+    {
+        std::lock_guard lock{multiviewMutex_};
+        auto const it = multiviewPictures_.find(op);
+        if (it != multiviewPictures_.end())
+        {
+            picture = it->second;
+        }
+    }
+    // The composer never writes into a picture it handed over: it is read here without a lock.
+    if (!picture || picture->size() < v210Size(config_.format.width, config_.format.height))
+    {
+        return {};
+    }
+    auto jpeg = encodeJpeg422(sampleV210(picture->data(), config_.format.width, config_.format.height, 1280), kPreviewQuality);
+    keepPreview(key, jpeg);
+    return jpeg;
+}
+
 bool Engine::saveSettings(std::string& error) const
 {
     return writeConfigFile(config_.stateDir + "/config.json", settings_, error);

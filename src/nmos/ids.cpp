@@ -67,6 +67,21 @@ std::string NmosIds::dataFlow(int channel, std::string const& formatToken) const
     return nameFor(seed, "out/" + std::to_string(channel) + "/data/flow/" + formatToken);
 }
 
+std::string NmosIds::multiviewSource(int op) const
+{
+    return nameFor(seed, "operator/" + std::to_string(op) + "/multiview/source");
+}
+
+std::string NmosIds::multiviewSender(int op) const
+{
+    return nameFor(seed, "operator/" + std::to_string(op) + "/multiview/sender");
+}
+
+std::string NmosIds::multiviewFlow(int op, std::string const& formatToken) const
+{
+    return nameFor(seed, "operator/" + std::to_string(op) + "/multiview/flow/" + formatToken);
+}
+
 NmosIds makeNmosIds(std::string const& seed)
 {
     NmosIds ids;

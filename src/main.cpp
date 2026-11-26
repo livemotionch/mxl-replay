@@ -1,3 +1,4 @@
+#include "app/composer.hpp"
 #include "app/engine.hpp"
 #include "config/config.hpp"
 #include "domain/scan.hpp"
@@ -256,6 +257,59 @@ int main(int argc, char** argv)
                     }
                 }
             });
+        }
+        // Each operator with OP<n>_MULTIVIEW composes its multiview on its own thread and output grid, as a channel's
+        // playout (docs/plans/multiview.md §3): nobody waits for it, it waits for nobody. The decoded camera tiles are
+        // shared between the operators.
+        replay::MultiviewTileCache tileCache;
+        std::vector<std::unique_ptr<replay::MultiviewComposer>> composers;
+        for (auto const& op : engine.config().operators.list())
+        {
+            if (op.multiview)
+            {
+                composers.push_back(std::make_unique<replay::MultiviewComposer>(engine, op.index, tileCache));
+            }
+        }
+        for (auto& owned : composers)
+        {
+            playout.emplace_back([&engine, &bridge, composer = owned.get()] {
+                auto const op = composer->op();
+                pthread_setname_np(pthread_self(), ("rp-mv-" + std::to_string(op)).c_str());
+                auto const num = engine.config().format.rateNum;
+                auto const den = engine.config().format.rateDen;
+                replay::Labels const labels{{"operator", std::to_string(op)}};
+                replay::PlayoutGrid grid;
+                while (!gStop.load())
+                {
+                    bool resynced = false;
+                    auto const index = grid.take(replay::timestampToIndex(num, den, replay::taiNowNs()), resynced);
+                    if (resynced)
+                    {
+                        engine.metrics().inc("multiview_late_total", labels);
+                    }
+                    if (auto const count = grid.toLog(replay::taiNowNs()); count != 0)
+                    {
+                        replay::logWarn("multiview_resync", {{"operator", std::to_string(op)}, {"resyncs", std::to_string(count)},
+                                                                {"jumped_grains", std::to_string(grid.lastJump)}});
+                    }
+                    auto const tai = replay::indexToTimestamp(num, den, index);
+                    bridge.publishMultiview(op, composer->compose(tai), tai);
+                    auto const wait = static_cast<std::int64_t>(replay::indexToTimestamp(num, den, grid.next)) - static_cast<std::int64_t>(replay::taiNowNs());
+                    if (wait > 0)
+                    {
+                        std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
+                    }
+                    else
+                    {
+                        // Written after the next grain began: late (a resync follows when it falls two grains behind).
+                        engine.metrics().inc("multiview_late_total", labels);
+                    }
+                }
+            });
+        }
+        if (!composers.empty())
+        {
+            replay::logInfo("multiview", {{"operators", std::to_string(composers.size())}, {"overlay", replay::overlayUsesBlend2d() ? "blend2d" : "bitmap"}});
         }
         // REPLAY_SYNTHETIC_FILE: real pictures for measurements without MXL. One thread per camera,
         // like the MXL readers, each hands the engine one picture (and a grain of silence) per grain,

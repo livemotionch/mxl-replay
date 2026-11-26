@@ -5,6 +5,7 @@
 #include "media/timebase.hpp"
 #include "ops/httpserver.hpp"
 #include "ops/preview.hpp"
+#include "playout/multiview.hpp"
 #include "playout/transition.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
@@ -421,6 +422,18 @@ std::string nmosJson(Engine& engine)
             << ids.videoSender(channel.index) << "\",\"video_flow\":\"" << ids.videoFlow(channel.index, cfg.format.token()) << "\",\"audio_sender\":\""
             << ids.audioSender(channel.index) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index) << "\",\"data_sender\":\""
             << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << "\"}";
+    }
+    // The operators' multiviews (OP<n>_MULTIVIEW, docs/plans/multiview.md §3).
+    out << "],\"multiview_senders\":[";
+    first = true;
+    for (auto const& op : cfg.operators.list())
+    {
+        if (op.multiview)
+        {
+            out << (first ? "" : ",") << "{\"operator\":" << op.index << ",\"label\":\"" << jsonEscape(op.label + " Multiview") << "\",\"video_sender\":\""
+                << ids.multiviewSender(op.index) << "\",\"video_flow\":\"" << ids.multiviewFlow(op.index, cfg.format.token()) << "\"}";
+            first = false;
+        }
     }
     out << "],\"domain_id\":\"" << jsonEscape(cfg.outputDomainId) << "\"}";
     return out.str();
@@ -954,6 +967,39 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (action.empty() && method == "GET")
         {
             return json(200, engine.operatorJson(op));
+        }
+        // The multiview (docs/plans/multiview.md §3): its layout for click mapping, and its picture as a JPEG.
+        auto const multiview = path.find("/multiview/") != std::string::npos;
+        if (multiview && action == "layout" && method == "GET")
+        {
+            auto const operators = engine.operators();
+            auto const& cfg = engine.config();
+            std::vector<int> cameras;
+            for (auto const& camera : cfg.cameras)
+            {
+                cameras.push_back(camera.index);
+            }
+            auto const layout = multiviewLayout(cfg.format.width, cfg.format.height, operators.find(op)->channels, cameras);
+            auto const rect = [](MultiviewRect const& r) {
+                return "\"x\":" + std::to_string(r.x) + ",\"y\":" + std::to_string(r.y) + ",\"w\":" + std::to_string(r.w) + ",\"h\":" + std::to_string(r.h);
+            };
+            std::string out = "{\"operator\":" + std::to_string(op) + ",\"enabled\":" + (operators.find(op)->multiview ? "true" : "false") +
+                              ",\"width\":" + std::to_string(layout.width) + ",\"height\":" + std::to_string(layout.height) + ",\"header\":{" +
+                              rect(layout.header) + "},\"tiles\":[";
+            for (std::size_t i = 0; i < layout.tiles.size(); ++i)
+            {
+                auto const& tile = layout.tiles[i];
+                out += (i > 0 ? "," : "") + std::string("{\"kind\":\"") + tile.kind + "\",\"index\":" + std::to_string(tile.index) + "," + rect(tile.rect) + "}";
+            }
+            return json(200, out + "]}");
+        }
+        if (multiview && action == "preview.jpg" && method == "GET")
+        {
+            if (!engine.operators().find(op)->multiview)
+            {
+                return error(404, "operator " + std::to_string(op) + " has no multiview (OP" + std::to_string(op) + "_MULTIVIEW)");
+            }
+            return jpeg(engine.multiviewPreviewJpeg(op));
         }
         if (action == "control" && method == "POST")
         {

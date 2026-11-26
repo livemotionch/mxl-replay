@@ -144,6 +144,9 @@ public:
     void publish(int channel, RenderedFrame const& frame, std::uint64_t taiNs);
     // Writes one channel's audio of grain `taiNs` (interleaved stereo), before its picture (1.8.7).
     void publishAudio(int channel, std::vector<float> const& audio, std::uint64_t taiNs);
+    // Writes operator `op`'s multiview picture (v210, docs/plans/multiview.md §3) for grain `taiNs`, from its
+    // composer's thread. Nothing for an operator without OP<n>_MULTIVIEW.
+    void publishMultiview(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs);
     [[nodiscard]] bool active() const { return active_; }
 
 private:
