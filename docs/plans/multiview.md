@@ -1,0 +1,117 @@
+# Operators and the replay multiview (plan)
+
+Status: in progress on branch `feat/operators-multiview`. Modelled on EVS LSM: an LSM remote owns
+outputs, controls some of them, and has its own multiviewer head; record trains and clips are shared.
+EVS's multiviewer can "follow the controlled PGM"; MultiReview browses all angles on one playhead.
+
+## 1. Operators (server state)
+
+An operator is a control position.
+
+```
+Operator
+  index, label         "Operator 1"
+  channels   [1, 2]    channels it owns; a channel has at most one owner; unowned = automation channel
+  controlled [1]       channels it controls now, in order; the first is the primary. Always ⊆ channels,
+                       never empty while the operator owns a channel (default: its first channel)
+  multiview  bool      its own multiview sender (status: `multiview.enabled`)
+```
+
+- Pure model in `src/control/operators.{hpp,cpp}` (no engine dependency, unit tested).
+- `controlled` is a list from the start (controlling several channels together comes later, EVS
+  Multi-PGM). Today the UI sets exactly one.
+- Control changes only by an explicit action on that operator: the picker, a key, a HID button, the API.
+  Tally plays, idle playlists, auto-advance and channel commands do not change it.
+- `controlled` is kept in `REPLAY_STATE_DIR/config.json` as `OP<n>_CONTROLLED` (comma list), like the
+  idle playlist; an invalid stored value falls back to the default.
+
+Configuration:
+
+| Key | Default | |
+| --- | --- | --- |
+| `REPLAY_OPERATORS` | 1 | 1–8 |
+| `OP<n>_LABEL` | `Operator <n>` | |
+| `OP<n>_CHANNELS` | operator 1: all channels | e.g. `1,2`. With more than one operator every operator must set it |
+| `OP<n>_MULTIVIEW` | `false` | its multiview sender |
+
+Exit 78 (key named): a channel owned twice, an operator with no channels, a channel outside
+1..`REPLAY_CHANNELS`, more than one operator without `OP<n>_CHANNELS`. Operator count and ownership need
+a restart (import: `restart_required`); `controlled` applies at once.
+
+API (channel API unchanged):
+
+- `GET /api/v1/operators`, `GET /api/v1/operators/{o}`
+- `POST /api/v1/operators/{o}/control {"channels":[2]}`: 400 for a channel the operator does not own or an
+  empty list, 404 for an unknown operator. Answers the status.
+- Status: `operators: [{index,label,channels,controlled,primary,multiview}]`, per channel `operator`
+  (null when unowned), and per operator a `multiview` object (§2).
+- Prepared, not built: `POST /api/v1/operators/{o}/transport|speed|position|marks|angle` (all controlled
+  channels together).
+
+## 2. Synced pick
+
+The multiview's camera tiles follow the operator's primary channel. One position `P` per composed picture:
+the channel's scheduler position at its last rendered grain (live: output time minus the live delay; in a
+mix: the incoming entry's).
+
+- Each camera shows its stored frame nearest `P` within half its source period (HFR: its nearest phase),
+  else *NO FRAME*, never a distant frame. Camera 0 (uploads) has no TAI relation to the cameras: while the
+  primary plays an upload clip, the camera tiles show NO FRAME (the channel tile shows the upload).
+- Pure function `multiviewPick` in `src/playout/multiview.{hpp,cpp}`, index only (`nearestNs`), no reads.
+- Status per operator: `multiview: {follow, position_ns, live, cameras:[{camera, frame_ns|null,
+  offset_ns, tc, on:[channels showing this camera now]}]}`.
+
+## 3. Composer and sender (per operator with `OP<n>_MULTIVIEW`)
+
+- One v210 picture at the house raster, composed on its own thread on its own output grid (as a channel's
+  playout; nobody waits for it, it waits for nobody), written each house grain.
+- Layout (`multiviewLayout`, pure, tested): header strip; the operator's channels on top (two at 960×540
+  in 1080), the cameras below (four a row at 480×270 for ≤4 cameras; more cameras smaller tiles); even
+  edges; scaled for 720p/2160p rasters. `GET /api/v1/operators/{o}/multiview/layout` lists tiles
+  (`kind` channel|camera, `index`, x,y,w,h, canvas size) for click mapping.
+- Channel tiles: scaled from the channel's last output picture (`lastV210`), nothing decoded again.
+- Camera tiles: the synced pick, decoded scaled (`decodePicturePreview`: JPEG DCT 1/4, VMX 1/8) and
+  scaled into the tile. A tile whose `(camera, frame_ns)` did not change is not decoded again (paused ≈
+  free). A shared small decode cache between operators. Tiles refresh at most at the mosaic rate
+  (`mosaicStep`, 25/s at 50p); the picture is written every grain.
+- Overlays drawn into the picture: port of mxl-multiviewer's `src/media/overlay.{hpp,cpp}` (Apache-2.0,
+  Blend2D 0.21.2 via FetchContent, DejaVu Sans, font8x8 fallback); credit in `NOTICE`. RGBA overlay
+  blended onto v210; redrawn only when its text changes (timecodes at the tile rate).
+  - Channel tile: label, state (LIVE/PLAY/PAUSE/CUE/…) and speed, output timecode, TSL tally border, a
+    "controlled" outline on controlled channels (thicker on the primary).
+  - Camera tile: label and colour swatch, timecode of the frame shown, `NO FRAME`, a strip in each
+    playing channel's colour for every channel showing this camera (any operator; red when that channel's
+    tally is red).
+  - Header: `<operator label> · FOLLOWING <channel label>`, position timecode, speed.
+- MXL/NMOS: video sender `<operator label> Multiview` (`video/v210`) in the replay's output domain, ids
+  from the operator index (`NmosIds::multiviewSender(op)` / flow), stable when operators are added.
+  No audio, no ANC in this version.
+- Previews: JPEG mode `GET /api/v1/operators/{o}/multiview/preview.jpg` (scaled from the last composed
+  picture, cached ~150 ms, 1280 wide). WebRTC mode: not added to the mosaic in this version (route the
+  sender into mxl-webrtc-monitor for full motion); recorded as a later step.
+- Metrics: `multiview_tiles_total{operator,result=drawn|repeat|missing}`,
+  `multiview_compose_seconds{operator}` histogram, `multiview_late_total{operator}`.
+- The composer runs and the sender exists only with `OP<n>_MULTIVIEW=true`. Without it nothing is
+  composed and the multiview preview answers 404 (the status `multiview` object is still there).
+
+## 4. UI
+
+- A page is an operator: `?operator=<n>` (kept in localStorage, default 1); with one operator nothing is
+  shown. The page's channel is the server's primary of that operator (not localStorage any more); the
+  `ChannelPicker` shows that operator's channels and posts `control`. Widgets keep `?channel=`; an optional
+  `?operator=` follows that operator's primary.
+- Key (default `Tab`) and a WebHID button step to the operator's next channel.
+- `#multiview` page and `/widget/multiview?operator=<n>`: the composed picture (JPEG preview), clicks
+  mapped with the layout: a channel tile sets control, a camera tile sets the angle on the primary,
+  Shift-click selects angles for *Create clip*.
+- LSM camera row: in JPEG mode each camera tile shows the synced frame
+  (`/api/v1/cameras/{c}/preview.jpg?tai_ns=P`, cached by `(camera, frame_ns)`, the whole row swapped
+  together), with the frame timecode.
+- Clips with a chosen set of angles: `POST /api/v1/clips` takes `angles: [..]` (cameras) next to
+  `all_angles`; one clip per camera with one `groupId`, as all-angles.
+
+## 5. Out of scope now
+
+Operator-level ganged transport, per-operator server keymap, PRV channels, access control per operator,
+the multiview tile in the WebRTC mosaic, multiview audio, per-camera time offset, a separate review
+playhead (MultiReview).
