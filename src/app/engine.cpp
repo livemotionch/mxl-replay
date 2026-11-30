@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -235,8 +236,8 @@ private:
     DecodeAhead& ahead_;
 };
 
-Engine::CameraRuntime::CameraRuntime(std::string directory, std::uint64_t retentionNs, int segmentSeconds)
-    : ring(std::move(directory), retentionNs, segmentSeconds)
+Engine::CameraRuntime::CameraRuntime(FrameRing buffer)
+    : ring(std::move(buffer))
 {
 }
 
@@ -403,14 +404,24 @@ void Engine::setReadAheadObserver(std::function<void(ReadAhead::Request const&, 
 void Engine::openBuffer()
 {
     auto const started = std::chrono::steady_clock::now();
-    // Indexing reads every record header of the retained segments: no engine lock here.
-    std::vector<CameraRuntime> cameras;
-    cameras.reserve(config_.cameras.size());
+    // Indexing reads the retained segments' index files (or their record headers): no engine
+    // lock here, and the cameras in parallel.
+    std::vector<std::future<FrameRing>> rings;
+    rings.reserve(config_.cameras.size());
     for (auto const& camera : config_.cameras)
     {
         auto const retention = static_cast<std::uint64_t>(camera.bufferHours * 3600.0 * 1e9);
-        cameras.emplace_back(config_.storageDir + "/cam" + std::to_string(camera.index), retention, config_.segmentSeconds);
-        cameras.back().phases.resize(static_cast<std::size_t>(camera.phases));
+        rings.push_back(std::async(std::launch::async, [directory = config_.storageDir + "/cam" + std::to_string(camera.index), retention,
+                                                           segmentSeconds = config_.segmentSeconds] {
+            return FrameRing(directory, retention, segmentSeconds);
+        }));
+    }
+    std::vector<CameraRuntime> cameras;
+    cameras.reserve(config_.cameras.size());
+    for (std::size_t i = 0; i < rings.size(); ++i)
+    {
+        cameras.emplace_back(rings[i].get());
+        cameras.back().phases.resize(static_cast<std::size_t>(config_.cameras[i].phases));
     }
     // A retention of 1 ns keeps only the segments a clip touches (and the open one).
     auto library = std::make_unique<FrameRing>(libraryDir_ + "/frames", 1, config_.segmentSeconds);
@@ -524,8 +535,9 @@ void Engine::removeStaleCameras()
         for (auto const& file : std::filesystem::directory_iterator(item.path(), ec))
         {
             auto const fileName = file.path().filename().string();
-            if (fileName.size() > 4 && fileName.compare(fileName.size() - 4, 4, ".bin") == 0 &&
-                (fileName.rfind("seg-", 0) == 0 || fileName.rfind("cam", 0) == 0))
+            auto const extension = fileName.size() > 4 ? fileName.substr(fileName.size() - 4) : std::string{};
+            if ((extension == ".bin" && (fileName.rfind("seg-", 0) == 0 || fileName.rfind("cam", 0) == 0)) ||
+                (extension == ".idx" && fileName.rfind("seg-", 0) == 0))
             {
                 std::error_code removeError;
                 std::filesystem::remove(file.path(), removeError);

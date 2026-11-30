@@ -331,7 +331,7 @@ private:
         std::uint64_t dropped = 0;
         std::uint64_t phaseMissing = 0;
         bool scaled = false;
-        CameraRuntime(std::string directory, std::uint64_t retentionNs, int segmentSeconds);
+        explicit CameraRuntime(FrameRing buffer);
     };
     // A stored picture the output decoded (1.8.3). An upload at a lower frame rate stores each source frame once
     // per house frame (1.8.1): the same JPEG on the next grain is not decoded again. `key`: the GPU decoder's key
