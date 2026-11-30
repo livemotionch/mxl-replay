@@ -5,6 +5,7 @@
 #include "media/timebase.hpp"
 #include "ops/httpserver.hpp"
 #include "ops/preview.hpp"
+#include "playout/multiview.hpp"
 #include "playout/transition.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
@@ -422,6 +423,18 @@ std::string nmosJson(Engine& engine)
             << ids.audioSender(channel.index) << "\",\"audio_flow\":\"" << ids.audioFlow(channel.index) << "\",\"data_sender\":\""
             << ids.dataSender(channel.index) << "\",\"data_flow\":\"" << ids.dataFlow(channel.index, cfg.format.token()) << "\"}";
     }
+    // The operators' multiviews (OP<n>_MULTIVIEW, docs/plans/multiview.md §3).
+    out << "],\"multiview_senders\":[";
+    first = true;
+    for (auto const& op : cfg.operators.list())
+    {
+        if (op.multiview)
+        {
+            out << (first ? "" : ",") << "{\"operator\":" << op.index << ",\"label\":\"" << jsonEscape(op.label + " Multiview") << "\",\"video_sender\":\""
+                << ids.multiviewSender(op.index) << "\",\"video_flow\":\"" << ids.multiviewFlow(op.index, cfg.format.token()) << "\"}";
+            first = false;
+        }
+    }
     out << "],\"domain_id\":\"" << jsonEscape(cfg.outputDomainId) << "\"}";
     return out.str();
 }
@@ -824,6 +837,19 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(404, "unknown camera");
         }
+        // ?tai_ns=P: the synced pick's frame (docs/plans/multiview.md §4), not the newest.
+        if (auto const at = queryValue(request.query, "tai_ns"); !at.empty())
+        {
+            Json number;
+            number.kind = Json::Kind::Number;
+            number.text = at;
+            auto const ns = jsonUnsigned(number);
+            if (!ns)
+            {
+                return error(400, "tai_ns must be a non-negative integer");
+            }
+            return jpeg(engine.cameraPreviewJpegAt(camera, *ns));
+        }
         return jpeg(engine.cameraPreviewJpeg(camera));
     }
     if (path.rfind("/api/v1/clips/", 0) == 0 && suffixAfter(path, "/") == "thumbnail.jpg" && method == "GET")
@@ -926,6 +952,92 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return channelCommand(engine, channel, suffixAfter(path, "/"), body);
     }
+    if (path == "/api/v1/operators" && method == "GET")
+    {
+        return json(200, engine.operatorsJson());
+    }
+    if (path.rfind("/api/v1/operators/", 0) == 0)
+    {
+        int const op = pathIndex(path, "/api/v1/operators/");
+        if (engine.operators().find(op) == nullptr)
+        {
+            return error(404, "unknown operator");
+        }
+        // The exact paths only: /api/v1/operators/{o}, /control, /multiview/layout, /multiview/preview.jpg.
+        auto const base = "/api/v1/operators/" + std::to_string(op);
+        if (path.rfind(base, 0) != 0 || (path.size() > base.size() && path[base.size()] != '/'))
+        {
+            return error(404, "not found");
+        }
+        auto const rest = path.substr(base.size());
+        if (rest.empty() && method == "GET")
+        {
+            return json(200, engine.operatorJson(op));
+        }
+        // The multiview (docs/plans/multiview.md §3): its layout for click mapping, and its picture as a JPEG.
+        if (rest == "/multiview/layout" && method == "GET")
+        {
+            auto const operators = engine.operators();
+            auto const& cfg = engine.config();
+            std::vector<int> cameras;
+            for (auto const& camera : cfg.cameras)
+            {
+                cameras.push_back(camera.index);
+            }
+            auto const layout = multiviewLayout(cfg.format.width, cfg.format.height, operators.find(op)->channels, cameras);
+            auto const rect = [](MultiviewRect const& r) {
+                return "\"x\":" + std::to_string(r.x) + ",\"y\":" + std::to_string(r.y) + ",\"w\":" + std::to_string(r.w) + ",\"h\":" + std::to_string(r.h);
+            };
+            std::string out = "{\"operator\":" + std::to_string(op) + ",\"enabled\":" + (operators.find(op)->multiview ? "true" : "false") +
+                              ",\"width\":" + std::to_string(layout.width) + ",\"height\":" + std::to_string(layout.height) + ",\"header\":{" +
+                              rect(layout.header) + "},\"tiles\":[";
+            for (std::size_t i = 0; i < layout.tiles.size(); ++i)
+            {
+                auto const& tile = layout.tiles[i];
+                out += (i > 0 ? "," : "") + std::string("{\"kind\":\"") + tile.kind + "\",\"index\":" + std::to_string(tile.index) + "," + rect(tile.rect) + "}";
+            }
+            return json(200, out + "]}");
+        }
+        if (rest == "/multiview/preview.jpg" && method == "GET")
+        {
+            if (!engine.operators().find(op)->multiview)
+            {
+                return error(404, "operator " + std::to_string(op) + " has no multiview (OP" + std::to_string(op) + "_MULTIVIEW)");
+            }
+            return jpeg(engine.multiviewPreviewJpeg(op));
+        }
+        if (rest == "/control" && method == "POST")
+        {
+            auto const* list = body.get("channels");
+            if (list == nullptr || list->kind != Json::Kind::Array)
+            {
+                return error(400, "channels must be an array of channels");
+            }
+            std::vector<int> channels;
+            for (auto const& item : list->items)
+            {
+                auto const channel = item.kind == Json::Kind::Number ? jsonInt(item) : std::nullopt;
+                if (!channel || *channel < 1 || *channel > engine.config().channels)
+                {
+                    return error(400, "channels must be an array of channels");
+                }
+                channels.push_back(static_cast<int>(*channel));
+            }
+            std::string problem;
+            switch (engine.setControl(op, channels, problem))
+            {
+            case Operators::Control::Ok:
+                return json(200, engine.statusJson());
+            case Operators::Control::UnknownOperator:
+                return error(404, problem);
+            case Operators::Control::Invalid:
+                return error(400, problem);
+            case Operators::Control::Unsaved:
+                return error(500, problem);
+            }
+        }
+        return error(404, "not found");
+    }
     if (path == "/api/v1/clips" && method == "GET")
     {
         std::string out = "[";
@@ -956,8 +1068,30 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(400, fields.error());
         }
+        // `angles`: the cameras to clip, one clip each in one group (docs/plans/multiview.md §4).
+        std::vector<int> angles;
+        if (auto const* list = body.get("angles"))
+        {
+            if (list->kind != Json::Kind::Array)
+            {
+                return error(400, "angles must be an array of cameras");
+            }
+            for (auto const& item : list->items)
+            {
+                auto const camera = item.kind == Json::Kind::Number ? jsonInt(item) : std::nullopt;
+                if (!camera)
+                {
+                    return error(400, "angles must be an array of cameras");
+                }
+                if (*camera < 1 || *camera > engine.config().inputs)
+                {
+                    return error(400, "angles: unknown camera " + std::to_string(*camera));
+                }
+                angles.push_back(static_cast<int>(*camera));
+            }
+        }
         std::string problem;
-        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags);
+        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags, angles);
         if (id.empty())
         {
             // 409 only for the protection cap: the caller may retry with force.

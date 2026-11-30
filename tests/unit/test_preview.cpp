@@ -208,6 +208,103 @@ TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
     CHECK(map.get("tiles")->items[3].get("y")->text == "360");
 }
 
+TEST_CASE("multiview streams: the house raster fit into 1920x1080, even edges, never larger")
+{
+    CHECK(multiviewStreamSize(1920, 1080) == std::pair{1920, 1080});
+    CHECK(multiviewStreamSize(3840, 2160) == std::pair{1920, 1080});
+    CHECK(multiviewStreamSize(1280, 720) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(1440, 1080) == std::pair{1440, 1080});
+    CHECK(multiviewStreamSize(2880, 2160) == std::pair{1440, 1080});
+    CHECK(multiviewStreamSize(720, 576) == std::pair{720, 576});
+    CHECK(multiviewStreamSize(2048, 858) == std::pair{1920, 804});
+    CHECK(multiviewStreamSize(64, 32) == std::pair{64, 32});
+    CHECK(multiviewStreamSize(0, 0) == std::pair{0, 0});
+    // PREVIEW_MULTIVIEW_MAX_HEIGHT: another 16:9 box.
+    CHECK(multiviewStreamSize(1920, 1080, 720) == std::pair{1280, 720});
+    CHECK(multiviewStreamSize(3840, 2160, 2160) == std::pair{3840, 2160});
+    CHECK(multiviewStreamSize(1920, 1080, 2160) == std::pair{1920, 1080});
+    CHECK(multiviewStreamSize(1440, 1080, 720) == std::pair{960, 720});
+}
+
+TEST_CASE("multiview streams: one per operator with OP<n>_MULTIVIEW in WebRTC mode, in the map and the status")
+{
+    std::map<std::string, std::string> const ops{{"REPLAY_FORMAT", "1920x1080p50"}, {"REPLAY_CHANNELS", "3"}, {"REPLAY_OPERATORS", "3"},
+        {"OP1_CHANNELS", "1"}, {"OP2_CHANNELS", "2"}, {"OP3_CHANNELS", "3"}, {"OP1_MULTIVIEW", "true"}, {"OP3_MULTIVIEW", "true"}};
+    auto jpegSettings = ops;
+    CHECK(previewPlan(configOf(jpegSettings)).multiview.empty());
+    Json jpegMap;
+    REQUIRE(parseJson(previewMapJson(configOf(jpegSettings)), jpegMap));
+    CHECK(jpegMap.get("multiview")->items.empty());
+
+    auto webrtcSettings = ops;
+    webrtcSettings["REPLAY_PREVIEW_MODE"] = "webrtc";
+    webrtcSettings["PREVIEW_PUBLISH_URL"] = "rtsp://127.0.0.1:8554";
+    webrtcSettings["PREVIEW_PATH_PREFIX"] = "stack/replay";
+    webrtcSettings["PREVIEW_WHEP_URL"] = "https://studio.test:8889";
+    auto const cfg = configOf(webrtcSettings);
+    auto const plan = previewPlan(cfg);
+    REQUIRE(plan.multiview.size() == 2);
+    CHECK(plan.multiview[0].op == 1);
+    CHECK(plan.multiview[0].path == "stack/replay/multiview-1");
+    CHECK(plan.multiview[0].publishUrl == "rtsp://127.0.0.1:8554/stack/replay/multiview-1");
+    CHECK((plan.multiview[0].width == 1920 && plan.multiview[0].height == 1080));
+    CHECK(plan.multiview[1].op == 3);
+    CHECK(plan.multiview[1].path == "stack/replay/multiview-3");
+
+    Json map;
+    REQUIRE(parseJson(previewMapJson(cfg), map));
+    auto const& streams = map.get("multiview")->items;
+    REQUIRE(streams.size() == 2);
+    CHECK(streams[0].get("operator")->text == "1");
+    CHECK(streams[0].get("path")->text == "stack/replay/multiview-1");
+    CHECK(streams[0].get("whep")->text == "https://studio.test:8889/stack/replay/multiview-1/whep");
+    // No public HLS base: the own address.
+    CHECK(streams[0].get("hls")->text == "http://10.4.4.4:8688/stack/replay/multiview-1/index.m3u8");
+    CHECK(streams[0].get("width")->text == "1920");
+    CHECK(streams[0].get("height")->text == "1080");
+    CHECK(streams[0].get("fps")->text == "25");
+    CHECK(streams[1].get("operator")->text == "3");
+
+    auto dir = std::filesystem::temp_directory_path() / "mxl-replay-preview-multiview-status";
+    std::filesystem::remove_all(dir);
+    auto engineSettings = webrtcSettings;
+    engineSettings["REPLAY_FORMAT"] = "64x32p50";
+    engineSettings["REPLAY_STORAGE_DIR"] = (dir / "media").string();
+    engineSettings["REPLAY_STATE_DIR"] = (dir / "state").string();
+    auto const loaded = loadConfig(settings(engineSettings), {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    engine.setPreviewStatus([] {
+        PreviewStatus status;
+        status.state = "publishing";
+        status.encoder = "x264";
+        status.frames = 7;
+        status.multiview.push_back({1, "publishing", "", "x264", 99});
+        return status;
+    });
+    Json status;
+    REQUIRE(parseJson(engine.statusJson(), status));
+    auto const& items = status.get("preview")->get("streams")->items;
+    REQUIRE(items.size() == 3);
+    CHECK(items[0].get("kind")->text == "mosaic");
+    CHECK(items[0].get("frames")->text == "7");
+    CHECK(items[1].get("kind")->text == "multiview");
+    CHECK(items[1].get("operator")->text == "1");
+    CHECK(items[1].get("path")->text == "stack/replay/multiview-1");
+    CHECK(items[1].get("state")->text == "publishing");
+    CHECK(items[1].get("encoder")->text == "x264");
+    CHECK(items[1].get("frames")->text == "99");
+    CHECK((items[1].get("width")->text == "64" && items[1].get("height")->text == "32"));
+    // Operator 3's publisher has not reported: connecting.
+    CHECK(items[2].get("operator")->text == "3");
+    CHECK(items[2].get("state")->text == "connecting");
+    auto const metrics = get(engine, "/metrics").body;
+    CHECK(metrics.find("mxl_replay_preview_publish_state{state=\"publishing\",stream=\"stack/replay/multiview-1\"} 1") != std::string::npos);
+    CHECK(metrics.find("mxl_replay_preview_publish_state{state=\"connecting\",stream=\"stack/replay/multiview-3\"} 1") != std::string::npos);
+    CHECK(metrics.find("mxl_replay_preview_multiview_frames_total{operator=\"1\"} 99") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("the mosaic canvas takes each tile from its picture")
 {
     PreviewMosaic mosaic(mosaicLayout({"PGM"}, {"Cam 1"}), false);
@@ -331,13 +428,18 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
         CHECK(item.get("version")->text == REPLAY_VERSION);
         CHECK(item.get("params")->get("type")->text == "object");
     }
-    CHECK(ids == std::vector<std::string>{"transport", "clip-list", "playlist-editor", "timeline"});
+    CHECK(ids == std::vector<std::string>{"transport", "clip-list", "playlist-editor", "timeline", "multiview"});
     auto const& transport = widgets.items[0];
     CHECK(transport.get("min_size")->get("w")->text == "480");
     CHECK(transport.get("min_size")->get("h")->text == "180");
     auto const* transportParams = transport.get("params")->get("properties");
     CHECK(transportParams->get("channel")->get("maximum")->text == "2");
-    CHECK(transport.get("params")->get("required")->items[0].text == "channel");
+    // channel, or operator (follows its primary): one of them.
+    CHECK(transport.get("params")->get("required") == nullptr);
+    REQUIRE(transport.get("params")->get("anyOf")->items.size() == 2);
+    CHECK(transport.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
+    CHECK(transport.get("params")->get("anyOf")->items[1].get("required")->items[0].text == "operator");
+    CHECK(transportParams->get("operator")->get("maximum")->text == "1");
     // The optional sections: clip off, presets on (the look before them).
     CHECK(transportParams->get("clip")->get("type")->text == "boolean");
     CHECK_FALSE(transportParams->get("clip")->get("default")->boolean);
@@ -349,8 +451,12 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
     CHECK(editor.get("params")->get("properties")->get("playlist")->get("type")->text == "string");
     CHECK(editor.get("params")->get("required") == nullptr);
     auto const& timeline = widgets.items[3];
-    CHECK(timeline.get("params")->get("required")->items[0].text == "channel");
+    CHECK(timeline.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
     CHECK(timeline.get("min_size")->get("w")->text == "600");
+    auto const& multiview = widgets.items[4];
+    CHECK(multiview.get("min_size")->get("w")->text == "480");
+    CHECK(multiview.get("params")->get("properties")->get("operator")->get("type")->text == "integer");
+    CHECK(multiview.get("params")->get("required") == nullptr);
 
     auto const page = get(*engine, "/widget/transport", "channel=2&theme=transparent");
     CHECK(page.status == 200);
@@ -383,6 +489,15 @@ TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP fr
     CHECK(get(*engine, "/widget/timeline", "channel=2").status == 200);
     CHECK(get(*engine, "/widget/timeline").status == 400);
     CHECK(get(*engine, "/widget/timeline", "channel=0").status == 400);
+    // ?operator= instead of ?channel=: that operator's primary.
+    CHECK(get(*engine, "/widget/transport", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/timeline", "operator=1&theme=dark").status == 200);
+    CHECK(get(*engine, "/widget/clip-list", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/transport", "operator=2").status == 400);
+    CHECK(get(*engine, "/widget/transport", "operator=x").status == 400);
+    CHECK(get(*engine, "/widget/multiview").status == 200);
+    CHECK(get(*engine, "/widget/multiview", "operator=1").status == 200);
+    CHECK(get(*engine, "/widget/multiview", "operator=0").status == 400);
     CHECK(get(*engine, "/widget/tally").status == 404);
     CHECK(get(*engine, "/widget/").status == 404);
     CHECK(get(*engine, "/widget/transport/x", "channel=1").status == 404);
@@ -450,4 +565,26 @@ TEST_CASE("a camera's audio that stops while its video records is reported once,
     CHECK(watch.frame(false) == AudioWatch::Change::None);
     CHECK(watch.frame(false) == AudioWatch::Change::None);
     CHECK(watch.frame(false) == AudioWatch::Change::Stopped);
+}
+
+TEST_CASE("preview bitrates and the multiview stream height are settings")
+{
+    auto const defaults = configOf();
+    CHECK(defaults.previewBitrateKbps == 5000);
+    CHECK(defaults.previewMultiviewBitrateKbps == 10000);
+    CHECK(defaults.previewMultiviewMaxHeight == 1080);
+
+    auto const set = configOf({{"REPLAY_FORMAT", "1080p50"}, {"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}, {"PREVIEW_BITRATE_KBPS", "3000"},
+        {"PREVIEW_MULTIVIEW_BITRATE_KBPS", "20000"}, {"PREVIEW_MULTIVIEW_MAX_HEIGHT", "720"}});
+    CHECK(set.previewBitrateKbps == 3000);
+    CHECK(set.previewMultiviewBitrateKbps == 20000);
+    auto const plan = previewPlan(set);
+    REQUIRE(plan.multiview.size() == 1);
+    CHECK((plan.multiview[0].width == 1280 && plan.multiview[0].height == 720));
+
+    CHECK_THROWS_AS(configOf({{"PREVIEW_BITRATE_KBPS", "499"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_BITRATE_KBPS", "50001"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_BITRATE_KBPS", "ten"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "721"}}), ConfigError);
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "4320"}}), ConfigError);
 }

@@ -157,7 +157,8 @@ of sequences beyond playlists, compressed outputs, HDR.
   one segment file series per camera (e.g. 10 s segments) plus the SQLite index.
   RAM holds only a frame index; frames are read back from the segments. Expired
   segments are deleted unless a clip touches them; a restart indexes the existing
-  segments again.
+  segments again, from each segment's index file (`seg-<TAI>.idx`, written when the
+  segment is finished) or, without a matching one, from its record headers.
 - Video stored as **JPEG 4:2:2** per frame (intra-frame, so any frame decodes
   independently), quality configurable (default 92), via nvJPEG or CPU fallback.
   Audio stored as float32 PCM per camera.
@@ -497,13 +498,19 @@ The flow step (1–5) is a module behind one interface:
 ### 8.2 LSM / edit screen
 
 - Camera row with live thumbnails (low-rate) and recording state; click selects the
-  camera for the active channel (angle switch).
+  camera for the active channel (angle switch). In JPEG mode, while the channel is not
+  live, the row is **synced**: every camera shows its stored frame at the channel's
+  position (the synced pick of §8.9, `…/preview.jpg?tai_ns=`), with that frame's
+  timecode or NO FRAME, the whole row swapped together. Live, or in WebRTC mode, the
+  row shows the live pictures.
+- The page's channel is its operator's primary channel (§8.9); the channel picker sets
+  the operator's control.
 - Channel monitor (low-rate JPEG preview, or the full-motion WebRTC mosaic of §8.6;
   full-motion preview also via mxl-webrtc-monitor routed to the channel output).
 - Timeline of the buffer with markers for clips; scrubbing by drag, mouse wheel
   (frame/second), keyboard (←/→ frame, shift = second).
-- Buttons: IN, OUT, Go IN, Go OUT, Play, Pause, Live, Create clip, speed fader with
-  presets. The channel modes are in Settings (§8.3, 1.5.0).
+- Buttons: IN, OUT, Go IN, Go OUT, Play, Pause, Live, Create clip (the channel's camera,
+  all angles, or a chosen set of angles), speed fader with presets. The channel modes are in Settings (§8.3, 1.5.0).
 - Clip inspector: edit IN/OUT frame-accurately, speed, modes, end action, name,
   colour, tags.
 
@@ -519,7 +526,8 @@ tally; config import/export as one JSON document) — like the siblings.
 
 - Keyboard shortcuts (configurable map).
 - Optional: USB jog/shuttle controllers via the browser's WebHID API (e.g.
-  Contour ShuttlePro), mapped to scrub, speed and buttons. Out of scope: dedicated
+  Contour ShuttlePro), mapped to scrub, speed and buttons; a Behringer X-Touch One
+  (Mackie Control) via Web MIDI: fader for speed, wheel for jog and shuttle. Out of scope: dedicated
   LSM remote panels.
 
 ### 8.5 API
@@ -535,6 +543,7 @@ and `…/cue` cues its first clip, paused (a shotbox click on it then plays). Lo
 per camera and per clip (`…/preview.jpg`, `/api/v1/clips/{id}/thumbnail.jpg`; in the
 WebRTC mode of §8.6 only the clip thumbnails, and `/api/v1/preview/map`); the
 status carries the timecodes the UI shows (§5.5), formatted by the server.
+Operators and their multiview have their own endpoints (§8.9).
 `/livez`, `/readyz`, `/statusz`, `/metrics` on `WEB_PORT`. HTTP starts before the
 retained segments are indexed: `/livez` answers at once, while `/readyz` and the API stay
 503 until the index is built and, when a registry address is set, until the node is
@@ -566,13 +575,23 @@ document. There are no secret settings.
     one `MediaStream`, cropped to its tile in every browser: a box with the tile's aspect
     ratio and `overflow: hidden`, the video in it scaled and moved by a CSS transform
     (CSS `object-view-box` crops only in Chrome and Edge).
+  - The operators' multiviews (§8.9) are not in the mosaic: each operator with
+    `OP<n>_MULTIVIEW` publishes its own stream `<prefix>/multiview-<n>` (below); their JPEG
+    preview answers in both modes. The camera picture at a position (`?tai_ns=`) is a camera JPEG and answers
+    404 here: the LSM camera row and a multiview page without `OP<n>_MULTIVIEW` show the
+    mosaic's live camera tiles.
 - **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the
     image's MediaMTX runs as a supervised child (restarted 1 s after it exits, doubling to
     10 s; SIGTERM and after 3 s SIGKILL on shutdown; SIGTERM when the replay dies), with
     RTSP ingest on `127.0.0.1:MEDIAMTX_RTSP_PORT`.
-  - `PREVIEW_PATH_PREFIX` (default `mxl-replay`): the stream is `<prefix>/mosaic`.
+  - `PREVIEW_PATH_PREFIX` (default `mxl-replay`): the stream is `<prefix>/mosaic`, an
+    operator's multiview `<prefix>/multiview-<n>`.
+  - `PREVIEW_BITRATE_KBPS` (default 5000) and `PREVIEW_MULTIVIEW_BITRATE_KBPS` (default
+    10000): the CBR bitrates of the mosaic and of each multiview stream, 500–50000;
+    `PREVIEW_MULTIVIEW_MAX_HEIGHT` (default 1080, even, 360–2160): a multiview stream fits
+    into a 16:9 box this many lines high. Read at start.
   - `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL`: public bases, `<base>/<prefix>/mosaic/whep`
     and `.../index.m3u8`; empty: the own MediaMTX on `NMOS_HOST_ADDRESS` (the page puts in
     its own host name).
@@ -583,7 +602,21 @@ document. There are no secret settings.
   - `/statusz` (and the status) has `preview`: `mode`; in WebRTC mode `publish` (`own` or
     `shared`), `publish_url`, `path_prefix`, `path`, `state` (`connecting`, `publishing`,
     `error`), `error`, `encoder` (`nvenc`, `x264`), `frames`, in own mode `mediamtx`
-    (`running`, `restarts`), and `streams` (`path`, `state`, `error`). Metrics in §10.
+    (`running`, `restarts`), and `streams`: the mosaic (`kind` `mosaic`, `path`, `state`,
+    `error`, `encoder`, `frames`), then each multiview stream (`kind` `multiview`,
+    `operator`, the same fields, `width`, `height`). Metrics in §10.
+- **Multiview streams** (WebRTC mode, one per operator with `OP<n>_MULTIVIEW`): the composed
+  picture (§8.9) at the composer's rate (25/s at 50p), scaled (bilinear) to fit a 16:9 box
+  of `PREVIEW_MULTIVIEW_MAX_HEIGHT` lines (default 1080: 1920×1080, not scaled for a 1080
+  house) with its aspect kept, never larger than the house raster, even edges, H.264 with
+  libx264 at `PREVIEW_MULTIVIEW_BITRATE_KBPS` CBR (default 10 Mbit/s; the picture is in host
+  memory: no NVENC), published as
+  the mosaic is. After each compose the composer hands the stream its latest picture and
+  goes on (latest wins: a picture that arrives while the last is still encoded replaces it);
+  the stream's thread (nice +10, as the composer) scales, converts and encodes it, its
+  timestamps on the tile grid, and sends the last picture again after 500 ms without one.
+  `GET /api/v1/preview/map` lists them in `multiview` (`operator`, `path`, `whep`, `hls`,
+  `width`, `height`, `fps`; empty in JPEG mode).
 
 ### 8.7 Widgets (1.4.0, operator screens)
 
@@ -624,6 +657,14 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
   the channel: its camera's buffer, the clips as marks, IN/OUT and the position; drag to
   seek, the wheel ±1 frame (Shift ±1 s), the zoom; IN, OUT, Go IN, Go OUT, ±1 frame and
   Play / Pause, with the marks' timecodes and length.
+- `operator` (§8.9): an integer 1..`REPLAY_OPERATORS`. `transport` and `timeline` take
+  `channel` or `operator` (the schema says `anyOf` instead of `required: [channel]`),
+  `clip-list` either or neither; with `operator` the widget works on that operator's primary
+  channel and follows its control. A widget with `channel` keeps its own channel.
+- `multiview` (`operator`, optional, default 1; `min_size` 480×300): the operator's composed
+  multiview (its JPEG preview), or without `OP<n>_MULTIVIEW` its layout drawn from the
+  previews; a click on a channel tile sets control, on a camera tile the primary's angle,
+  Shift-click chooses angles for *Create clip*.
 - `GET /widget/<id>?<params>[&theme=dark|light|transparent]` is the embedded page with only
   that widget, no app chrome, on the replay's own API (same origin). An invalid parameter
   answers 400, an unknown widget 404. These routes carry `Content-Security-Policy:
@@ -650,6 +691,136 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
   `tally` (text, else RH, else LH) and `tally_play_ns` (TAI of the last red-light play).
   Metrics: `tsl_packets_total`, `tsl_errors_total`, `tally_plays_total{channel}`.
 
+### 8.9 Operators and multiview
+
+Modelled on EVS LSM: a remote owns outputs, controls some of them, and has its own
+multiviewer head; record trains and clips stay shared.
+
+**Operators.** An operator is a control position: `index`, `label`, the `channels` it owns
+(a channel has at most one owner; an unowned channel is an automation channel), the channels
+it `controlled` now (in order; the first is the **primary**; always a non-empty subset of
+`channels`; default its first channel) and `multiview` (its own multiview sender).
+
+- `REPLAY_OPERATORS` (1–8, default 1), `OP<n>_LABEL` (`Operator <n>`), `OP<n>_CHANNELS`
+  (a comma list; default for operator 1 every channel; with more than one operator every
+  operator MUST set it) and `OP<n>_MULTIVIEW` (false). Exit 78 naming the key: a channel
+  owned twice, an operator without channels, a channel outside 1..`REPLAY_CHANNELS`, an
+  empty list element (`1,`), several operators without `OP<n>_CHANNELS`, an `OP<n>_*` key of
+  an operator that does not exist (an import answers 400).
+- Control changes only by an explicit action on that operator: the channel picker, the
+  *next channel* key (default Tab), a WebHID button, `POST /api/v1/operators/{o}/control`.
+  Tally plays, idle playlists, auto-advance and channel commands MUST NOT change it.
+  `controlled` is kept in `REPLAY_STATE_DIR/config.json` as `OP<n>_CONTROLLED`; an invalid
+  stored value falls back to the default, and that of an operator that does not exist is
+  dropped.
+- The operator count and ownership need a restart (import: `restart_required`); control
+  applies at once; a label applies at once to the status and the overlay and needs a restart
+  for the NMOS and MXL labels of a multiview sender. The export writes `OP<n>_CHANNELS`
+  whenever it is not every channel in order.
+- `controlled` is a list so that several channels can later be controlled together
+  (EVS Multi-PGM); the UI sets exactly one.
+
+**Synced pick.** The camera tiles follow the operator's primary channel at one position `P`
+per composed picture: the channel's scheduler position at its last rendered grain (in a mix,
+the incoming entry's); live, the TAI of the stored frame that grain showed (taken after the
+grain's wait for the recorder).
+
+- Each camera shows its stored frame nearest `P` within half its source period (an HFR
+  camera: its nearest phase), else NO FRAME, never a distant frame.
+- Live slack: a camera whose frame at `P` is not recorded yet (the recorder stores frame
+  M−2 as grain M starts, and the pick samples at the grain boundary) shows its newest frame
+  when that is at or before `P` and at most 4 house periods before it. A camera that stopped
+  recording still shows NO FRAME. A replay (not live) keeps the strict rule.
+- Camera 0 (uploads) has no TAI relation to the cameras: while the primary plays an upload
+  clip, the camera tiles show NO FRAME.
+- The pick is an index lookup (`FrameRing::nearestNs`); nothing is read from disk for it.
+- `GET /api/v1/cameras/{c}/preview.jpg?tai_ns=P` (JPEG mode) is the camera's picked frame
+  at `P` (a quarter-size decode, cached per stored frame), 404 when there is none, 400 for a
+  value that is not a non-negative integer.
+
+**Multiview** (per operator with `OP<n>_MULTIVIEW=true`):
+
+- One v210 picture at the house raster. Writing and composing are separate: an output
+  thread on its own grid writes the latest finished picture every house grain (two fields
+  in an interlaced house) and never waits for a compose; a composer thread composes on the
+  tile grid, every `mosaicStep` grains (25/s at 50p). A slow compose only shows a picture
+  one tile period longer: a tile grain that begins while a compose still runs is skipped.
+  Nobody waits for either (as a channel's playout). The composer and its workers run at a
+  lower CPU priority than the channels' playout (nice +10).
+- A compose draws only what changed: a tile whose picture changed, an overlay region
+  (header left and right, a tile's frame, strip, caption and timecode) whose text changed;
+  only those rectangles are packed into the new picture (a copy of the last one), the whole
+  picture when they cover half of it or more. Tiles, bands of the large tiles and bands of
+  the packing run on a few worker threads (a quarter of the CPUs, at most 3) while the
+  composer thread draws the overlay.
+- Layout (1080 reference, scaled to 720p and 2160p, even edges): a 60-line header; the
+  operator's channels on top (two at 960×540; three or four a row when it owns more), each
+  with a caption band under the picture (1/12 of its height: 44 lines); every camera below
+  (four a row at 480×270; more a row, smaller, until the rows fit), each with a strip band
+  above (1/12: 22 lines) and a caption band under the picture (1/8: 32 lines). The bands are
+  outside the pictures and hide nothing. The lines left over are shared evenly before each
+  row and after the last (two channels and four cameras: 36 lines each, 40 at the bottom).
+- Channel tiles are scaled from the channel's last output picture (nothing is decoded
+  again; an unchanged picture is not scaled again). Camera tiles are the synced pick,
+  decoded scaled (JPEG DCT 1/4, VMX 1/8) through a decode cache shared by the operators; a
+  tile whose `(camera, frame)` did not change is not decoded or scaled again.
+- Overlays (a port of mxl-multiviewer's overlay; Blend2D and DejaVu Sans, an 8×8 bitmap
+  font in a build without Blend2D), redrawn only when their text changes:
+  - channel tile: the TSL tally border and a *controlled* outline (thicker on the primary)
+    on the picture's edge; in the caption band its state (LIVE, PLAY with speed, PAUSE,
+    CUE, …), label and output timecode;
+  - camera tile: a thin border and NO FRAME on the picture; in the caption band its colour
+    swatch, label and the shown frame's timecode; in the strip band a segment in a channel's
+    colour for every channel (any operator's) showing this camera, red when that channel's
+    tally is red;
+  - header: `<operator label> · FOLLOWING <channel label>`, the followed channel's state as
+    its tile shows it (the speed only while it plays) and the position's timecode.
+- NMOS/MXL: one video sender `<operator label> Multiview` (`video/v210`, no audio, no ANC)
+  in the replay's output domain, grouped `<operator label>:Multiview` (§9).
+- Without `OP<n>_MULTIVIEW` nothing is composed and no sender exists; the status still has
+  the operator's `multiview` object.
+
+**API.** The channel API is unchanged.
+
+- `GET /api/v1/operators` and `GET /api/v1/operators/{o}`: `index`, `label`, `channels`,
+  `controlled`, `primary`, and `multiview`: `enabled`, `follow` (the primary), `position_ns`,
+  `live`, `cameras: [{camera, frame_ns, offset_ns, tc, on}]` (`frame_ns`, `offset_ns` and
+  `tc` null for NO FRAME; `on` every channel showing the camera now).
+- `POST /api/v1/operators/{o}/control {"channels":[2]}` answers the status; 400 for an empty
+  list or a channel the operator does not own, 404 for an unknown operator. Only the exact
+  paths answer; anything else under `/api/v1/operators/{o}` is 404.
+- `GET /api/v1/operators/{o}/multiview/layout`: `operator`, `enabled`, `width`, `height`,
+  `header` and `tiles: [{kind: channel|camera, index, x, y, w, h}]` on the house raster
+  (also without `OP<n>_MULTIVIEW`, for the UI's layout from the previews).
+- `GET /api/v1/operators/{o}/multiview/preview.jpg`: the last composed picture, 1280 wide,
+  kept 150 ms for other viewers; 404 without `OP<n>_MULTIVIEW`.
+- The status has `operators` (as above) and per channel `operator` (its owner, null when
+  unowned).
+- `POST /api/v1/clips` takes `angles: [cameras]` next to `all_angles`: one clip per camera
+  in one group, as all angles.
+- Metrics (§10): `multiview_tiles_total{operator,result}` (`drawn`, `repeat`, `missing`),
+  the histogram `multiview_compose_seconds{operator}`, `multiview_late_total{operator}` (a
+  grain written after the next grain began, or a resync of the output thread's grid; a
+  compose no longer delays it) and `multiview_compose_skipped_total{operator}` (tile grains
+  skipped because the previous compose still ran).
+
+**UI.**
+
+- A page is an operator: `?operator=<n>` (kept in the browser, default 1; a picker only with
+  several operators). The page's channel is that operator's primary (the status's
+  `operators[].primary`); a pick posts `control` (one request after the other) and holds the
+  page on the newest pick until its answer, and an older status does not move it back.
+- The *next channel* key (default Tab) and the ShuttlePRO's button 13 step to the
+  operator's next channel. A stored keymap that already binds Tab keeps its action, and
+  *next channel* is then unbound.
+- `#multiview` page and the `multiview` widget (§8.7): the composed picture; in WebRTC mode
+  the operator's multiview stream (§8.6) over WHEP (one session per stream and page, shared
+  by its views, connected again 2 s after a drop), with the JPEG preview while it connects;
+  in JPEG mode the JPEG preview five times a second. Clicks are mapped with the layout,
+  through the rectangle the video shows its picture in (`object-fit: contain`). Without `OP<n>_MULTIVIEW` the same layout is
+  drawn from the channel previews and the synced camera pictures (live pictures in WebRTC
+  mode or while the primary is live).
+
 ## 9. NMOS
 
 - One Node, one Device; deterministic UUIDv5 IDs from `NMOS_SEED`, including the
@@ -665,6 +836,11 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
   and Flows, grouped (`<channel>:Video|Audio|Data`). Each sender's active connection
   carries `mxl_domain_id` and `mxl_flow_id`. Flow IDs change only when the
   house format changes.
+- Multiviews (§8.9): per operator with `OP<n>_MULTIVIEW` one video sender, source and flow
+  (`video/v210` at the house format, no audio, no data), labelled `<operator label> Multiview`
+  and grouped `<operator label>:Multiview`, in the replay's output domain. Their ids derive
+  from the operator index (`operator/<n>/multiview/…`), so they stay the same when operators
+  are added; the flow id changes with the house format, as a channel's.
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
   `activate_immediate`). `master_enable: false` stops reading. The active connection
   is restored from `REPLAY_STATE_DIR` after a restart.
@@ -700,11 +876,15 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 | `PREVIEW_PUBLISH_URL` / `PREVIEW_PATH_PREFIX` | empty (own MediaMTX) / `mxl-replay` |
 | `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` | empty (the own MediaMTX) |
 | `MEDIAMTX_RTSP_PORT` / `_WHEP_PORT` / `_HLS_PORT` / `_ICE_UDP_PORT` | 8854 / 8689 / 8688 / 8489 |
+| `PREVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 5000 / 10000 / 1080 |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
 | `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
 | `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |
 | `CH<n>_PLAY_ON_TALLY` | true |
 | `CH<n>_IDLE_PLAYLIST` | empty (none; §7) |
+| `REPLAY_OPERATORS` | 1 (1–8; §8.9) |
+| `OP<n>_LABEL` / `OP<n>_CHANNELS` / `OP<n>_MULTIVIEW` | `Operator <n>` / operator 1: every channel (with several operators: required) / false |
+| `OP<n>_CONTROLLED` | the operator's first channel (kept in the state directory; §8.9) |
 
 Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
@@ -725,9 +905,13 @@ utilisation; per channel `output_resyncs_total` and `read_ahead_bytes_total` (§
 (§5.3); previews `preview_mode{mode}`,
 and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_publish_state{stream,state}`, `preview_encoder{encoder}`, `preview_frames_total`,
-`preview_encode_seconds` (histogram: copy, encode, send of one picture) and in own mode
+`preview_encode_seconds` (histogram: copy, encode, send of one picture), per multiview stream
+`preview_publish_state{stream,state}`, `preview_multiview_frames_total{operator}` and
+`preview_multiview_encode_seconds{operator}` (histogram: scale, convert, encode, send), and in own mode
 `preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total` and per
-channel `tally_plays_total` (§8.8). Grafana dashboard in `deploy/grafana/`.
+channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
+`multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
+`multiview_compose_skipped_total{operator}` (§8.9). Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for
@@ -799,3 +983,8 @@ compressed (proxy) export, 10-bit intra storage (e.g. JPEG XS) if 8-bit JPEG
 shows banding on gradients. Field-accurate jog and slow motion of interlaced
 recordings (per-field positions, field-based interpolation), bottom field first,
 and interlaced ↔ progressive conversion.
+Operators (§8.9): operator-level ganged transport (`POST /api/v1/operators/{o}/transport|speed|position|marks|angle`
+on every controlled channel, EVS Multi-PGM), a per-operator keymap kept on the server, PRV
+(preview) channels, access control per operator, the multiview in the WebRTC mosaic, multiview
+audio, a per-camera time offset in the synced pick, and a separate review playhead that browses
+every angle without moving a channel (EVS MultiReview).

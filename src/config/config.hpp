@@ -1,5 +1,6 @@
 #pragma once
 
+#include "control/operators.hpp"
 #include "flow/dis.hpp"
 #include "media/audio.hpp"
 #include "media/format.hpp"
@@ -143,6 +144,11 @@ struct Config
     std::string previewPathPrefix = "mxl-replay";
     std::string previewWhepUrl;
     std::string previewHlsUrl;
+    // The H.264 streams' CBR bitrates (kbit/s): the mosaic and each operator's multiview. A multiview stream fits
+    // into previewMultiviewMaxHeight lines (16:9 box, aspect kept, never larger than the house raster).
+    int previewBitrateKbps = 5000;
+    int previewMultiviewBitrateKbps = 10000;
+    int previewMultiviewMaxHeight = 1080;
     // The built-in MediaMTX: RTSP ingest on 127.0.0.1, WHEP, HLS and ICE (UDP and TCP).
     int mediamtxRtspPort = 8854;
     int mediamtxWhepPort = 8689;
@@ -162,6 +168,8 @@ struct Config
     std::string configFile;
     std::vector<CameraConfig> cameras;
     std::vector<ChannelConfig> channelList;
+    // REPLAY_OPERATORS and OP<n>_*: the control positions; OP<n>_CONTROLLED as stored (docs/plans/multiview.md §1).
+    Operators operators;
 };
 
 struct LoadedConfig

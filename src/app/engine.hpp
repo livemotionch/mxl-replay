@@ -11,6 +11,7 @@
 #include "ops/preview.hpp"
 #include "playout/decodeahead.hpp"
 #include "playout/flowahead.hpp"
+#include "playout/multiview.hpp"
 #include "playout/readahead.hpp"
 #include "playout/scheduler.hpp"
 #include "playout/shotbox.hpp"
@@ -22,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -76,6 +78,50 @@ enum class ClipEdit
     NoFrame,      // a new IN or OUT has no recorded frame within one frame period
     OutBeforeIn,  // after landing on frames, OUT is before IN
     OverCap,      // the range grows while clips keep REPLAY_PROTECT_MAX_PCT of the storage
+};
+
+// What one operator's multiview shows now (docs/plans/multiview.md §3), taken under the engine lock.
+struct MultiviewState
+{
+    std::string label;       // the operator's
+    int follow = 0;          // its primary channel
+    std::string followLabel;
+    std::uint64_t positionNs = 0; // the synced pick's position
+    bool live = false;
+    std::string state; // the followed channel's: LIVE, PLAY, PAUSE, CUE, END, BLACK
+    double speed = 1;
+    struct Channel
+    {
+        int index = 1;
+        std::string label;
+        std::string state; // LIVE, PLAY, PAUSE, CUE, END, BLACK
+        double speed = 1;
+        std::string timecode; // of its last output grain
+        int tally = 0;        // TSL: 0 off, 1 red, 2 green, 3 amber
+        bool controlled = false;
+        bool primary = false;
+        bool hasPicture = false;
+    };
+    // The operator's channels, in its order.
+    std::vector<Channel> channels;
+    struct Camera
+    {
+        int index = 1;
+        std::string label;
+        std::string colour;
+        bool found = false;
+        std::uint64_t frameNs = 0;
+        std::string timecode; // of the frame shown
+        // Every channel showing this camera now (any operator): its number, its label, and whether its tally is red.
+        struct On
+        {
+            int channel = 1;
+            std::string label;
+            bool red = false;
+        };
+        std::vector<On> on;
+    };
+    std::vector<Camera> cameras;
 };
 
 class Engine
@@ -140,10 +186,30 @@ public:
     // shot, as POST /api/v1/control {"action":"play"} does. Counts the packet and its errors.
     void applyTally(TslMessage const& message);
 
+    // Operators (docs/plans/multiview.md §1): only this changes what an operator controls (no channel command, tally,
+    // idle playlist or auto-advance does). Kept as OP<n>_CONTROLLED in the state directory's config.json.
+    Operators::Control setControl(int op, std::vector<int> const& channels, std::string& error);
+    [[nodiscard]] Operators operators() const;
+    // The status's operators array, and one operator's object (empty when unknown).
+    [[nodiscard]] std::string operatorsJson() const;
+    [[nodiscard]] std::string operatorJson(int op) const;
+    // The operator's multiview (docs/plans/multiview.md §3): its state (labels included), and a reference to each of
+    // its channels' last output picture in `pictures` (one per channel, in its order; null when it has none yet). The
+    // pictures are never written into: the composer compares and scales them without the lock, nothing is copied
+    // under it. False when the operator is unknown.
+    bool multiviewState(int op, MultiviewState& state, std::vector<std::shared_ptr<std::vector<std::uint8_t> const>>* pictures = nullptr) const;
+    // The camera's stored frame at `frameNs` decoded at 1/2–1/8 scale, at least `minWidth` wide (decodePicturePreview),
+    // without the engine lock. False when there is no such frame.
+    bool decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame) const;
+    // The operator's last composed picture (its composer keeps it here), and its JPEG preview (1280 wide, made at most
+    // every 150 ms). The preview is empty for an operator without OP<n>_MULTIVIEW or without a picture yet.
+    void keepMultiviewPicture(int op, std::shared_ptr<std::vector<std::uint8_t> const> v210);
+    [[nodiscard]] std::vector<std::uint8_t> multiviewPreviewJpeg(int op) const;
+
     // Empty id and a message in error when protection would exceed the cap. An empty colour
-    // keeps the camera's colour.
+    // keeps the camera's colour. `angles` (cameras): one clip per camera in one group, as `allAngles` (which wins).
     std::string createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour = {},
-        std::string const& tags = {});
+        std::string const& tags = {}, std::vector<int> const& angles = {});
     // Stores the clip's fields. A new IN or OUT lands on the nearest recorded frame and the
     // protected range moves with it; growing the range at the protection cap needs `force`.
     ClipEdit updateClip(ClipRef clip, bool force = false);
@@ -215,6 +281,11 @@ public:
     // scale. Empty when there is no such channel, camera, clip or frame.
     [[nodiscard]] std::vector<std::uint8_t> previewJpeg(int channel) const;
     [[nodiscard]] std::vector<std::uint8_t> cameraPreviewJpeg(int camera) const;
+    // The camera's stored frame nearest `taiNs` within half its source period (the synced pick's frame), kept by
+    // (camera, frame): empty when there is none that near.
+    [[nodiscard]] std::vector<std::uint8_t> cameraPreviewJpegAt(int camera, std::uint64_t taiNs) const;
+    // Entries in the preview cache of channels, cameras and clip thumbnails (tests: the synced previews keep their own).
+    [[nodiscard]] std::size_t previewCacheSize() const;
     [[nodiscard]] std::vector<std::uint8_t> clipThumbnailJpeg(std::string const& id) const;
     [[nodiscard]] bool gpuInterpolate() const;
     void setGpuPresent(bool present);
@@ -260,7 +331,7 @@ private:
         std::uint64_t dropped = 0;
         std::uint64_t phaseMissing = 0;
         bool scaled = false;
-        CameraRuntime(std::string directory, std::uint64_t retentionNs, int segmentSeconds);
+        explicit CameraRuntime(FrameRing buffer);
     };
     // A stored picture the output decoded (1.8.3). An upload at a lower frame rate stores each source frame once
     // per house frame (1.8.1): the same JPEG on the next grain is not decoded again. `key`: the GPU decoder's key
@@ -297,7 +368,9 @@ private:
         // The house time of the audio the last grain read (0: none yet).
         std::uint64_t audioNs = 0;
         Frame10 last;
-        std::vector<std::uint8_t> lastV210;
+        // The last output picture, replaced (never written into) each grain: a reader (the multiview, the preview)
+        // takes a reference under the lock and reads it without.
+        std::shared_ptr<std::vector<std::uint8_t> const> lastV210;
         // The stored picture the last grain decoded (this channel's playout thread only).
         DecodedPicture decoded;
         // A CPU blend's frame B (this channel's playout thread only). The next grain's frame A is often this
@@ -306,6 +379,10 @@ private:
         // A CPU mix's incoming picture.
         std::vector<std::uint8_t> blendB;
         std::string timecode; // of the last output grain (its ANC)
+        // The position and camera of the last rendered grain (a mix: the incoming entry's), which the multiview follows.
+        bool rendered = false;
+        std::uint64_t renderedNs = 0;
+        int renderedCamera = 1;
         std::uint64_t late = 0;
         // The stored pictures of the next grains, decoded ahead on a worker (SPECIFICATION.md §5.1, 1.8.5).
         std::unique_ptr<DecodeAhead> decodeAhead;
@@ -453,6 +530,10 @@ private:
     [[nodiscard]] bool mosaicDue(std::uint64_t taiNs) const;
     void loadRoutes();
     void saveRoutes() const;
+    // One operator's status object, its synced pick included (lock held).
+    void writeOperator(std::ostream& out, Operator const& op) const;
+    // The synced pick of the operator's primary channel at its last rendered grain (lock held).
+    [[nodiscard]] std::vector<MultiviewTile> multiviewPickOf(Operator const& op, std::uint64_t& positionNs) const;
     // Writes settings_ to the state directory's config.json (lock held). False with `error` when it cannot.
     bool saveSettings(std::string& error) const;
     [[nodiscard]] std::string routesPath() const;
@@ -468,7 +549,7 @@ private:
     std::vector<CameraRuntime> cameras_;
     std::unique_ptr<FrameRing> library_;
     // One black grain, made once (idle and black channels).
-    std::vector<std::uint8_t> blackV210_;
+    std::shared_ptr<std::vector<std::uint8_t> const> blackV210_;
     // One upload at a time: each starts after the library's newest frame.
     std::mutex uploadMutex_;
     std::atomic<bool> uploadsStopped_{false};
@@ -481,8 +562,15 @@ private:
     };
     mutable std::mutex previewMutex_;
     mutable std::map<std::string, Preview> previews_;
+    // The synced camera previews (cameraPreviewJpegAt): the newest few frames per camera, (frame TAI, JPEG).
+    static constexpr std::size_t kSyncedPreviewsPerCamera = 8;
+    mutable std::map<int, std::deque<std::pair<std::uint64_t, std::vector<std::uint8_t>>>> syncedPreviews_;
     std::atomic<bool> bufferReady_{false};
     std::vector<ChannelRuntime> channels_;
+    Operators operators_;
+    // Each composing operator's last picture (keepMultiviewPicture).
+    mutable std::mutex multiviewMutex_;
+    std::map<int, std::shared_ptr<std::vector<std::uint8_t> const>> multiviewPictures_;
     std::map<std::string, Route> routes_;
     bool gpu_ = false;
     double storageBps_ = 0;

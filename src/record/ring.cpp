@@ -14,6 +14,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -32,6 +33,14 @@ constexpr std::uint64_t kRecordHeaderBytes = 16;
 constexpr std::uint32_t kMaxJpegBytes = 64u << 20;
 constexpr std::uint32_t kMaxAudioSamples = 1u << 22;
 constexpr std::size_t kReadDescriptors = 8;
+// Index file seg-<TAI>.idx, written once its segment is finished: "MXLI", version 1, the
+// segment's size in bytes, the record count, then records {u64 TAI ns, u64 offset, u32 JPEG
+// bytes, u32 audio samples}. Startup reads it instead of every record header of the segment
+// (one disk read each: about 90 s for 100k frames on a cloud disk).
+constexpr char kIndexMagic[4] = {'M', 'X', 'L', 'I'};
+constexpr std::uint32_t kIndexVersion = 1;
+constexpr std::uint64_t kIndexHeaderBytes = 24;
+constexpr std::uint64_t kIndexRecordBytes = 24;
 
 struct Entry
 {
@@ -124,13 +133,129 @@ bool isLegacyName(std::string const& name)
     return name.rfind("cam", 0) == 0 && name.find("_seg") != std::string::npos && endsWith(name, ".bin");
 }
 
+// seg-<TAI>.bin -> seg-<TAI>.idx
+std::string indexPathOf(std::string const& segmentPath)
+{
+    return segmentPath.substr(0, segmentPath.size() - 4) + ".idx";
+}
+
+bool isIndexName(std::string const& name)
+{
+    return name.rfind("seg-", 0) == 0 && endsWith(name, ".idx");
+}
+
+// Removes segments and their index files.
 void removeFiles(std::vector<std::string> const& paths)
 {
     for (auto const& path : paths)
     {
         std::error_code ec;
+        std::filesystem::remove(indexPathOf(path), ec);
         std::filesystem::remove(path, ec);
     }
+}
+
+// A crash may leave half of it: the reader checks its length against the record count.
+void writeIndex(std::string const& segmentPath, std::uint64_t segmentBytes, std::vector<Entry> const& entries)
+{
+    std::vector<unsigned char> buffer(kIndexHeaderBytes + entries.size() * kIndexRecordBytes);
+    std::uint64_t const count = entries.size();
+    std::memcpy(buffer.data(), kIndexMagic, 4);
+    std::memcpy(buffer.data() + 4, &kIndexVersion, 4);
+    std::memcpy(buffer.data() + 8, &segmentBytes, 8);
+    std::memcpy(buffer.data() + 16, &count, 8);
+    auto* p = buffer.data() + kIndexHeaderBytes;
+    for (auto const& entry : entries)
+    {
+        std::memcpy(p, &entry.taiNs, 8);
+        std::memcpy(p + 8, &entry.offset, 8);
+        std::memcpy(p + 16, &entry.jpegBytes, 4);
+        std::memcpy(p + 20, &entry.audioSamples, 4);
+        p += kIndexRecordBytes;
+    }
+    auto const path = indexPathOf(segmentPath);
+    int const fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+    {
+        return;
+    }
+    bool const ok = writeAll(fd, buffer.data(), buffer.size());
+    ::close(fd);
+    if (!ok)
+    {
+        ::unlink(path.c_str());
+    }
+}
+
+// The entries of a segment of `segmentBytes` (open as `segmentFd`) from its index file; nullopt
+// when there is none or it does not match the segment (then the caller reads the record headers).
+std::optional<std::vector<Entry>> readIndex(std::string const& segmentPath, int segmentFd, std::uint64_t segmentBytes)
+{
+    int const fd = ::open(indexPathOf(segmentPath).c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return std::nullopt;
+    }
+    struct stat st{};
+    std::vector<unsigned char> buffer;
+    bool ok = ::fstat(fd, &st) == 0 && static_cast<std::uint64_t>(st.st_size) >= kIndexHeaderBytes;
+    if (ok)
+    {
+        buffer.resize(static_cast<std::size_t>(st.st_size));
+        ok = readAll(fd, buffer.data(), buffer.size(), 0);
+    }
+    ::close(fd);
+    if (!ok)
+    {
+        return std::nullopt;
+    }
+    std::uint32_t version = 0;
+    std::uint64_t indexed = 0;
+    std::uint64_t count = 0;
+    std::memcpy(&version, buffer.data() + 4, 4);
+    std::memcpy(&indexed, buffer.data() + 8, 8);
+    std::memcpy(&count, buffer.data() + 16, 8);
+    if (std::memcmp(buffer.data(), kIndexMagic, 4) != 0 || version != kIndexVersion || indexed != segmentBytes || count == 0 ||
+        buffer.size() != kIndexHeaderBytes + count * kIndexRecordBytes)
+    {
+        return std::nullopt;
+    }
+    std::vector<Entry> entries(count);
+    auto const* p = buffer.data() + kIndexHeaderBytes;
+    for (auto& entry : entries)
+    {
+        std::memcpy(&entry.taiNs, p, 8);
+        std::memcpy(&entry.offset, p + 8, 8);
+        std::memcpy(&entry.jpegBytes, p + 16, 4);
+        std::memcpy(&entry.audioSamples, p + 20, 4);
+        p += kIndexRecordBytes;
+        if (entry.offset < kFileHeaderBytes || entry.jpegBytes > kMaxJpegBytes || entry.audioSamples > kMaxAudioSamples ||
+            entry.offset + kRecordHeaderBytes + payload(entry) > segmentBytes ||
+            (&entry != entries.data() && entry.taiNs <= (&entry - 1)->taiNs))
+        {
+            return std::nullopt;
+        }
+    }
+    // The first and last records must be where the index says (a segment rewritten under the same name).
+    for (auto const* entry : {&entries.front(), &entries.back()})
+    {
+        unsigned char record[kRecordHeaderBytes];
+        std::uint64_t tai = 0;
+        std::uint32_t jpeg = 0;
+        std::uint32_t audio = 0;
+        if (!readAll(segmentFd, record, sizeof(record), entry->offset))
+        {
+            return std::nullopt;
+        }
+        std::memcpy(&tai, record, 8);
+        std::memcpy(&jpeg, record + 8, 4);
+        std::memcpy(&audio, record + 12, 4);
+        if (tai != entry->taiNs || jpeg != entry->jpegBytes || audio != entry->audioSamples)
+        {
+            return std::nullopt;
+        }
+    }
+    return entries;
 }
 } // namespace
 
@@ -218,6 +343,11 @@ struct FrameRing::Impl
     {
         if (janitor.joinable())
         {
+            // The open segment too: the next start reads only its index.
+            if (current() != nullptr)
+            {
+                indexJob(segments.rbegin()->first).write();
+            }
             {
                 std::lock_guard lock{janitorMutex};
                 stopping = true;
@@ -275,6 +405,34 @@ struct FrameRing::Impl
         }
         auto const prev = std::prev(it);
         return tai - prev->taiNs <= it->taiNs - tai ? prev : it;
+    }
+
+    struct IndexJob
+    {
+        std::string path;
+        std::uint64_t bytes = 0;
+        std::vector<Entry> entries;
+        void write() const
+        {
+            writeIndex(path, bytes, entries);
+        }
+    };
+
+    // The index file of segment `seq`, to write after releasing the lock (lock held).
+    IndexJob indexJob(std::uint32_t seq) const
+    {
+        auto const& segment = segments.at(seq);
+        IndexJob job;
+        job.path = segment.path;
+        job.bytes = segment.bytes;
+        for (auto it = lower(segment.firstNs); it != index.end() && it->taiNs <= segment.lastNs; ++it)
+        {
+            if (it->segment == seq)
+            {
+                job.entries.push_back(*it);
+            }
+        }
+        return job;
     }
 
     Segment* current()
@@ -396,12 +554,13 @@ struct FrameRing::Impl
         }
     }
 
-    void loadSegment(std::filesystem::path const& path)
+    // Returns whether the index file was used.
+    bool loadSegment(std::filesystem::path const& path)
     {
         int const fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0)
         {
-            return;
+            return false;
         }
         struct stat st{};
         char header[kFileHeaderBytes];
@@ -413,6 +572,39 @@ struct FrameRing::Impl
         segment.path = path.string();
         segment.bytes = kFileHeaderBytes;
         bool any = false;
+        auto const add = [&](Entry entry) {
+            if (index.empty() || entry.taiNs > index.back().taiNs)
+            {
+                entry.segment = seq;
+                index.push_back(entry);
+                payloadTotal += payload(entry);
+                if (!any)
+                {
+                    segment.firstNs = entry.taiNs;
+                }
+                segment.lastNs = entry.taiNs;
+                any = true;
+            }
+        };
+        if (auto const indexed = valid ? readIndex(segment.path, fd, size) : std::nullopt)
+        {
+            for (auto const& entry : *indexed)
+            {
+                add(entry);
+            }
+            segment.bytes = size;
+            ::close(fd);
+            if (any)
+            {
+                segments.emplace(seq, std::move(segment));
+            }
+            else
+            {
+                removeFiles({path.string()});
+            }
+            return true;
+        }
+        std::vector<Entry> scanned;
         std::uint64_t offset = kFileHeaderBytes;
         while (valid && offset + kRecordHeaderBytes <= size)
         {
@@ -431,30 +623,28 @@ struct FrameRing::Impl
             {
                 break;
             }
-            if (index.empty() || entry.taiNs > index.back().taiNs)
+            entry.offset = offset;
+            if (scanned.empty() || entry.taiNs > scanned.back().taiNs)
             {
-                entry.offset = offset;
-                entry.segment = seq;
-                index.push_back(entry);
-                payloadTotal += payload(entry);
-                if (!any)
-                {
-                    segment.firstNs = entry.taiNs;
-                }
-                segment.lastNs = entry.taiNs;
-                any = true;
+                scanned.push_back(entry);
             }
+            add(entry);
             offset = end;
             segment.bytes = end;
         }
         ::close(fd);
         if (!any)
         {
-            std::error_code ec;
-            std::filesystem::remove(path, ec);
-            return;
+            removeFiles({path.string()});
+            return false;
+        }
+        // Indexed for the next start, unless a cut-off record ends the file (the index must cover it all).
+        if (segment.bytes == size)
+        {
+            writeIndex(segment.path, size, scanned);
         }
         segments.emplace(seq, std::move(segment));
+        return false;
     }
 
     void scan()
@@ -462,6 +652,7 @@ struct FrameRing::Impl
         std::error_code ec;
         std::filesystem::create_directories(directory, ec);
         std::vector<std::filesystem::path> files;
+        std::vector<std::filesystem::path> indexFiles;
         int legacy = 0;
         for (auto const& item : std::filesystem::directory_iterator(directory, ec))
         {
@@ -476,6 +667,22 @@ struct FrameRing::Impl
             {
                 files.push_back(item.path());
             }
+            else if (isIndexName(name))
+            {
+                indexFiles.push_back(item.path());
+            }
+        }
+        // An index whose segment is gone (deleted by hand, or by an older version).
+        for (auto const& path : indexFiles)
+        {
+            auto segment = path;
+            segment.replace_extension(".bin");
+            std::error_code existsError;
+            if (!std::filesystem::exists(segment, existsError))
+            {
+                std::error_code removeError;
+                std::filesystem::remove(path, removeError);
+            }
         }
         if (legacy > 0)
         {
@@ -483,13 +690,15 @@ struct FrameRing::Impl
         }
         // seg-<20-digit TAI>.bin: name order is time order.
         std::sort(files.begin(), files.end());
+        std::size_t indexed = 0;
         for (auto const& path : files)
         {
-            loadSegment(path);
+            indexed += loadSegment(path) ? 1 : 0;
         }
         if (!index.empty())
         {
-            logInfo("buffer_reopened", {{"directory", directory}, {"segments", std::to_string(segments.size())}, {"frames", std::to_string(index.size())}});
+            logInfo("buffer_reopened", {{"directory", directory}, {"segments", std::to_string(segments.size())},
+                {"indexed", std::to_string(indexed)}, {"frames", std::to_string(index.size())}});
         }
     }
 
@@ -535,16 +744,21 @@ struct FrameRing::Impl
     bool rotate(std::uint64_t tai)
     {
         int previous = -1;
+        std::optional<IndexJob> job;
         {
             std::lock_guard lock{mutex};
             if (auto* open = current())
             {
                 previous = open->writeFd;
                 open->writeFd = -1;
+                job = indexJob(segments.rbegin()->first);
             }
         }
         if (previous >= 0)
         {
+            // Here rather than on the janitor: rotate already creates a file, and nothing is
+            // written into the directory in the background.
+            job->write();
             handOver(previous, {});
         }
         char name[48];
@@ -766,6 +980,7 @@ std::size_t FrameRing::discardFrom(std::uint64_t beginNs)
     // TAI), and the janitor's later delete would remove the new file.
     for (auto const& path : doomed)
     {
+        ::unlink(indexPathOf(path).c_str());
         ::unlink(path.c_str());
     }
     return removed;

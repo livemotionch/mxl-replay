@@ -9,7 +9,8 @@
 //             its five buttons as bits 4–8; the ShuttlePRO v2 its fifteen as bits 0–14.
 //
 // The ring sets the speed (and plays; centre pauses), the jog wheel steps frames, buttons run
-// actions. WebHID needs a secure context (https or localhost) and Chrome or Edge.
+// actions. The ShuttlePRO's button 13 (bit 12) steps to the operator's next channel (docs/plans/multiview.md §4;
+// it was "speed 100 %", which the ring's position 6 also gives). WebHID needs a secure context (https or localhost) and Chrome or Edge.
 import { reactive } from "vue";
 
 export const SHUTTLE_SPEEDS = [0, 0.1, 0.25, 0.33, 0.5, 0.75, 1, 2]; // by ring position 0–7
@@ -28,7 +29,7 @@ const PRO = {
   9: "playPause",
   10: "createClip",
   11: "speed50",
-  12: "speed100",
+  12: "nextChannel",
   13: "secondBack",
   14: "secondForward",
 };

@@ -1,3 +1,4 @@
+#include "app/composer.hpp"
 #include "app/engine.hpp"
 #include "config/config.hpp"
 #include "domain/scan.hpp"
@@ -134,22 +135,39 @@ int main(int argc, char** argv)
         // The mosaic and its encoder outlive the reader and playout threads that draw into it.
         std::unique_ptr<replay::PreviewMosaic> mosaic;
         std::unique_ptr<replay::PreviewPublisher> publisher;
+        // The operators' multiview streams (WebRTC mode, OP<n>_MULTIVIEW): one publisher each, made with the composers
+        // below. Each owns its source, which shares its composer: no order of destruction leaves one reading a
+        // composer that is gone.
+        struct MultiviewStream
+        {
+            int op = 0;
+            std::unique_ptr<replay::MultiviewPreviewSource> source;
+            std::unique_ptr<replay::PreviewPublisher> publisher;
+        };
+        std::vector<MultiviewStream> multiviewStreams;
         if (preview.webrtc)
         {
             auto const& cfg = engine.config();
             // With VMX the pictures never pass through the GPU: the tiles are drawn on the CPU.
             mosaic = std::make_unique<replay::PreviewMosaic>(replay::mosaicLayout(cfg), replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
-            publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg));
+            replay::PreviewPublisher::Options options;
+            options.bitrate = std::int64_t{cfg.previewBitrateKbps} * 1000;
+            publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             engine.setPreviewMosaic(mosaic.get());
             publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
             replay::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.ownMediamtx ? "own" : "shared"}, {"url", preview.publishUrl},
                                            {"canvas", std::to_string(mosaic->layout().width) + "x" + std::to_string(mosaic->layout().height)},
                                            {"composed_on", mosaic->onDevice() ? "gpu" : "cpu"}});
         }
-        engine.setPreviewStatus([&publisher, &mediamtx] {
+        engine.setPreviewStatus([&publisher, &mediamtx, &multiviewStreams] {
             auto status = publisher ? publisher->status() : replay::PreviewStatus{};
             status.mediamtxRunning = mediamtx.running();
             status.mediamtxRestarts = mediamtx.restarts();
+            for (auto const& stream : multiviewStreams)
+            {
+                auto const published = stream.publisher->status();
+                status.multiview.push_back({stream.op, published.state, published.error, published.encoder, published.frames});
+            }
             return status;
         });
         replay::HttpServer server;
@@ -204,6 +222,48 @@ int main(int argc, char** argv)
         std::signal(SIGTERM, onSignal);
         std::signal(SIGINT, onSignal);
         auto const period = std::chrono::nanoseconds(replay::framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen));
+        // Each operator with OP<n>_MULTIVIEW composes its multiview on its own thread and output grid, as a channel's
+        // playout (docs/plans/multiview.md §3): nobody waits for it, it waits for nobody. The decoded camera tiles are
+        // shared between the operators. Made before any thread starts: an exception here must not unwind past
+        // joinable threads (std::terminate).
+        replay::MultiviewTileCache tileCache;
+        std::vector<std::shared_ptr<replay::MultiviewComposer>> composers;
+        for (auto const& op : engine.config().operators.list())
+        {
+            if (op.multiview)
+            {
+                composers.push_back(std::make_shared<replay::MultiviewComposer>(engine, op.index, tileCache));
+            }
+        }
+        // WebRTC mode: each multiview is also a stream (SPECIFICATION.md §8.9), at the composer's rate. The composer hands
+        // its latest picture over after each compose and goes on; the publisher's own thread (nice +10, as the composer)
+        // fits it into PREVIEW_MULTIVIEW_MAX_HEIGHT, converts and encodes it with libx264 at PREVIEW_MULTIVIEW_BITRATE_KBPS (a
+        // host picture: no NVENC).
+        for (auto const& stream : preview.multiview)
+        {
+            auto const found = std::find_if(composers.begin(), composers.end(), [&](auto const& c) { return c->op() == stream.op; });
+            if (found == composers.end())
+            {
+                continue;
+            }
+            auto const& cfg = engine.config();
+            MultiviewStream made;
+            made.op = stream.op;
+            made.source = std::make_unique<replay::MultiviewPreviewSource>(*found, stream.width, stream.height);
+            replay::PreviewPublisher::Options options;
+            options.driven = true;
+            options.threadName = "rp-mvpub-" + std::to_string(stream.op);
+            options.nice = 10;
+            options.threads = 4;
+            options.bitrate = std::int64_t{cfg.previewMultiviewBitrateKbps} * 1000;
+            made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, stream.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
+            (*found)->onComposed([publisher = made.publisher.get()](std::uint64_t tai) { publisher->picture(tai); });
+            replay::Labels const labels{{"operator", std::to_string(stream.op)}};
+            made.publisher->start([&engine, labels](double seconds) { engine.metrics().observe("preview_multiview_encode_seconds", labels, seconds); });
+            replay::logInfo("preview_multiview", {{"operator", std::to_string(stream.op)}, {"url", stream.publishUrl},
+                                                     {"size", std::to_string(stream.width) + "x" + std::to_string(stream.height)}});
+            multiviewStreams.push_back(std::move(made));
+        }
         // Each channel renders and writes on its own thread. One thread rendering every
         // channel in turn made four channels late while the GPU was far from busy.
         std::vector<std::thread> playout;
@@ -257,6 +317,51 @@ int main(int argc, char** argv)
                 }
             });
         }
+        // The composers' threads start after the channels'. Two per operator: its composer composes on the tile grid
+        // at a lower CPU priority (MultiviewComposer::run); its output thread writes the latest finished picture on
+        // every house grain and never waits for a compose (a slow compose only repeats a picture).
+        for (auto& owned : composers)
+        {
+            playout.emplace_back([composer = owned.get()] { composer->run(gStop); });
+            playout.emplace_back([&engine, &bridge, composer = owned.get()] {
+                auto const op = composer->op();
+                pthread_setname_np(pthread_self(), ("rp-mv-" + std::to_string(op)).c_str());
+                auto const num = engine.config().format.rateNum;
+                auto const den = engine.config().format.rateDen;
+                replay::Labels const labels{{"operator", std::to_string(op)}};
+                replay::PlayoutGrid grid;
+                while (!gStop.load())
+                {
+                    bool resynced = false;
+                    auto const index = grid.take(replay::timestampToIndex(num, den, replay::taiNowNs()), resynced);
+                    if (resynced)
+                    {
+                        engine.metrics().inc("multiview_late_total", labels);
+                    }
+                    if (auto const count = grid.toLog(replay::taiNowNs()); count != 0)
+                    {
+                        replay::logWarn("multiview_resync", {{"operator", std::to_string(op)}, {"resyncs", std::to_string(count)},
+                                                                {"jumped_grains", std::to_string(grid.lastJump)}});
+                    }
+                    auto const tai = replay::indexToTimestamp(num, den, index);
+                    bridge.publishMultiview(op, *composer->latest(), tai);
+                    auto const wait = static_cast<std::int64_t>(replay::indexToTimestamp(num, den, grid.next)) - static_cast<std::int64_t>(replay::taiNowNs());
+                    if (wait > 0)
+                    {
+                        std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
+                    }
+                    else
+                    {
+                        // Written after the next grain began: late (a resync follows when it falls two grains behind).
+                        engine.metrics().inc("multiview_late_total", labels);
+                    }
+                }
+            });
+        }
+        if (!composers.empty())
+        {
+            replay::logInfo("multiview", {{"operators", std::to_string(composers.size())}, {"overlay", replay::overlayUsesBlend2d() ? "blend2d" : "bitmap"}});
+        }
         // REPLAY_SYNTHETIC_FILE: real pictures for measurements without MXL. One thread per camera,
         // like the MXL readers, each hands the engine one picture (and a grain of silence) per grain,
         // on the TAI grid, each camera from another place in the file.
@@ -306,17 +411,24 @@ int main(int argc, char** argv)
         // per browser for a UI that draws at 10 Hz.
         auto nextPush = next;
         std::uint64_t synthetic = 0;
+        std::uint64_t lastSyntheticGrain = 0;
         while (!gStop.load())
         {
             auto const tai = replay::taiNowNs();
-            if (engine.config().synthetic && engine.config().syntheticFile.empty())
+            // Stamped on the grain grid, as MXL grains are: the synced pick (docs/plans/multiview.md §2) looks
+            // within half a period of a grid position. Consecutive grains, so a late loop catches up instead of
+            // leaving holes; more than a few grains behind, it jumps to now.
+            auto const nowGrain = replay::timestampToIndex(engine.config().format.rateNum, engine.config().format.rateDen, tai);
+            if (engine.config().synthetic && engine.config().syntheticFile.empty() && nowGrain > lastSyntheticGrain)
             {
+                lastSyntheticGrain = lastSyntheticGrain == 0 || nowGrain - lastSyntheticGrain > 5 ? nowGrain : lastSyntheticGrain + 1;
+                auto const grainTai = replay::indexToTimestamp(engine.config().format.rateNum, engine.config().format.rateDen, lastSyntheticGrain);
                 for (auto const& camera : engine.config().cameras)
                 {
                     replay::Frame10 frame;
                     frame.allocate(engine.config().format.width, engine.config().format.height);
                     frame.fill(static_cast<std::uint16_t>(64 + (synthetic + static_cast<std::uint64_t>(camera.index) * 40) % 800), 512, 512);
-                    engine.ingestVideo(camera.index, 1, tai, std::move(frame));
+                    engine.ingestVideo(camera.index, 1, grainTai, std::move(frame));
                 }
                 ++synthetic;
             }
@@ -352,6 +464,10 @@ int main(int argc, char** argv)
         if (publisher)
         {
             publisher->stop();
+        }
+        for (auto& stream : multiviewStreams)
+        {
+            stream.publisher->stop();
         }
         mediamtx.stop();
         if (gSignal.load() == SIGTERM)

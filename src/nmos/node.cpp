@@ -316,6 +316,13 @@ void NmosNode::start()
                     senders.push_back(us(impl_->ids.audioSender(channel.index)));
                     senders.push_back(us(impl_->ids.dataSender(channel.index)));
                 }
+                for (auto const& op : impl_->config.operators.list())
+                {
+                    if (op.multiview)
+                    {
+                        senders.push_back(us(impl_->ids.multiviewSender(op.index)));
+                    }
+                }
                 auto device = nmos::make_device(us(impl_->ids.device), us(impl_->ids.node), senders, receivers, nodeModel.settings);
                 device.data[U("label")] = web::json::value::string(us(deviceLabel(impl_->config)));
                 addTags(device, impl_->config.nmosTags);
@@ -440,6 +447,33 @@ void NmosNode::start()
                     activeParams(dataConnection, impl_->ids.dataFlow(channel.index, impl_->config.format.token()));
                     dataConnection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
                     nmos::insert_resource(nodeModel.connection_resources, std::move(dataConnection));
+                }
+                // Each operator's multiview (docs/plans/multiview.md §3): one v210 video sender, no audio, no ANC.
+                for (auto const& op : impl_->config.operators.list())
+                {
+                    if (!op.multiview)
+                    {
+                        continue;
+                    }
+                    // Labelled "<operator label> Multiview" (tagGroup), grouped as the operator's.
+                    auto const flowId = impl_->ids.multiviewFlow(op.index, impl_->config.format.token());
+                    auto source = nmos::make_video_source(us(impl_->ids.multiviewSource(op.index)), us(impl_->ids.device), rate, nodeModel.settings);
+                    tagGroup(source, op.label, "Multiview");
+                    nmos::insert_resource(nodeModel.node_resources, std::move(source));
+                    auto flow = nmos::make_coded_video_flow(us(flowId), us(impl_->ids.multiviewSource(op.index)), us(impl_->ids.device), rate,
+                        static_cast<unsigned>(impl_->config.format.width), static_cast<unsigned>(impl_->config.format.height),
+                        impl_->config.format.interlaced ? nmos::interlace_modes::interlaced_tff : nmos::interlace_modes::progressive, nmos::colorspaces::BT709,
+                        nmos::transfer_characteristics::SDR, sdp::samplings::YCbCr_4_2_2, 10, nmos::media_types::video_v210, nodeModel.settings);
+                    tagGroup(flow, op.label, "Multiview");
+                    nmos::insert_resource(nodeModel.node_resources, std::move(flow));
+                    auto sender = nmos::make_sender(us(impl_->ids.multiviewSender(op.index)), us(flowId), nmos::transports::mxl, us(impl_->ids.device),
+                        utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
+                    tagGroup(sender, op.label, "Multiview");
+                    nmos::insert_resource(nodeModel.node_resources, std::move(sender));
+                    auto connection = nmos::make_connection_mxl_sender(us(impl_->ids.multiviewSender(op.index)), us(impl_->config.outputDomainId), us(flowId));
+                    activeParams(connection, flowId);
+                    connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                    nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
                 }
                 nodeModel.notify();
                 impl_->running.store(true);

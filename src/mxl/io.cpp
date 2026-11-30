@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <thread>
 #include <vector>
 
@@ -91,6 +92,64 @@ std::string readFlowDef(mxlInstance instance, std::string const& flowId)
     buffer.resize(std::strlen(buffer.c_str()));
     return buffer;
 }
+
+// A v210 video flow at the house format (a channel's output, an operator's multiview).
+std::string videoFlowDef(std::string const& id, std::string const& label, std::string const& groupHint, VideoFormat const& format)
+{
+    return std::string("{\"id\":\"") + id + "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"" + jsonEscape(label) +
+           "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + jsonEscape(groupHint) + "\"]},\"media_type\":\"video/v210\",\"grain_rate\":{\"numerator\":" +
+           std::to_string(format.rateNum) + ",\"denominator\":" + std::to_string(format.rateDen) + "},\"frame_width\":" + std::to_string(format.width) +
+           ",\"frame_height\":" + std::to_string(format.height) + ",\"interlace_mode\":\"" + (format.interlaced ? "interlaced_tff" : "progressive") +
+           "\",\"colorspace\":\"BT709\",\"components\":[{\"name\":\"Y\",\"width\":" + std::to_string(format.width) + ",\"height\":" +
+           std::to_string(format.height) + ",\"bit_depth\":10},{\"name\":\"Cb\",\"width\":" + std::to_string(format.width / 2) + ",\"height\":" +
+           std::to_string(format.height) + ",\"bit_depth\":10},{\"name\":\"Cr\",\"width\":" + std::to_string(format.width / 2) + ",\"height\":" +
+           std::to_string(format.height) + ",\"bit_depth\":10}]}";
+}
+
+// Opens grain `grain`, lets `fill(payload, grainSize)` write it, and commits it whole.
+template <typename Fill>
+void writeGrain(mxlFlowWriter handle, std::uint64_t grain, Fill&& fill)
+{
+    mxlGrainInfo info{};
+    std::uint8_t* payload = nullptr;
+    if (mxlFlowWriterOpenGrain(handle, grain, &info, &payload) == MXL_STATUS_OK && payload != nullptr)
+    {
+        fill(payload, static_cast<std::size_t>(info.grainSize));
+        info.flags = 0;
+        info.validSlices = info.totalSlices;
+        mxlFlowWriterCommitGrain(handle, &info);
+    }
+}
+
+// Writes the picture of frame `index`: one grain, or in an interlaced house (shared MXL interlaced convention) two
+// fields, grain 2k the first (top) field, grain 2k+1 the second.
+void writePicture(mxlFlowWriter handle, std::uint64_t index, std::vector<std::uint8_t> const& v210, VideoFormat const& format)
+{
+    if (handle == nullptr || v210.empty())
+    {
+        return;
+    }
+    if (!format.interlaced)
+    {
+        writeGrain(handle, index, [&v210](std::uint8_t* payload, std::size_t size) { std::memcpy(payload, v210.data(), std::min(v210.size(), size)); });
+        return;
+    }
+    auto const rowBytes = v210RowBytes(format.width);
+    auto const fieldBytes = rowBytes * static_cast<std::size_t>(format.height / 2);
+    if (v210.size() < 2 * fieldBytes)
+    {
+        return;
+    }
+    for (std::uint64_t grain = 2 * index; grain <= 2 * index + 1; ++grain)
+    {
+        writeGrain(handle, grain, [&](std::uint8_t* payload, std::size_t size) {
+            if (size >= fieldBytes)
+            {
+                extractField(v210.data(), rowBytes, format.height, fieldParity(grain, false), payload);
+            }
+        });
+    }
+}
 } // namespace
 #endif
 
@@ -105,6 +164,8 @@ struct MxlBridge::Impl
         mxlFlowWriter anc = nullptr;
     };
     std::vector<Writer> writers;
+    // Each operator's multiview (OP<n>_MULTIVIEW), by operator index.
+    std::map<int, mxlFlowWriter> multiviews;
     struct Reader
     {
         mxlFlowReader handle = nullptr;
@@ -154,16 +215,7 @@ void MxlBridge::start()
     for (auto const& channel : cfg.channelList)
     {
         Impl::Writer writer;
-        auto videoDef = std::string("{\"id\":\"") + ids.videoFlow(channel.index, cfg.format.token()) +
-                        "\",\"format\":\"urn:x-nmos:format:video\",\"label\":\"" + channel.label +
-                        "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label + ":Video\"]},\"media_type\":\"video/v210\",\"grain_rate\":{\"numerator\":" +
-                        std::to_string(cfg.format.rateNum) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "},\"frame_width\":" +
-                        std::to_string(cfg.format.width) + ",\"frame_height\":" + std::to_string(cfg.format.height) +
-                        ",\"interlace_mode\":\"" + (cfg.format.interlaced ? "interlaced_tff" : "progressive") + "\",\"colorspace\":\"BT709\",\"components\":[{\"name\":\"Y\",\"width\":" +
-                        std::to_string(cfg.format.width) + ",\"height\":" + std::to_string(cfg.format.height) +
-                        ",\"bit_depth\":10},{\"name\":\"Cb\",\"width\":" + std::to_string(cfg.format.width / 2) + ",\"height\":" +
-                        std::to_string(cfg.format.height) + ",\"bit_depth\":10},{\"name\":\"Cr\",\"width\":" + std::to_string(cfg.format.width / 2) +
-                        ",\"height\":" + std::to_string(cfg.format.height) + ",\"bit_depth\":10}]}";
+        auto const videoDef = videoFlowDef(ids.videoFlow(channel.index, cfg.format.token()), channel.label, channel.label + ":Video", cfg.format);
         bool created = false;
         mxlFlowConfigInfo info{};
         if (mxlCreateFlowWriter(impl_->instance, videoDef.c_str(), "{}", &writer.video, &info, &created) != MXL_STATUS_OK)
@@ -181,6 +233,24 @@ void MxlBridge::start()
                       std::to_string(cfg.format.rateNum * (cfg.format.interlaced ? 2 : 1)) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "}}";
         mxlCreateFlowWriter(impl_->instance, ancDef.c_str(), "{}", &writer.anc, nullptr, &created);
         impl_->writers.push_back(writer);
+    }
+    // The operators' multiviews (docs/plans/multiview.md §3): video only, in the same output domain.
+    for (auto const& op : cfg.operators.list())
+    {
+        if (!op.multiview)
+        {
+            continue;
+        }
+        auto const def = videoFlowDef(ids.multiviewFlow(op.index, cfg.format.token()), op.label + " Multiview", op.label + ":Multiview", cfg.format);
+        mxlFlowWriter writer = nullptr;
+        bool created = false;
+        mxlFlowConfigInfo info{};
+        if (mxlCreateFlowWriter(impl_->instance, def.c_str(), "{}", &writer, &info, &created) != MXL_STATUS_OK)
+        {
+            logWarn("mxl_video_writer_failed", {{"operator", std::to_string(op.index)}});
+            continue;
+        }
+        impl_->multiviews[op.index] = writer;
     }
     active_ = true;
     run_ = true;
@@ -225,6 +295,11 @@ void MxlBridge::stop()
             }
         }
         impl_->writers.clear();
+        for (auto& [op, writer] : impl_->multiviews)
+        {
+            mxlReleaseFlowWriter(impl_->instance, writer);
+        }
+        impl_->multiviews.clear();
         for (auto& reader : impl_->readers)
         {
             if (reader.handle != nullptr)
@@ -255,56 +330,48 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const index = mxlTimestampToIndex(&rate, taiNs);
     auto& writer = impl_->writers[static_cast<std::size_t>(channel - 1)];
-    // Opens grain `grain`, lets `fill(payload, grainSize)` write it, and commits it whole.
-    auto writeGrain = [](mxlFlowWriter handle, std::uint64_t grain, auto&& fill) {
-        mxlGrainInfo info{};
-        std::uint8_t* payload = nullptr;
-        if (mxlFlowWriterOpenGrain(handle, grain, &info, &payload) == MXL_STATUS_OK && payload != nullptr)
-        {
-            fill(payload, static_cast<std::size_t>(info.grainSize));
-            info.flags = 0;
-            info.validSlices = info.totalSlices;
-            mxlFlowWriterCommitGrain(handle, &info);
-        }
-    };
-    auto copy = [](std::vector<std::uint8_t> const& bytes) {
-        return [&bytes](std::uint8_t* payload, std::size_t size) { std::memcpy(payload, bytes.data(), std::min(bytes.size(), size)); };
-    };
-    if (!cfg.format.interlaced)
+    writePicture(writer.video, index, frame.v210, cfg.format);
+    // An interlaced house's ANC runs at the field rate: grain 2k the first field's, 2k+1 the second's.
+    if (writer.anc != nullptr)
     {
-        if (writer.video != nullptr && !frame.v210.empty())
+        auto const write = [&writer](std::uint64_t grain, std::vector<std::uint8_t> const& anc) {
+            if (!anc.empty())
+            {
+                writeGrain(writer.anc, grain, [&anc](std::uint8_t* payload, std::size_t size) { std::memcpy(payload, anc.data(), std::min(anc.size(), size)); });
+            }
+        };
+        if (!cfg.format.interlaced)
         {
-            writeGrain(writer.video, index, copy(frame.v210));
+            write(index, frame.anc);
         }
-        if (writer.anc != nullptr && !frame.anc.empty())
+        else
         {
-            writeGrain(writer.anc, index, copy(frame.anc));
+            write(2 * index, frame.anc);
+            write(2 * index + 1, frame.ancSecond);
         }
     }
-    else
+#endif
+}
+
+void MxlBridge::publishMultiview(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs)
+{
+#if !defined(REPLAY_WITH_MXL)
+    (void)op;
+    (void)v210;
+    (void)taiNs;
+#else
+    if (!active_)
     {
-        // Interlaced (shared MXL interlaced convention): frame k is written as two fields, grain 2k the
-        // first (top) field, grain 2k+1 the second; its ANC likewise at the field rate.
-        auto const rowBytes = v210RowBytes(cfg.format.width);
-        auto const fieldBytes = rowBytes * static_cast<std::size_t>(cfg.format.height / 2);
-        for (std::uint64_t grain = 2 * index; grain <= 2 * index + 1; ++grain)
-        {
-            if (writer.video != nullptr && frame.v210.size() >= 2 * fieldBytes)
-            {
-                writeGrain(writer.video, grain, [&](std::uint8_t* payload, std::size_t size) {
-                    if (size >= fieldBytes)
-                    {
-                        extractField(frame.v210.data(), rowBytes, cfg.format.height, fieldParity(grain, false), payload);
-                    }
-                });
-            }
-            auto const& anc = grain % 2 == 0 ? frame.anc : frame.ancSecond;
-            if (writer.anc != nullptr && !anc.empty())
-            {
-                writeGrain(writer.anc, grain, copy(anc));
-            }
-        }
+        return;
     }
+    auto const it = impl_->multiviews.find(op);
+    if (it == impl_->multiviews.end())
+    {
+        return;
+    }
+    auto const& cfg = engine_.config();
+    mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
+    writePicture(it->second, mxlTimestampToIndex(&rate, taiNs), v210, cfg.format);
 #endif
 }
 

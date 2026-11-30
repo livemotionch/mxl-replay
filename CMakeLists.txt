@@ -9,6 +9,24 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(REPLAY_BUILD_TESTS "Build unit tests" ON)
 option(REPLAY_WITH_NMOS "Link Sony nmos-cpp" OFF)
 set(NMOS_CPP_DIR "" CACHE PATH "Path to sony/nmos-cpp Development/")
+# The multiview's overlays (docs/plans/multiview.md §3) with Blend2D and DejaVu Sans, as mxl-multiviewer does;
+# OFF draws them with the 8×8 bitmap font.
+option(REPLAY_WITH_BLEND2D "Rasterise the multiview overlays with Blend2D" ON)
+
+if(REPLAY_WITH_BLEND2D)
+    # Offline: -DFETCHCONTENT_SOURCE_DIR_BLEND2D_SRC=<an unpacked blend2d-0.21.2> builds from there (README, Build).
+    include(FetchContent)
+    FetchContent_Declare(blend2d_src
+        URL https://blend2d.com/download/blend2d-0.21.2.tar.gz
+        URL_HASH SHA256=234ba57a64153c96885a6271f15fdcf6c594ac8cb03adaad19abb8d3b2b533fa
+    )
+    set(BLEND2D_STATIC ON CACHE BOOL "" FORCE)
+    set(BLEND2D_TEST OFF CACHE BOOL "" FORCE)
+    set(BLEND2D_DEMOS OFF CACHE BOOL "" FORCE)
+    set(BLEND2D_NO_INSTALL ON CACHE BOOL "" FORCE)
+    set(BLEND2D_NO_JIT_LOGGING ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(blend2d_src)
+endif()
 
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
@@ -32,6 +50,7 @@ add_library(replay-core STATIC
     src/media/scale.cpp
     src/media/convert.cpp
     src/media/mosaic.cpp
+    src/media/overlay.cpp
     src/flow/dis.cpp
     src/flow/cuda_flow.cpp
     src/flow/ofa.cpp
@@ -43,9 +62,11 @@ add_library(replay-core STATIC
     src/playout/readahead.cpp
     src/playout/shotbox.cpp
     src/playout/transition.cpp
+    src/playout/multiview.cpp
     src/tally/tsl.cpp
     src/library/catalog.cpp
     src/config/config.cpp
+    src/control/operators.cpp
     src/domain/scan.cpp
     src/nmos/ids.cpp
     src/ops/metrics.cpp
@@ -55,12 +76,32 @@ add_library(replay-core STATIC
     src/ops/publisher.cpp
     src/ops/child.cpp
     src/app/engine.cpp
+    src/app/composer.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
 )
 target_include_directories(replay-core PUBLIC src third_party)
 target_link_libraries(replay-core PUBLIC Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
 target_compile_options(replay-core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+if(REPLAY_WITH_BLEND2D)
+    set(DEJAVU_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/media/dejavu_sans.hpp)
+    add_custom_command(
+        OUTPUT ${DEJAVU_HEADER}
+        COMMAND ${CMAKE_COMMAND}
+                -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/third_party/dejavu/DejaVuSans.ttf
+                -DOUTPUT=${DEJAVU_HEADER}
+                -DNAMESPACE=replay::font
+                -DVAR=dejavuSans
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedBytes.cmake
+        DEPENDS third_party/dejavu/DejaVuSans.ttf cmake/EmbedBytes.cmake
+        COMMENT "Embedding DejaVu Sans"
+        VERBATIM
+    )
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/media/overlay.cpp PROPERTIES OBJECT_DEPENDS "${DEJAVU_HEADER}")
+    target_include_directories(replay-core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    target_link_libraries(replay-core PUBLIC blend2d::blend2d)
+    target_compile_definitions(replay-core PUBLIC REPLAY_WITH_BLEND2D=1)
+endif()
 
 # VMX (Open Media Transport's codec, third_party/libvmx) as the stored picture codec, REPLAY_CODEC=vmx.
 # Like upstream's Linux build, it is compiled for AVX2 + BMI; vmxAvailable() checks the CPU at run time.
@@ -112,6 +153,9 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_decodeahead.cpp
         tests/unit/test_vmx.cpp
         tests/unit/test_blend.cpp
+        tests/unit/test_operators.cpp
+        tests/unit/test_multiview.cpp
+        tests/unit/test_composer.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

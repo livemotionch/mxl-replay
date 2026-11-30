@@ -227,6 +227,11 @@ bool knownIndexed(std::string const& key)
         static std::vector<std::string> const fields = {"LABEL", "IDLE", "MOTION", "AUDIO", "TC", "FLOW", "ATMOS", "LOCK", "PLAY_ON_TALLY", "IDLE_PLAYLIST"};
         return std::find(fields.begin(), fields.end(), field) != fields.end();
     }
+    if (isIndexedKey(key, "OP", &index, &field))
+    {
+        static std::vector<std::string> const fields = {"LABEL", "CHANNELS", "MULTIVIEW", "CONTROLLED"};
+        return std::find(fields.begin(), fields.end(), field) != fields.end();
+    }
     return false;
 }
 
@@ -284,7 +289,7 @@ std::map<std::string, std::vector<std::string>> parseNmosTags(std::string const&
 
 std::vector<std::string> configKeys()
 {
-    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
+    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
@@ -294,7 +299,7 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -790,6 +795,13 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.mediamtxWhepPort = parseInt("MEDIAMTX_WHEP_PORT", take(values, "MEDIAMTX_WHEP_PORT", "8689"), 1, 65535);
     cfg.mediamtxHlsPort = parseInt("MEDIAMTX_HLS_PORT", take(values, "MEDIAMTX_HLS_PORT", "8688"), 1, 65535);
     cfg.mediamtxIcePort = parseInt("MEDIAMTX_ICE_UDP_PORT", take(values, "MEDIAMTX_ICE_UDP_PORT", "8489"), 1, 65535);
+    cfg.previewBitrateKbps = parseInt("PREVIEW_BITRATE_KBPS", take(values, "PREVIEW_BITRATE_KBPS", "5000"), 500, 50000);
+    cfg.previewMultiviewBitrateKbps = parseInt("PREVIEW_MULTIVIEW_BITRATE_KBPS", take(values, "PREVIEW_MULTIVIEW_BITRATE_KBPS", "10000"), 500, 50000);
+    cfg.previewMultiviewMaxHeight = parseInt("PREVIEW_MULTIVIEW_MAX_HEIGHT", take(values, "PREVIEW_MULTIVIEW_MAX_HEIGHT", "1080"), 360, 2160);
+    if (cfg.previewMultiviewMaxHeight % 2 != 0)
+    {
+        throw ConfigError("PREVIEW_MULTIVIEW_MAX_HEIGHT must be even");
+    }
     cfg.widgetFrameAncestors = take(values, "WIDGET_FRAME_ANCESTORS", "");
     if (cfg.widgetFrameAncestors.find_first_not_of(' ') == std::string::npos)
     {
@@ -913,6 +925,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         channel.idlePlaylist = take(values, "CH" + std::to_string(i) + "_IDLE_PLAYLIST", "");
         cfg.channelList.push_back(channel);
     }
+    if (std::string problem; !Operators::parse(values, cfg.channels, cfg.operators, problem))
+    {
+        throw ConfigError(problem);
+    }
     if (!parseBool(take(values, "TSL_ENABLE", "false"), &cfg.tslEnable))
     {
         throw ConfigError("TSL_ENABLE must be a boolean");
@@ -987,6 +1003,21 @@ std::string exportKeyValue(Config const& config)
         out << "CH" << channel.index << "_LABEL=" << channel.label << "\n";
         out << "CH" << channel.index << "_MOTION=" << motionName(channel.motion) << "\n";
         out << "CH" << channel.index << "_AUDIO=" << audioModeName(channel.audio) << "\n";
+    }
+    auto const& operators = config.operators.list();
+    out << "REPLAY_OPERATORS=" << operators.size() << "\n";
+    for (auto const& op : operators)
+    {
+        out << "OP" << op.index << "_LABEL=" << op.label << "\n";
+        // One operator owning every channel (the default) is exported without the key, so it keeps following
+        // REPLAY_CHANNELS; any other ownership is written out.
+        bool const everyChannel = static_cast<int>(op.channels.size()) == config.channels &&
+                                  std::is_sorted(op.channels.begin(), op.channels.end()) && op.channels.front() == 1 && op.channels.back() == config.channels;
+        if (operators.size() > 1 || !everyChannel)
+        {
+            out << "OP" << op.index << "_CHANNELS=" << Operators::channelList(op.channels) << "\n";
+        }
+        out << "OP" << op.index << "_MULTIVIEW=" << (op.multiview ? "true" : "false") << "\n";
     }
     return out.str();
 }

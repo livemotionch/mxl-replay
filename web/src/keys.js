@@ -15,7 +15,8 @@ export const ACTIONS = [
   { id: "secondForward", label: "Forward 1 second", key: "Shift+ArrowRight" },
   { id: "speedUp", label: "Speed +5 %", key: "ArrowUp" },
   { id: "speedDown", label: "Speed −5 %", key: "ArrowDown" },
-  { id: "createClip", label: "Create clip (LSM)", key: "c" },
+  { id: "createClip", label: "Create clip (LSM, Multiview)", key: "c" },
+  { id: "nextChannel", label: "Next channel of the operator", key: "Tab" },
   { id: "cue", label: "Cue / play the selected button (Shotbox)", key: "Enter" },
   { id: "nextBank", label: "Next bank (Shotbox)", key: "PageDown" },
   { id: "prevBank", label: "Previous bank (Shotbox)", key: "PageUp" },
@@ -27,9 +28,25 @@ function defaults() {
   return Object.fromEntries(ACTIONS.map((a) => [a.id, a.key]));
 }
 
+/**
+ * The stored map over the defaults. A key belongs to one action, as setKey keeps it: a default of an action the
+ * stored map does not name (one added since, e.g. Tab for the next channel) is left unbound when a stored action
+ * already has that key, so the Settings page shows what the key does.
+ */
+export function mergeKeymap(stored) {
+  const map = defaults();
+  const own = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const taken = new Set(Object.entries(own).filter(([id, combo]) => id in map && combo).map(([, combo]) => combo));
+  for (const id of Object.keys(map)) {
+    if (id in own) map[id] = typeof own[id] === "string" ? own[id] : "";
+    else if (taken.has(map[id])) map[id] = "";
+  }
+  return map;
+}
+
 function load() {
   try {
-    return { ...defaults(), ...JSON.parse(localStorage.getItem(STORAGE) || "{}") };
+    return mergeKeymap(JSON.parse(localStorage.getItem(STORAGE) || "{}"));
   } catch {
     return defaults();
   }

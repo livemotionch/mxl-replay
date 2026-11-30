@@ -28,7 +28,9 @@ The WebRTC preview (1.4.0) adapts code by the same author from:
   Copyright (c) 2026 Adrian Hilber: the MediaMTX child supervisor
   (src/ops/child.cpp) and the MediaMTX configuration (src/ops/preview.cpp).
   mxl-multiviewer (https://github.com/LeeO86/mxl-multiviewer), Apache License 2.0:
-  the H.264 publisher, the preview settings checks and the widget origin check.
+  the H.264 publisher, the preview settings checks, the widget origin check, and
+  the operators' multiview overlay (src/media/overlay.cpp: rectangles, text and
+  the RGBA blend onto the picture).
   FlowXer engine prototype (https://github.com/Firesh0ot/FlowXer), Apache License
   2.0: NVENC on CUDA frames in the process's own context.
 
@@ -39,3 +41,14 @@ MIT License, as a separate program; its licence is in
 VMX codec (third_party/libvmx)
 Copyright (c) 2025 Open Media Transport Contributors. MIT License, see third_party/libvmx/LICENSE.txt.
 https://github.com/openmediatransport/libvmx
+
+Blend2D (https://blend2d.com), 0.21.2, fetched at build time (REPLAY_WITH_BLEND2D)
+Copyright (c) 2017-2024 The Blend2D Authors. zlib License.
+It rasterises the multiview's overlays.
+
+DejaVu Sans (third_party/dejavu/DejaVuSans.ttf), embedded in the binary for the
+multiview's overlays. Bitstream Vera and Arev font licences, see
+third_party/dejavu/LICENSE.
+
+font8x8 (third_party/font8x8_basic.h), by Daniel Hepper after Marcel Sondaar and
+IBM's VGA fonts. Public domain. The overlays' font when built without Blend2D.

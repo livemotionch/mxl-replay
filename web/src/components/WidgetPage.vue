@@ -3,8 +3,9 @@
 // the app around it, on this replay's own API (same origin). The server checked the id and the params against its
 // one widget list (GET /widgets). It posts {type: "widget-ready"} and {type: "widget-size", w, h} to the page that
 // frames it.
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import ClipListWidget from "./ClipListWidget.vue";
+import Multiview from "./Multiview.vue";
 import PlaylistEditorWidget from "./PlaylistEditorWidget.vue";
 import TimelineWidget from "./TimelineWidget.vue";
 import TransportWidget from "./TransportWidget.vue";
@@ -16,18 +17,39 @@ const WIDGETS = {
   "clip-list": ClipListWidget,
   "playlist-editor": PlaylistEditorWidget,
   timeline: TimelineWidget,
+  multiview: Multiview,
 };
 
 const params = new URLSearchParams(location.search);
 const id = decodeURIComponent(location.pathname.slice("/widget/".length));
 const widget = WIDGETS[id] || null;
 const channel = Number(params.get("channel")) || 0;
+const operator = Number(params.get("operator")) || 0;
 const flag = (name) => (params.has(name) ? ["true", "1"].includes(params.get(name)) : undefined);
+// A widget with a channel works on that channel (the timeline, scrubbing and marks use the selected one); with
+// ?operator= (and no channel) on that operator's primary, following it; neither is kept in the browser.
+if (channel) {
+  state.follow = false;
+  state.channel = channel;
+} else if (operator) {
+  state.operator = operator;
+  state.follow = true;
+} else {
+  // A picker (clip-list) picks for this widget only; the multiview is operator 1's.
+  state.operator = 1;
+  state.follow = id === "multiview";
+}
 // Only the params the widget declares (the others would land on its root element as attributes).
-const all = { channel, playlist: params.get("playlist") || "", clip: flag("clip"), presets: flag("presets") };
-const widgetProps = Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== undefined && widget?.props && k in widget.props));
-// A widget with a channel works on that channel (the timeline, scrubbing and marks use the selected one); not kept.
-if (channel) state.channel = channel;
+const widgetProps = computed(() => {
+  const all = {
+    channel: channel || (operator ? state.channel : 0),
+    operator: operator || undefined,
+    playlist: params.get("playlist") || "",
+    clip: flag("clip"),
+    presets: flag("presets"),
+  };
+  return Object.fromEntries(Object.entries(all).filter(([k, v]) => v !== undefined && widget?.props && k in widget.props));
+});
 const theme = params.get("theme");
 if (theme) document.documentElement.dataset.theme = theme;
 // A frame is see-through only when its color scheme matches its parent's; without the meta it is the default.

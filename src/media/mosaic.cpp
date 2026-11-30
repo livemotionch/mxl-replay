@@ -97,6 +97,36 @@ void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12)
     }
 }
 
+void frameToNv12Planes(Frame10 const& frame, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch)
+{
+    auto const w = static_cast<std::size_t>(frame.width);
+    auto const cw = w / 2;
+    for (int y = 0; y < frame.height; ++y)
+    {
+        auto const* in = frame.y.data() + static_cast<std::size_t>(y) * w;
+        auto* out = luma + static_cast<std::size_t>(y) * static_cast<std::size_t>(lumaPitch);
+        for (std::size_t x = 0; x < w; ++x)
+        {
+            out[x] = static_cast<std::uint8_t>(in[x] >> 2);
+        }
+    }
+    for (int y = 0; y + 1 < frame.height; y += 2)
+    {
+        auto const row = static_cast<std::size_t>(y) * cw;
+        auto const* cb0 = frame.cb.data() + row;
+        auto const* cb1 = cb0 + cw;
+        auto const* cr0 = frame.cr.data() + row;
+        auto const* cr1 = cr0 + cw;
+        auto* out = chroma + static_cast<std::size_t>(y / 2) * static_cast<std::size_t>(chromaPitch);
+        for (std::size_t x = 0; x < cw; ++x)
+        {
+            // 10 bits, two lines: (a + b) / 2 / 4 rounded.
+            out[2 * x] = static_cast<std::uint8_t>(std::min(255u, (cb0[x] + cb1[x] + 4u) >> 3));
+            out[2 * x + 1] = static_cast<std::uint8_t>(std::min(255u, (cr0[x] + cr1[x] + 4u) >> 3));
+        }
+    }
+}
+
 PreviewMosaic::PreviewMosaic(MosaicLayout layout, bool device)
     : layout_(std::move(layout))
 {

@@ -38,21 +38,41 @@ MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<
 // Point-samples a picture to a w×h NV12 tile: w×h luma bytes, then h/2 rows of w interleaved CbCr bytes.
 void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12);
 void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12);
+// A whole 4:2:2 picture into NV12 planes of the same size (even width and height): luma 10 to 8 bits, each chroma
+// sample the average of its two lines.
+void frameToNv12Planes(Frame10 const& frame, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch);
+
+// A picture the WebRTC preview encodes (PreviewPublisher): the mosaic, or an operator's multiview scaled down.
+class PreviewSource
+{
+public:
+    virtual ~PreviewSource() = default;
+    // Even edges.
+    [[nodiscard]] virtual int width() const = 0;
+    [[nodiscard]] virtual int height() const = 0;
+    // The picture is in device memory (NVENC can read it there).
+    [[nodiscard]] virtual bool onDevice() const = 0;
+    // The current picture into NV12 planes: host memory, or device memory when `deviceTarget` (onDevice() only).
+    // Called on the encoder's thread only.
+    virtual bool copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const = 0;
+};
 
 // The mosaic's NV12 canvas: in device memory when a CUDA device is visible, else in host memory.
 // Each tile has one writer (its channel's playout thread, its camera's reader thread); the encoder
 // copies the whole canvas. Nobody waits for anybody: a tile may show parts of two pictures for one
 // encoded frame.
-class PreviewMosaic
+class PreviewMosaic final : public PreviewSource
 {
 public:
     PreviewMosaic(MosaicLayout layout, bool device);
-    ~PreviewMosaic();
+    ~PreviewMosaic() override;
     PreviewMosaic(PreviewMosaic const&) = delete;
     PreviewMosaic& operator=(PreviewMosaic const&) = delete;
 
     [[nodiscard]] MosaicLayout const& layout() const { return layout_; }
-    [[nodiscard]] bool onDevice() const { return device_ != nullptr; }
+    [[nodiscard]] int width() const override { return layout_.width; }
+    [[nodiscard]] int height() const override { return layout_.height; }
+    [[nodiscard]] bool onDevice() const override { return device_ != nullptr; }
     // A picture in host memory into tile `tile`, point-sampled on the CPU.
     void drawV210(int tile, std::uint8_t const* v210, int width, int height);
     void drawFrame(int tile, Frame10 const& frame);
@@ -60,7 +80,7 @@ public:
     // scaled on the GPU. False without a device canvas or such a picture.
     bool drawGpuPicture(int tile);
     // The whole canvas into NV12 planes: host memory, or device memory when `deviceTarget` (device canvas only).
-    bool copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const;
+    bool copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const override;
 
 private:
     // A tile-sized NV12 picture from the host.

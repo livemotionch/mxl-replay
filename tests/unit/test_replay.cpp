@@ -286,9 +286,70 @@ TEST_CASE("disk ring deletes expired segments unless a clip protects them")
         CHECK_FALSE(ring.findAtOrBefore(6 * kSecond));
         CHECK(ring.protectedCount() == 0);
     }
-    // The files are deleted in the background; the ring's destructor waits for that.
-    auto const files = std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator{});
-    CHECK(files == 3);
+    // The files are deleted in the background; the ring's destructor waits for that. Each kept
+    // segment has its index file (the open one written by the destructor); the expired ones' are gone.
+    std::map<std::string, int> files;
+    for (auto const& item : std::filesystem::directory_iterator(dir))
+    {
+        ++files[item.path().extension().string()];
+    }
+    CHECK(files == std::map<std::string, int>{{".bin", 3}, {".idx", 3}});
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("disk ring reopens from its index files and indexes segments without one")
+{
+    auto const dir = freshDir("mxl-replay-ring-index");
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1);
+        // 0.5 s steps, one segment per 1.5 s: [0.5-1.5] [2-3] [3.5-4.5]
+        for (int i = 0; i < 9; ++i)
+        {
+            CHECK(ring.push(frameAt(static_cast<std::uint64_t>(i + 1) * kSecond / 2, static_cast<std::uint8_t>(i))));
+        }
+    }
+    std::vector<std::filesystem::path> segments;
+    for (auto const& item : std::filesystem::directory_iterator(dir))
+    {
+        if (item.path().extension() == ".bin")
+        {
+            segments.push_back(item.path());
+            auto index = item.path();
+            CHECK(std::filesystem::exists(index.replace_extension(".idx")));
+        }
+    }
+    std::sort(segments.begin(), segments.end());
+    REQUIRE(segments.size() == 3);
+    // Spoil the middle record's header of the first segment (8-byte file header, then records of
+    // 16 + 2 + 8 bytes): a header scan would end the segment there, the index does not read it.
+    {
+        std::fstream file(segments.front(), std::ios::in | std::ios::out | std::ios::binary);
+        file.seekp(8 + 26);
+        file.write("\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", 16);
+    }
+    {
+        FrameRing again(dir.string(), 3600 * kSecond, 1);
+        CHECK(again.size() == 9);
+        CHECK(again.findNearest(kSecond)->jpeg[0] == 1);
+        CHECK(again.findNearest(kSecond)->audio == std::vector<float>{1.0F, 0.5F});
+    }
+    // Without its index file the segment is read record by record (up to the spoilt header) and indexed again.
+    std::filesystem::remove(std::filesystem::path(segments.front()).replace_extension(".idx"));
+    {
+        FrameRing again(dir.string(), 3600 * kSecond, 1);
+        CHECK(again.size() == 7);
+        CHECK(again.findNearest(kSecond / 2)->jpeg[0] == 0);
+    }
+    CHECK(std::filesystem::exists(std::filesystem::path(segments.front()).replace_extension(".idx")) == false);
+    // An index that no longer matches its segment (a record appended) is ignored.
+    {
+        std::ofstream tail(segments.back(), std::ios::binary | std::ios::app);
+        tail << std::string(26, '\0');
+    }
+    {
+        FrameRing again(dir.string(), 3600 * kSecond, 1);
+        CHECK(again.size() == 7);
+    }
     std::filesystem::remove_all(dir);
 }
 

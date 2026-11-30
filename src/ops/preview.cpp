@@ -3,6 +3,7 @@
 #include "util/logging.hpp"
 #include "version.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <sstream>
 
@@ -24,19 +25,57 @@ PreviewPlan previewPlan(Config const& cfg)
     plan.path = cfg.previewPathPrefix + "/mosaic";
     plan.publishBase = cfg.previewPublishUrl.empty() ? "rtsp://127.0.0.1:" + std::to_string(cfg.mediamtxRtspPort) : cfg.previewPublishUrl;
     plan.publishUrl = plan.publishBase + "/" + plan.path;
+    if (plan.webrtc)
+    {
+        auto const [width, height] = multiviewStreamSize(cfg.format.width, cfg.format.height, cfg.previewMultiviewMaxHeight);
+        for (auto const& op : cfg.operators.list())
+        {
+            if (op.multiview)
+            {
+                MultiviewStreamPlan stream;
+                stream.op = op.index;
+                stream.path = cfg.previewPathPrefix + "/multiview-" + std::to_string(op.index);
+                stream.publishUrl = plan.publishBase + "/" + stream.path;
+                stream.width = width;
+                stream.height = height;
+                plan.multiview.push_back(std::move(stream));
+            }
+        }
+    }
     return plan;
+}
+
+std::pair<int, int> multiviewStreamSize(int width, int height, int maxHeight)
+{
+    if (width <= 0 || height <= 0 || maxHeight <= 0)
+    {
+        return {0, 0};
+    }
+    double const scale = std::min({1.0, maxHeight * 16.0 / 9.0 / width, static_cast<double>(maxHeight) / height});
+    auto const even = [scale](int size) { return std::max(2, static_cast<int>(size * scale + 0.5) & ~1); };
+    return {even(width), even(height)};
+}
+
+std::string previewWhepUrl(Config const& cfg, std::string const& path)
+{
+    auto const base = cfg.previewWhepUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxWhepPort) : cfg.previewWhepUrl;
+    return base + "/" + path + "/whep";
+}
+
+std::string previewHlsUrl(Config const& cfg, std::string const& path)
+{
+    auto const base = cfg.previewHlsUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxHlsPort) : cfg.previewHlsUrl;
+    return base + "/" + path + "/index.m3u8";
 }
 
 std::string previewWhepUrl(Config const& cfg)
 {
-    auto const base = cfg.previewWhepUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxWhepPort) : cfg.previewWhepUrl;
-    return base + "/" + previewPlan(cfg).path + "/whep";
+    return previewWhepUrl(cfg, previewPlan(cfg).path);
 }
 
 std::string previewHlsUrl(Config const& cfg)
 {
-    auto const base = cfg.previewHlsUrl.empty() ? "http://" + cfg.nmosHostAddress + ":" + std::to_string(cfg.mediamtxHlsPort) : cfg.previewHlsUrl;
-    return base + "/" + previewPlan(cfg).path + "/index.m3u8";
+    return previewHlsUrl(cfg, previewPlan(cfg).path);
 }
 
 MosaicLayout mosaicLayout(Config const& cfg)
@@ -113,8 +152,24 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
         {
             out << ",\"mediamtx\":{\"running\":" << (status.mediamtxRunning ? "true" : "false") << ",\"restarts\":" << status.mediamtxRestarts << "}";
         }
-        // One stream: the mosaic.
-        out << ",\"streams\":[{\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state) << ",\"error\":" << quote(status.error) << "}]";
+        // The mosaic, then each operator's multiview.
+        out << ",\"streams\":[{\"kind\":\"mosaic\",\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state)
+            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << ",\"frames\":" << status.frames << "}";
+        for (auto const& stream : plan.multiview)
+        {
+            PreviewStatus::Stream shown;
+            for (auto const& s : status.multiview)
+            {
+                if (s.op == stream.op)
+                {
+                    shown = s;
+                }
+            }
+            out << ",{\"kind\":\"multiview\",\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"state\":" << quote(shown.state)
+                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames
+                << ",\"width\":" << stream.width << ",\"height\":" << stream.height << "}";
+        }
+        out << "]";
     }
     out << "}";
     return out.str();
@@ -135,6 +190,16 @@ std::string previewMapJson(Config const& cfg)
         out << (i > 0 ? "," : "") << "{\"id\":" << quote(tile.id) << ",\"kind\":" << quote(tile.kind) << ",\"index\":" << tile.index
             << ",\"label\":" << quote(tile.label) << ",\"x\":" << tile.x << ",\"y\":" << tile.y << ",\"w\":" << tile.w << ",\"h\":" << tile.h << "}";
     }
+    // The operators' multiview streams (WebRTC mode, OP<n>_MULTIVIEW), at the composer's rate (the mosaic's).
+    out << "],\"multiview\":[";
+    auto const plan = previewPlan(cfg);
+    for (std::size_t i = 0; i < plan.multiview.size(); ++i)
+    {
+        auto const& stream = plan.multiview[i];
+        out << (i > 0 ? "," : "") << "{\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"whep\":" << quote(previewWhepUrl(cfg, stream.path))
+            << ",\"hls\":" << quote(previewHlsUrl(cfg, stream.path)) << ",\"width\":" << stream.width << ",\"height\":" << stream.height << ",\"fps\":" << fps
+            << "}";
+    }
     out << "]}";
     return out.str();
 }
@@ -146,12 +211,25 @@ std::vector<WidgetSpec> const& widgetSpecs()
          "Replay transport",
          480,
          180,
-         {{"channel", "channel", "Channel", true, false},
+         {{"channel", "channel", "Channel", true, false, "operator"},
+          {"operator", "operator", "Operator: follows its primary channel (instead of channel)", false, false},
           {"clip", "boolean", "IN / OUT, Go IN / Go OUT and Create clip", false, false},
           {"presets", "boolean", "Speed presets", false, true}}},
-        {"clip-list", "Replay clips and playlists", 400, 300, {{"channel", "channel", "Channel to load into (empty: a channel picker)", false, false}}},
+        {"clip-list",
+         "Replay clips and playlists",
+         400,
+         300,
+         {{"channel", "channel", "Channel to load into (empty: a channel picker)", false, false},
+          {"operator", "operator", "Operator: loads into its primary channel (instead of channel)", false, false}}},
         {"playlist-editor", "Replay playlist editor", 480, 320, {{"playlist", "playlist", "Playlist (empty: a playlist picker)", false, false}}},
-        {"timeline", "Replay timeline", 600, 180, {{"channel", "channel", "Channel", true, false}}},
+        {"timeline",
+         "Replay timeline",
+         600,
+         180,
+         {{"channel", "channel", "Channel", true, false, "operator"},
+          {"operator", "operator", "Operator: follows its primary channel (instead of channel)", false, false}}},
+        // docs/plans/multiview.md §4: the operator's composed multiview (or the previews in its layout); clicks control.
+        {"multiview", "Replay multiview", 480, 300, {{"operator", "operator", "Operator (empty: operator 1)", false, false}}},
     };
     return specs;
 }
@@ -170,24 +248,34 @@ WidgetSpec const* findWidget(std::string const& id)
 
 std::string widgetQueryError(Config const& cfg, WidgetSpec const& widget, std::function<std::string(std::string const&)> const& value)
 {
+    auto const operators = static_cast<int>(cfg.operators.list().size());
+    auto const inRange = [](std::string const& text, int last) {
+        return text.size() <= 2 && text.find_first_not_of("0123456789") == std::string::npos && std::stoi(text) >= 1 && std::stoi(text) <= last;
+    };
     for (auto const& param : widget.params)
     {
         auto const text = value(param.name);
         if (text.empty())
         {
-            if (param.required)
+            if (param.required && (param.orParam.empty() || value(param.orParam).empty()))
             {
-                return param.kind == "channel" ? "channel must be a channel 1.." + std::to_string(cfg.channels) : param.name + " is required";
+                auto const instead = param.orParam.empty() ? std::string{} : " (or " + param.orParam + ")";
+                return param.kind == "channel" ? "channel must be a channel 1.." + std::to_string(cfg.channels) + instead : param.name + " is required" + instead;
             }
             continue;
         }
         if (param.kind == "channel")
         {
-            bool const valid = text.size() <= 2 && text.find_first_not_of("0123456789") == std::string::npos && std::stoi(text) >= 1 &&
-                               std::stoi(text) <= cfg.channels;
-            if (!valid)
+            if (!inRange(text, cfg.channels))
             {
                 return "channel must be a channel 1.." + std::to_string(cfg.channels);
+            }
+        }
+        else if (param.kind == "operator")
+        {
+            if (!inRange(text, operators))
+            {
+                return "operator must be an operator 1.." + std::to_string(operators);
             }
         }
         else if (param.kind == "boolean")
@@ -222,12 +310,17 @@ std::string widgetsJson(Config const& cfg)
         out << (&spec == &widgetSpecs().front() ? "" : ",") << R"({"id":)" << quote(spec.id) << R"(,"title":)" << quote(spec.title)
             << R"(,"params":{"type":"object","properties":{)";
         std::string required;
+        std::string anyOf; // a required param another one may stand in for: one of them
         for (auto const& param : spec.params)
         {
             out << (&param == &spec.params.front() ? "" : ",") << quote(param.name) << ":{";
             if (param.kind == "channel")
             {
                 out << R"("type":"integer","minimum":1,"maximum":)" << cfg.channels;
+            }
+            else if (param.kind == "operator")
+            {
+                out << R"("type":"integer","minimum":1,"maximum":)" << cfg.operators.list().size();
             }
             else if (param.kind == "boolean")
             {
@@ -238,7 +331,11 @@ std::string widgetsJson(Config const& cfg)
                 out << R"("type":"string","pattern":"^[A-Za-z0-9._-]{1,64}$")";
             }
             out << R"(,"title":)" << quote(param.title) << "}";
-            if (param.required)
+            if (param.required && !param.orParam.empty())
+            {
+                anyOf = R"([{"required":[)" + quote(param.name) + R"(]},{"required":[)" + quote(param.orParam) + "]}]";
+            }
+            else if (param.required)
             {
                 required += (required.empty() ? "" : ",") + quote(param.name);
             }
@@ -247,6 +344,10 @@ std::string widgetsJson(Config const& cfg)
         if (!required.empty())
         {
             out << R"(,"required":[)" << required << "]";
+        }
+        if (!anyOf.empty())
+        {
+            out << R"(,"anyOf":)" << anyOf;
         }
         out << R"(},"min_size":{"w":)" << spec.minW << R"(,"h":)" << spec.minH << R"(},"version":)" << quote(REPLAY_VERSION) << "}";
     }

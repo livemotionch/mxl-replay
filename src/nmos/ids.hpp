@@ -21,6 +21,10 @@ struct NmosIds
     [[nodiscard]] std::string dataSource(int channel) const;
     [[nodiscard]] std::string dataSender(int channel) const;
     [[nodiscard]] std::string dataFlow(int channel, std::string const& formatToken) const;
+    // An operator's multiview (docs/plans/multiview.md §3): from its index, so they stay when operators are added.
+    [[nodiscard]] std::string multiviewSource(int op) const;
+    [[nodiscard]] std::string multiviewSender(int op) const;
+    [[nodiscard]] std::string multiviewFlow(int op, std::string const& formatToken) const;
 };
 
 [[nodiscard]] NmosIds makeNmosIds(std::string const& seed);

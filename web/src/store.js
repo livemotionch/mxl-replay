@@ -1,11 +1,17 @@
 // Shared UI state: the status from the WebSocket (applied at most 10 times a second), the clip
-// and playlist lists, the selected channel, and the actions every page uses.
+// and playlist lists, the page's operator and channel, and the actions every page uses.
+//
+// A page is an operator (docs/plans/multiview.md §4): its channel is the server's primary of that operator,
+// changed with POST /api/v1/operators/{o}/control, not kept in the browser. A widget with ?channel= works on
+// that channel instead (`follow` off).
 import { computed, reactive } from "vue";
 import { api, ApiError, serial } from "./api.js";
 
-function storedChannel() {
+const OPERATOR_KEY = "mxl-replay.operator";
+
+function storedOperator() {
   try {
-    return Number(localStorage.getItem("mxl-replay.channel")) || 1;
+    return Number(localStorage.getItem(OPERATOR_KEY)) || 1;
   } catch {
     return 1;
   }
@@ -16,7 +22,9 @@ export const state = reactive({
   clips: [],
   playlists: [],
   audio: [], // audio items (1.6.0): uploads without video, for playlists' aux tracks
-  channel: storedChannel(),
+  operator: storedOperator(), // the page's operator (?operator=, kept in localStorage by the app)
+  follow: true, // the channel is the operator's primary (off: a widget's own ?channel=)
+  channel: 1,
   connected: false, // WebSocket /api/v1/events
   indexing: false, // 503 {"status":"indexing"} while the buffer is indexed
   statusError: "",
@@ -39,13 +47,98 @@ export const framePeriod = (cameraIndex) => {
   return house / Math.max(1, factor);
 };
 
-export function selectChannel(index) {
-  state.channel = index;
-  try {
-    localStorage.setItem("mxl-replay.channel", String(index));
-  } catch {
-    /* the selection is only kept for this tab */
+export const operators = computed(() => state.status?.operators || []);
+/** The page's operator from the status; the first one when the page's is not configured. */
+export const currentOperator = computed(() => operators.value.find((o) => o.index === state.operator) || operators.value[0] || null);
+/** The channels the page picks from: its operator's, or all (a widget with its own channel, an older server). */
+export const pickableChannels = computed(() => {
+  const op = currentOperator.value;
+  if (!state.follow || !op) return channels.value;
+  return channels.value.filter((c) => op.channels.includes(c.index));
+});
+export const operatorLabel = (index) => operators.value.find((o) => o.index === index)?.label || `Operator ${index}`;
+
+// A control change: the page shows the channel it asked for until the answer is in (`wanted`, the newest request),
+// and a status made before the answer (a push already on its way, `tai_ns` older than the answer's) does not move
+// it back. The requests go out one after the other, so the server ends on the last pick.
+let wanted = null; // { op, channel } of the newest request not answered yet
+let answeredNs = 0; // the newest control answer's tai_ns
+let controlQueue = Promise.resolve();
+
+function followPrimary() {
+  if (!state.follow) return;
+  const op = currentOperator.value;
+  if (!op || !op.primary) return;
+  if (wanted && wanted.op === op.index) {
+    state.channel = wanted.channel;
+    return;
   }
+  if ((state.status?.tai_ns ?? 0) < answeredNs) return;
+  state.channel = op.primary;
+}
+
+/** The app's operator (?operator=, the picker): kept in this browser. */
+export function setOperator(index) {
+  state.operator = index;
+  try {
+    localStorage.setItem(OPERATOR_KEY, String(index));
+  } catch {
+    /* kept for this tab only */
+  }
+  followPrimary();
+}
+
+/** POST /api/v1/operators/{o}/control: operator `op` controls `channel` (its primary). */
+export function controlChannel(op, channel) {
+  const request = { op, channel };
+  if (op === currentOperator.value?.index && state.follow) {
+    state.channel = channel;
+    wanted = request;
+  }
+  const run = controlQueue.then(() =>
+    act(async () => {
+      try {
+        const status = await api.post(`/api/v1/operators/${op}/control`, { channels: [channel] });
+        if (wanted === request) wanted = null;
+        answeredNs = Math.max(answeredNs, status?.tai_ns ?? 0);
+        applyStatus(status);
+        return status;
+      } catch (e) {
+        // Refused or lost: the page follows the server again.
+        if (wanted === request) {
+          wanted = null;
+          followPrimary();
+        }
+        throw e;
+      }
+    }),
+  );
+  controlQueue = run;
+  return run;
+}
+
+/** The page's channel: the server's control of the page's operator, or (a widget's own channel) only here. */
+export function selectChannel(index) {
+  const op = currentOperator.value;
+  if (!state.follow || !op) {
+    state.channel = index;
+    return undefined;
+  }
+  // Compared with the pick on its way, if there is one (a second quick pick, a double Tab), not the server's.
+  if (wanted && wanted.op === op.index) {
+    if (index === wanted.channel) return undefined;
+  } else if (index === op.primary && op.controlled.length === 1) {
+    return undefined;
+  }
+  return controlChannel(op.index, index);
+}
+
+/** The operator's next channel (key, HID button). */
+export function nextChannel() {
+  const op = currentOperator.value;
+  if (!state.follow || !op || op.channels.length < 2) return undefined;
+  const at = op.channels.indexOf(state.channel);
+  return selectChannel(op.channels[(at + 1) % op.channels.length]);
 }
 
 /** Channel state shown on buttons and the monitor: live, playing, cued, paused, ended, black. */
@@ -62,6 +155,7 @@ function applyStatus(status) {
   state.status = status;
   state.indexing = false;
   state.statusError = "";
+  followPrimary();
 }
 
 export async function refreshStatus() {
