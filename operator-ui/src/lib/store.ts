@@ -5,7 +5,7 @@
 // channels are the operator's and control is the server's (POST /api/v1/operators/{o}/control); on a server
 // without operators every channel is shown and control is kept in this browser.
 import { computed, reactive } from "vue";
-import { api, ApiError, enc, fmtSpeed, serial, tagsOf, type Channel, type Clip, type TagUse, type Operator, type Playlist, type PlaylistEntry, type PlaylistSummary, type Status } from "./api";
+import { api, ApiError, AUX_DEFAULTS, enc, fmtSpeed, serial, tagsOf, type AudioItem, type Aux, type Channel, type Clip, type Mark, type TagUse, type Operator, type Playlist, type PlaylistEntry, type PlaylistSummary, type Status } from "./api";
 
 const LOCAL_CONTROL_KEY = "mxl-operator.control";
 const PLAYLIST_KEY = "mxl-operator.playlist";
@@ -24,6 +24,16 @@ function store(key: string, value: string) {
   } catch {
     /* kept for this tab only */
   }
+}
+
+/** A file on its way in: sent (progress 0–1), then converted on the server. */
+export interface Upload {
+  key: number;
+  name: string;
+  progress: number;
+  phase: "sending" | "converting";
+  /** The upload sets the open playlist's aux track when it is stored. */
+  aux: boolean;
 }
 
 interface Toast {
@@ -60,6 +70,11 @@ export const state = reactive({
   tags: [] as TagUse[],
   /** The open ⋯ menu of a clip. */
   clipMenu: null as null | { id: string; x: number; y: number },
+  /** Uploaded audio files (aux track sources), newest first. */
+  audio: [] as AudioItem[],
+  uploads: [] as Upload[],
+  /** Every mark, oldest point first. */
+  marks: [] as Mark[],
 });
 
 export function setFaderMax(max: 1 | 2) {
@@ -82,6 +97,8 @@ export const myChannels = computed<Channel[]>(() => {
 });
 
 export const cameras = computed(() => state.status?.cameras || []);
+/** Audio channels per camera and channel (REPLAY_AUDIO_CHANNELS); an older replay without it: 2. */
+export const audioChannels = computed(() => state.status?.audio_channels || 2);
 
 export const controlIndex = computed(() => {
   const list = myChannels.value;
@@ -176,11 +193,15 @@ async function refreshStatus() {
 
 let listsSignature = "";
 export async function refreshLists() {
-  const [clips, playlists, tags] = await Promise.allSettled([
+  const [clips, playlists, tags, audio, marks] = await Promise.allSettled([
     api.get<Clip[]>("/api/v1/clips"),
     api.get<PlaylistSummary[]>("/api/v1/playlists"),
     api.get<{ tags: TagUse[] }>("/api/v1/tags"),
+    api.get<AudioItem[]>("/api/v1/audio"),
+    api.get<Mark[]>("/api/v1/marks"),
   ]);
+  if (marks.status === "fulfilled") applyMarks(marks.value);
+  if (audio.status === "fulfilled") state.audio = audio.value.sort((a, b) => serial(b.id) - serial(a.id));
   if (tags.status === "fulfilled" && JSON.stringify(tags.value.tags) !== JSON.stringify(state.tags)) state.tags = tags.value.tags;
   if (clips.status === "fulfilled") state.clips = clips.value.sort((a, b) => serial(b.id) - serial(a.id));
   if (playlists.status === "fulfilled") {
@@ -188,7 +209,7 @@ export async function refreshLists() {
     if (!state.playlists.some((p) => p.id === state.playlistId)) state.playlistId = state.playlists[0]?.id || "";
     // The open playlist again when another UI changed it.
     const p = state.playlists.find((x) => x.id === state.playlistId);
-    const sig = p ? `${p.id} ${p.name} ${p.loop} ${p.clip_ids.join(",")} ${p.duration_ns}` : "";
+    const sig = p ? `${p.id} ${p.name} ${p.loop} ${p.clip_ids.join(",")} ${p.duration_ns} ${p.aux_source || ""}` : "";
     if (sig !== listsSignature || state.playlist?.id !== state.playlistId) {
       listsSignature = sig;
       await loadPlaylist();
@@ -299,7 +320,7 @@ function channelPost(channel: number, action: string, body: unknown) {
 
 const chan = (index: number) => state.status?.channels.find((c) => c.index === index) || null;
 
-export const transport = (channel: number, command: "play" | "pause" | "live" | "stop" | "uncue") => channelPost(channel, "transport", { command });
+export const transport = (channel: number, command: "play" | "pause" | "live" | "stop" | "uncue" | "next") => channelPost(channel, "transport", { command });
 export const setSpeed = (channel: number, speed: number) => channelPost(channel, "speed", { speed });
 export const scrubSeconds = (channel: number, seconds: number) => channelPost(channel, "position", { seconds });
 
@@ -638,7 +659,7 @@ export function openPlaylist(id: string) {
   loadPlaylist();
 }
 
-async function savePlaylist(body: Partial<Pick<Playlist, "entries" | "loop" | "name">>) {
+async function savePlaylist(body: Partial<Pick<Playlist, "entries" | "loop" | "name" | "aux">>) {
   const pl = state.playlist;
   if (!pl) return;
   const res = await act(controlIndex.value, () => api.put<Playlist>(`/api/v1/playlists/${enc(pl.id)}`, body));
@@ -674,4 +695,202 @@ export async function newPlaylist() {
   if (!res) return;
   await refreshLists();
   openPlaylist(res.id);
+}
+
+// ------------------------------------------------------------------ aux track
+
+/** The open playlist's aux track, with the defaults for a playlist without one. */
+export const openAux = computed<Aux>(() => ({ ...AUX_DEFAULTS, ...(state.playlist?.aux || {}) }));
+
+/** An aux source's name: an audio item, or a clip (its audio). */
+export function auxSourceName(id: string) {
+  if (!id) return "";
+  return state.audio.find((a) => a.id === id)?.name || clipsById.value[id]?.name || id;
+}
+
+/** Changes the open playlist's aux track (only the given fields; source "" removes it). */
+export async function setAux(fields: Partial<Aux>) {
+  const pl = state.playlist;
+  if (!pl) return toast(controlIndex.value, "Open or make a playlist first", true);
+  pl.aux = { ...openAux.value, ...fields }; // shown at once
+  await savePlaylist({ aux: fields as Aux });
+}
+
+// ------------------------------------------------------------------ uploads
+
+let uploadSeq = 0;
+
+/** Sends one file to POST /api/v1/uploads (the body is the file, its name the query) with progress. A video or still
+ *  becomes a clip (camera 0, "Upload"), an audio-only file an audio item. */
+function send(file: File, entry: Upload): Promise<{ id: string; kind: "clip" | "audio" }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/v1/uploads?name=${enc(entry.name)}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) entry.progress = e.loaded / e.total;
+    };
+    xhr.upload.onload = () => {
+      entry.progress = 1;
+      entry.phase = "converting";
+    };
+    xhr.onload = () => {
+      let body: { id?: string; kind?: "clip" | "audio"; error?: string } = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* the status text */
+      }
+      if (xhr.status === 201 && body.id) resolve({ id: body.id, kind: body.kind || "clip" });
+      else reject(new Error(`${entry.name}: ${body.error || xhr.statusText || `HTTP ${xhr.status}`}`));
+    };
+    xhr.onerror = () => reject(new Error(`${entry.name}: the connection was lost`));
+    xhr.send(file);
+  });
+}
+
+// One file at a time: the server converts each as it arrives.
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Uploads files one after another. `aux`: the (audio) file becomes the open playlist's aux track. */
+export function uploadFiles(files: File[], aux = false) {
+  for (const file of files) {
+    const entry = reactive<Upload>({ key: ++uploadSeq, name: file.name.replace(/\.[^.]+$/, "") || file.name, progress: 0, phase: "sending", aux });
+    state.uploads.push(entry);
+    const playlistId = state.playlist?.id;
+    queue = queue.then(async () => {
+      const channel = controlIndex.value;
+      try {
+        const res = await send(file, entry);
+        await refreshLists();
+        if (aux && playlistId && state.playlist?.id === playlistId) {
+          await setAux({ source: res.id });
+          toast(channel, `${auxSourceName(res.id)} is the aux track of ${state.playlist.name}`);
+        } else if (res.kind === "audio") {
+          toast(channel, `${entry.name} uploaded as audio: set it as a playlist's aux track`);
+        } else {
+          state.selectedClip = res.id;
+          toast(channel, `${clipsById.value[res.id]?.name || entry.name} uploaded`);
+        }
+      } catch (e) {
+        toast(channel, (e as Error).message, true);
+      } finally {
+        state.uploads = state.uploads.filter((u) => u.key !== entry.key);
+      }
+    });
+  }
+}
+
+// ------------------------------------------------------------------ playlist on air: next and skip
+
+/** The entry a channel's playlist plays next (Next takes it), from the open playlist or the list's clips. */
+export function nextEntryOf(ch: Channel) {
+  const i = ch.playlist_next ?? -1;
+  if (!ch.playlist || ch.live || i < 0) return null;
+  const pl = state.playlist?.id === ch.playlist ? state.playlist : null;
+  const clipId = pl ? pl.entries[i]?.clip_id : state.playlists.find((p) => p.id === ch.playlist)?.clip_ids[i];
+  return clipId ? { index: i, clip: clipsById.value[clipId] || null } : null;
+}
+
+/** Next: the channel cuts to its playlist's next entry now (playing on, or cued when it was paused). */
+export async function nextEntry(channel: number) {
+  const ch = chan(channel);
+  if (!ch?.playlist || ch.live) return toast(channel, "Next works on a playlist", true);
+  const next = nextEntryOf(ch);
+  if (!next) return toast(channel, "No entry after this one", true);
+  await transport(channel, "next");
+  toast(channel, `Next · ${next.index + 1} ${next.clip?.name || ""}`);
+}
+
+/** Skips (or no longer skips) an entry: playback passes over it. */
+export async function setSkip(playlistId: string, index: number, skip: boolean) {
+  const ok = await setEntry(playlistId, index, { skip });
+  const pl = state.playlists.find((p) => p.id === playlistId);
+  const clip = clipsById.value[pl?.clip_ids[index] || ""];
+  if (ok) toast(controlIndex.value, `${skip ? "Skips" : "Plays"} ${index + 1} ${clip?.name || ""}`);
+}
+
+/** Skip next: the entry the channel would play next is skipped (press again to skip the one after). */
+export async function skipNext(channel: number) {
+  const ch = chan(channel);
+  const next = ch && nextEntryOf(ch);
+  if (!ch || !next) return toast(channel, "No next entry to skip", true);
+  const ok = await setEntry(ch.playlist, next.index, { skip: true });
+  if (ok) toast(channel, `Skips ${next.index + 1} ${next.clip?.name || ""}`);
+}
+
+// ------------------------------------------------------------------ marks (EVS cue points)
+
+function applyMarks(marks: Mark[]) {
+  const sorted = [...marks].sort((a, b) => a.tai_ns - b.tai_ns);
+  if (JSON.stringify(sorted) !== JSON.stringify(state.marks)) state.marks = sorted;
+}
+async function reloadMarks() {
+  try {
+    applyMarks(await api.get<Mark[]>("/api/v1/marks"));
+  } catch {
+    /* the next refresh */
+  }
+}
+
+/** Marks the channel's position (its camera and frame). */
+export async function addMark(channel: number) {
+  const m = await act(channel, () => api.post<Mark>("/api/v1/marks", { channel }));
+  if (!m) return;
+  await reloadMarks();
+  toast(channel, `${m.name} marked · ${m.tc} · ${cameraLabel(m.camera)}`);
+}
+
+/** Puts the channel on a mark, paused there as an LSM recalls a cue point: lets go of a loaded clip, its camera, its
+ *  frame. Space then plays from it. */
+export async function gotoMark(channel: number, m: Mark) {
+  const ch = chan(channel);
+  if (!ch) return;
+  if (m.tai_ns < oldestNs.value) return toast(channel, `${m.name} is no longer in the buffer`, true);
+  if (ch.clip && !ch.live) await transport(channel, "uncue");
+  if (ch.playing || ch.live) await transport(channel, "pause");
+  if (ch.camera !== m.camera) await channelPost(channel, "angle", { camera: m.camera });
+  await seek(channel, m.tai_ns);
+  toast(channel, `${m.name} · ${m.tc} · ${cameraLabel(m.camera)}`);
+}
+
+// Shift + MARK recalls the newest mark; pressed again within RECALL_MS it goes to the one made before, and so on (an
+// LSM's last cue). Per channel: the mark recalled last and when.
+const RECALL_MS = 4000;
+const recalled: Record<number, { id: string; at: number }> = {};
+
+/** Shift + MARK: the newest mark in the buffer, or (pressed again soon) the one made before the last recalled. */
+export function recallMark(channel: number) {
+  const made = state.marks.filter((m) => m.tai_ns >= oldestNs.value).sort((a, b) => b.created_ns - a.created_ns || serial(b.id) - serial(a.id));
+  if (!made.length) return toast(channel, "No mark to go to: MARK makes one", true);
+  const last = recalled[channel];
+  const at = last && performance.now() - last.at < RECALL_MS ? made.findIndex((m) => m.id === last.id) : -1;
+  const m = made[at < 0 ? 0 : (at + 1) % made.length];
+  recalled[channel] = { id: m.id, at: performance.now() };
+  return gotoMark(channel, m);
+}
+
+/** The mark before (-1) or after (+1) the channel's position, in the buffer. */
+export function stepMark(channel: number, dir: -1 | 1) {
+  const ch = chan(channel);
+  if (!ch) return;
+  const half = (state.status?.frame_ns || 20e6) / 2;
+  const inBuffer = state.marks.filter((m) => m.tai_ns >= oldestNs.value);
+  const m = dir > 0 ? inBuffer.find((x) => x.tai_ns > ch.position_ns + half) : [...inBuffer].reverse().find((x) => x.tai_ns < ch.position_ns - half);
+  if (!m) return toast(channel, dir > 0 ? "No mark after this point" : "No mark before this point", true);
+  return gotoMark(channel, m);
+}
+
+export async function deleteMark(id: string) {
+  await act(controlIndex.value, () => api.del(`/api/v1/marks/${enc(id)}`));
+  await reloadMarks();
+}
+
+export async function renameMark(id: string, name: string) {
+  await act(controlIndex.value, () => api.put(`/api/v1/marks/${enc(id)}`, { name }));
+  await reloadMarks();
+}
+
+export async function clearMarks() {
+  await act(controlIndex.value, () => api.del("/api/v1/marks"));
+  await reloadMarks();
 }

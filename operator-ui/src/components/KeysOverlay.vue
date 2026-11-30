@@ -17,6 +17,11 @@ defineEmits<{ close: [] }>();
       <div><kbd>F</kbd> full screen</div>
       <div><kbd>[ ]</kbd> go to IN / OUT</div>
       <div><kbd>P</kbd> add clip to playlist</div>
+      <div><kbd>M</kbd> mark this point (cue point)</div>
+      <div><kbd>Shift M</kbd> go to the newest mark, again: the one before</div>
+      <div><kbd>, .</kbd> previous / next mark</div>
+      <div><kbd>N</kbd> next playlist entry now</div>
+      <div><kbd>S</kbd> skip the next entry</div>
       <h3 class="sub">X-Touch One (Mackie Control mode, button X-Touch)</h3>
       <div><kbd>Fader</kbd> speed (motor follows)</div>
       <div><kbd>Wheel</kbd> 1 frame, 5 frames, 1 s</div>
@@ -27,6 +32,10 @@ defineEmits<{ close: [] }>();
       <div><kbd>Record</kbd> live</div>
       <div><kbd>◀◀ ▶▶</kbd> spool, again: 2× 5× 10×</div>
       <div><kbd>Marker</kbd><kbd>Nudge</kbd> IN / OUT</div>
+      <div><kbd>Cycle</kbd> MARK · REC held: go to mark</div>
+      <div><kbd>Drop</kbd><kbd>Replace</kbd> previous / next mark</div>
+      <div><kbd>Click</kbd> next playlist entry</div>
+      <div><kbd>Solo</kbd> skip the next entry</div>
       <div><kbd>Bank ◀▶</kbd> camera</div>
       <div><kbd>Channel ◀▶</kbd> control A / B</div>
       <div><kbd>F1–F6</kbd> camera 1–6, top REC held: 7–12</div>

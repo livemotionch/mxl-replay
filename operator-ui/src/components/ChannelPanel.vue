@@ -13,8 +13,19 @@ import {
   faderSpeed,
   loadedClip,
   letter,
+  addMark,
+  clearMarks,
+  deleteMark,
+  gotoMark,
   mark,
+  nextEntry,
+  nextEntryOf,
   newestNs,
+  recallMark,
+  oldestNs,
+  skipNext,
+  stepMark,
+  audioChannels,
   onAir,
   playPause,
   saveSpeed,
@@ -28,11 +39,25 @@ import {
 } from "../lib/store";
 import BufferTimeline from "./BufferTimeline.vue";
 import Icon from "./Icon.vue";
+import AudioMeter from "./AudioMeter.vue";
 import Picture from "./Picture.vue";
 import SpeedFader from "./SpeedFader.vue";
 import { smoothPos, smoothTimecode } from "../lib/smooth";
 
 const props = defineProps<{ ch: Channel }>();
+
+// Playlist on air: the entry Next takes.
+const upNext = computed(() => nextEntryOf(props.ch));
+// Marks: the list opens under the MARK button; newest point first.
+const marksOpen = ref(false);
+const marksShown = computed(() => [...state.marks].reverse());
+function clearAll() {
+  if (confirm(`Delete all ${state.marks.length} marks? Every operator shares them.`)) clearMarks();
+}
+function pickMark(m: (typeof state.marks)[number]) {
+  marksOpen.value = false;
+  gotoMark(props.ch.index, m);
+}
 const SPEEDS = [0.25, 0.33, 0.5, 0.75, 1];
 
 const active = computed(() => controlIndex.value === props.ch.index);
@@ -113,11 +138,14 @@ function wheel(e: WheelEvent) {
       <span class="letter">{{ letter(ch) }}</span><span class="ch-name">{{ ch.label }}</span>
       <span class="mode" :class="mode">{{ MODE_WORD[mode] }}</span>
       <span class="what">
-        <template v-if="playlist && clip"><b>{{ playlist.name }}</b> {{ ch.playlist_index + 1 }}/{{ playlist.entries }} · {{ clip.name }}</template>
+        <template v-if="playlist && clip"><b>{{ playlist.name }}</b> {{ ch.playlist_index >= 0 ? ch.playlist_index + 1 : "–" }}/{{ playlist.entries }} · {{ clip.name }}<template v-if="upNext"> · next {{ upNext.index + 1 }} {{ upNext.clip?.name }}</template></template>
         <template v-else-if="channelClip(ch)"><b>{{ channelClip(ch)!.name }}</b></template>
         <template v-else-if="ch.live">following live</template>
         <template v-else>{{ fmtDur(behind) }} behind live</template>
       </span>
+      <button v-if="upNext" class="b sm hbtn" :title="`Skip ${upNext.index + 1} ${upNext.clip?.name || ''}: playback passes over it (S)`" @click.stop="skipNext(ch.index)">
+        <Icon name="skip" />Skip next
+      </button>
       <button v-if="ch.clip && !ch.live" class="b sm uncue" title="Uncue: let go of the clip, stay here (marks then no longer change it)" @click.stop="uncue(ch.index)">
         <Icon name="eject" />Uncue
       </button>
@@ -125,6 +153,7 @@ function wheel(e: WheelEvent) {
     <div class="mon" :class="`m-${mode}`" @click="takeControl(ch.index)" @wheel.prevent="wheel">
       <Picture :src="`/api/v1/channels/${ch.index}/preview.jpg`" :tile="`ch${ch.index}`" :interval="200" :bump="state.previewBump" :alt="ch.label" />
       <div class="angle">{{ ch.camera }} · {{ cameraLabel(ch.camera) }}</div>
+      <AudioMeter class="vu" :channels="audioChannels" :db="ch.audio_peak_db" />
       <div v-if="ch.black" class="black">BLACK</div>
       <div class="osd">
         <span class="rel">
@@ -154,6 +183,20 @@ function wheel(e: WheelEvent) {
           </button>
           <button class="b" title="Go to IN ([)" aria-label="Go to IN" @click="mark(ch.index, 'goto-in')"><Icon name="goin" /></button>
           <button class="b" title="Go to OUT (])" aria-label="Go to OUT" @click="mark(ch.index, 'goto-out')"><Icon name="goout" /></button>
+          <span class="markgrp">
+            <button class="b markb" title="Mark this point, like a cue point (M) · Shift: go to the newest mark, again: the one before (Shift+M)" @click="$event.shiftKey ? recallMark(ch.index) : addMark(ch.index)"><Icon name="flag" />MARK <kbd>M</kbd></button>
+            <button class="b" title="Previous mark (,)" aria-label="Previous mark" @click="stepMark(ch.index, -1)"><Icon name="left" /></button>
+            <button class="b" title="Next mark (.)" aria-label="Next mark" @click="stepMark(ch.index, 1)"><Icon name="right" /></button>
+            <button class="b" :class="{ open: marksOpen }" :title="`Marks (${state.marks.length})`" aria-label="Marks" @click="marksOpen = !marksOpen"><Icon name="list" /></button>
+            <div v-if="marksOpen" class="marklist" @keydown.esc="marksOpen = false">
+              <div class="mlhead"><b>Marks</b><span class="spacer"></span><button v-if="state.marks.length" class="b sm" @click="clearAll">Clear all</button><button class="b sm" aria-label="Close" @click="marksOpen = false"><Icon name="x" /></button></div>
+              <div v-if="!state.marks.length" class="mlempty">No marks yet. MARK (M) marks the point on air here.</div>
+              <div v-for="m in marksShown" :key="m.id" class="mrow" :class="{ gone: m.tai_ns < oldestNs }" :title="m.tai_ns < oldestNs ? 'No longer in the buffer' : 'Go there'" @click="pickMark(m)">
+                <span class="mn">{{ m.name }}</span><span class="tc">{{ m.tc }}</span><span class="mc">{{ m.camera }} {{ cameraLabel(m.camera) }}</span>
+                <button class="x" title="Delete the mark" aria-label="Delete the mark" @click.stop="deleteMark(m.id)"><Icon name="x" /></button>
+              </div>
+            </div>
+          </span>
         </div>
         <div class="marks">
           IN <b class="tc">{{ ch.has_in ? ch.in_tc : "--:--:--:--" }}</b> OUT <b class="tc">{{ ch.has_out ? ch.out_tc : "--:--:--:--" }}</b>
@@ -166,6 +209,7 @@ function wheel(e: WheelEvent) {
           <button class="b play" :class="{ on: playing }" :title="playing ? 'Pause (Space)' : 'Play (Space)'" :aria-label="playing ? 'Pause' : 'Play'" @click="playPause(ch.index)">
             <Icon :name="playing ? 'pause' : 'play'" fill />
           </button>
+          <button class="b" :disabled="!upNext" :title="upNext ? `Next: cut to ${upNext.index + 1} ${upNext.clip?.name || ''} now (N)` : 'Next: on a playlist, cut to its next entry (N)'" @click="nextEntry(ch.index)"><Icon name="next" fill />NEXT <kbd>N</kbd></button>
           <button class="b livebtn" :class="{ on: ch.live }" title="Back to live (L)" @click="transport(ch.index, 'live')">LIVE <kbd>L</kbd></button>
         </div>
         <span class="tcode tc" title="The channel's timecode">{{ smoothTimecode(ch) }}</span>
@@ -198,7 +242,23 @@ function wheel(e: WheelEvent) {
 @media (pointer: coarse) { .pb :deep(.b) { height: 36px; } .pb kbd { display: none; } }
 .what { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .what b { color: var(--text); font-weight: 600; }
-.uncue { margin-left: auto; flex: none; }
+.uncue, .hbtn { flex: none; }
+.ch-head > .b:first-of-type { margin-left: auto; }
+.markgrp { display: inline-flex; gap: inherit; }
+.btns { position: relative; }
+.markb { color: var(--cue); }
+.b.open { border-color: var(--accent); color: var(--accent); }
+.marklist { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20; width: 300px; max-width: 100%; max-height: 320px; overflow-y: auto; background: var(--panel); border: 1px solid var(--border2); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.5); padding: 6px; font-size: 12px; }
+.mlhead { display: flex; align-items: center; gap: 6px; padding: 2px 2px 6px; }
+.mlhead .spacer { flex: 1; }
+.mlempty { color: var(--muted); padding: 6px; }
+.mrow { display: grid; grid-template-columns: 1fr auto auto 24px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.mrow:hover { background: var(--panel2); }
+.mrow.gone { opacity: .45; }
+.mn { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc { color: var(--muted); white-space: nowrap; }
+.mrow .x { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; color: var(--muted); }
+.mrow .x:hover { color: var(--text); border-color: var(--border2); }
 /* The mode word: where the operator looks for the state, in the state's colour. */
 .mode { flex: none; box-sizing: border-box; min-width: 62px; text-align: center; font: 800 11px var(--mono); letter-spacing: .06em; padding: 2px 7px; border-radius: 3px; border: 1px solid var(--border2); color: var(--muted); }
 .mode.live { color: var(--text); }
@@ -223,6 +283,8 @@ function wheel(e: WheelEvent) {
 .mon { position: relative; background: #000; min-height: 0; cursor: pointer; aspect-ratio: 16 / 9; width: 100%; max-height: 52dvh; container-type: inline-size; }
 .angle { position: absolute; left: 12px; top: 8px; font-weight: 700; font-size: clamp(12px, 2cqi, 15px); color: #fff; text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.8); pointer-events: none; }
 .black { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 800; letter-spacing: .1em; color: var(--muted); }
+/* Low on the right, above the OSD line (as on a replay server's OSD). */
+.vu { right: 12px; bottom: calc(clamp(14px, 2.6cqi, 20px) * 1.2 + 16px); height: 24%; }
 .osd { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding: 6px 12px; pointer-events: none; text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.8); }
 .osd .speed { font-size: clamp(14px, 2.6cqi, 20px); font-weight: 700; opacity: .85; line-height: 1.2; height: 1.2em; min-width: 4.5ch; text-align: right; flex: none; overflow: hidden; }
 /* The loaded clip: small and half transparent, so the picture stays the subject. */

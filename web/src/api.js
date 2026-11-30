@@ -92,12 +92,13 @@ export function transitionPreset(entry) {
 }
 /** The default aux track of a playlist (the server's defaults). */
 export const AUX_DEFAULTS = { source: "", level_db: 0, loop: true, fade_out_frames: 50, duck_db: -12, attack_ms: 200, release_ms: 500 };
-/** The transition fields an editor keeps per entry, from a playlist answer. */
+/** The transition fields (and skip) an editor keeps per entry, from a playlist answer. */
 export const entryTransition = (e) => ({
   transition: e.transition || "cut",
   transition_frames: e.transition_frames || 0,
   audio_frames: e.audio_frames ?? -1,
   own_audio: e.own_audio ?? true,
+  skip: e.skip ?? false,
 });
 
 export const MOTION_MODES = [

@@ -219,7 +219,7 @@ std::string playlistJson(Catalog::Playlist const& playlist, std::vector<ClipRef>
         auto const& entry = playlist.entries[i];
         for (auto const& clip : clips)
         {
-            if (clip.id == entry.clipId)
+            if (clip.id == entry.clipId && !entry.skip)
             {
                 double const speed = std::fabs(entry.speed);
                 double const length = static_cast<double>(clip.outNs > clip.inNs ? clip.outNs - clip.inNs : 0) / (speed > 0.001 ? speed : 1.0);
@@ -453,9 +453,17 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         {
             engine.uncue(channel);
         }
+        else if (command == "next")
+        {
+            std::string problem;
+            if (!engine.nextEntry(channel, problem))
+            {
+                return error(409, problem);
+            }
+        }
         else
         {
-            return error(400, "command must be play, pause, stop, live or uncue");
+            return error(400, "command must be play, pause, stop, live, uncue or next");
         }
     }
     else if (action == "speed")
@@ -1095,6 +1103,83 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             engine.setTagList(list);
         }
         return answer();
+    }
+    // Marks (SPECIFICATION.md §7): {"channel": n} marks the channel's position, {"tai_ns", "camera"} a given point.
+    if (path == "/api/v1/marks")
+    {
+        if (method == "GET")
+        {
+            std::string out = "[";
+            for (auto const& mark : engine.marks())
+            {
+                out += (out.size() > 1 ? "," : "") + engine.markJson(mark);
+            }
+            return json(200, out + "]");
+        }
+        if (method == "POST")
+        {
+            std::string name;
+            fields.string("name", name);
+            std::int64_t channel = 0;
+            std::uint64_t tai = 0;
+            std::int64_t camera = 0;
+            Engine::Mark mark;
+            if (fields.integer("channel", channel))
+            {
+                mark = engine.addMark(static_cast<int>(channel), name);
+                if (mark.id.empty())
+                {
+                    return error(404, "unknown channel");
+                }
+            }
+            else if (fields.unsignedInt("tai_ns", tai) && fields.integer("camera", camera))
+            {
+                mark = engine.addMarkAt(tai, static_cast<int>(camera), name);
+                if (mark.id.empty())
+                {
+                    return error(400, "unknown camera");
+                }
+            }
+            else
+            {
+                return error(400, fields.error().empty() ? "channel, or tai_ns and camera, is required" : fields.error());
+            }
+            return json(201, engine.markJson(mark));
+        }
+        if (method == "DELETE")
+        {
+            engine.clearMarks();
+            return json(200, "{\"deleted\":true}");
+        }
+        return error(405, "method not allowed");
+    }
+    if (path.rfind("/api/v1/marks/", 0) == 0)
+    {
+        auto const id = pathId(path, "/api/v1/marks/");
+        if (method == "PUT" || method == "PATCH")
+        {
+            std::string name;
+            if (!fields.string("name", name))
+            {
+                return missing(fields, "name");
+            }
+            if (!engine.renameMark(id, name))
+            {
+                return error(404, "unknown mark");
+            }
+            for (auto const& mark : engine.marks())
+            {
+                if (mark.id == id)
+                {
+                    return json(200, engine.markJson(mark));
+                }
+            }
+        }
+        if (method == "DELETE")
+        {
+            return engine.deleteMark(id) ? json(200, "{\"deleted\":true}") : error(404, "unknown mark");
+        }
+        return error(405, "method not allowed");
     }
     if (path == "/api/v1/audio" && method == "GET")
     {

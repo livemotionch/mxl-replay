@@ -5,8 +5,9 @@
 import { computed } from "vue";
 import { fmtBytes } from "../lib/api";
 import { connectXTouch, disconnectXTouch, xtouch } from "../lib/xtouch";
-import { cameras, control, editedClip, letter, myChannels, newestNs, oldestNs, onAir, operator, setAngle, setFaderMax, state } from "../lib/store";
+import { audioChannels, cameras, control, editedClip, letter, myChannels, newestNs, oldestNs, onAir, operator, setAngle, setFaderMax, state } from "../lib/store";
 import { useSyncedFrames } from "../lib/synced";
+import AudioMeter from "./AudioMeter.vue";
 import Icon from "./Icon.vue";
 import { smoothTimecode } from "../lib/smooth";
 import Picture from "./Picture.vue";
@@ -65,6 +66,7 @@ const onCam = (cam: number) => myChannels.value.filter((c) => c.camera === cam);
           <span v-else class="noframe">NO FRAME</span>
         </template>
         <Picture v-else :src="`/api/v1/cameras/${cam.index}/preview.jpg`" :tile="`cam${cam.index}`" :interval="500" :alt="cam.label" />
+        <AudioMeter class="vu" small :channels="audioChannels" :db="cam.audio_peak_db" />
         <span class="tag">
           <b v-for="c in onCam(cam.index)" :key="c.index" :class="{ act: control?.index === c.index, air: onAir(c) }">{{ letter(c) }}</b>
         </span>
@@ -103,6 +105,7 @@ const onCam = (cam: number) => myChannels.value.filter((c) => c.camera === cam);
 .cam.sel { border-color: var(--accent); }
 .pic { position: relative; width: 100%; aspect-ratio: 16 / 9; display: grid; place-items: center; }
 .pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vu { right: 5px; bottom: 5px; height: 36%; }
 .noframe { color: var(--muted); font-size: 11px; font-weight: 700; }
 .lbl { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 6px; background: var(--panel2); min-width: 0; }
 .lbl .num { font: 700 12px var(--mono); background: var(--chip); border: 1px solid var(--border2); border-radius: 3px; padding: 0 5px; }

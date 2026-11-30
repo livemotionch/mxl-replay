@@ -9,11 +9,15 @@
 //   ◀◀ / ▶▶               spool back / forward; again: the next of 3 speeds (2×, 5×, 10×); Play, Stop or the wheel end it
 //   Fader bank ◀ ▶        previous / next camera                     Channel ◀ ▶     control A / B
 //   Marker / Nudge        mark IN / OUT                              F1–F6           camera 1–6
+//   Cycle                 MARK (a cue point); shift: go to the newest mark, again the one before
+//   Drop / Replace        previous / next mark
+//   Click                 Next playlist entry now                    Solo            skip the next entry
 //   REC (top, held)       shift: F1–F6 are cameras 7–12
 //
 // Shown on the device: the scribble strip (channel, speed or spool, camera and step, or what a button just did; red
 // when on air), the timecode display (the channel's timecode), and the LEDs (shift, Play, Record when live, the
-// camera's F key, the spool key, Marker / Nudge with IN / OUT set, Scrub when the step is not one frame).
+// camera's F key, the spool key, Marker / Nudge with IN / OUT set, Scrub when the step is not one frame, Cycle with a
+// mark in the buffer, Click and Solo when the channel's playlist has a next entry).
 //
 // The X-Touch One is one strip of an 8-strip Mackie console, and Channel ◀ ▶ moves it along them: the device sends
 // that strip's SELECT (0x18 strip 1, 0x19 strip 2, …), and from then on the fader on MIDI channel n, touch 0x68+n and
@@ -25,18 +29,25 @@
 // secure context (https or localhost) and Chrome, Edge or Firefox.
 import { reactive, watch } from "vue";
 import {
+  addMark,
   cameras,
   control,
   cueClip,
   faderSpeed,
   mark,
   myChannels,
+  nextEntry,
+  nextEntryOf,
+  oldestNs,
   onAir,
+  recallMark,
   playPause,
   scrubFrames,
   scrubSeconds,
   setAngle,
+  skipNext,
   state,
+  stepMark,
   takeControl,
   toast,
   transport,
@@ -50,6 +61,11 @@ const N = {
   f1: 0x36, // F1–F6: 0x36–0x3b
   marker: 0x54,
   nudge: 0x55,
+  cycle: 0x56,
+  drop: 0x57,
+  replace: 0x58,
+  click: 0x59,
+  solo: 0x5a,
   rewind: 0x5b,
   forward: 0x5c,
   stop: 0x5d,
@@ -192,6 +208,10 @@ function refresh() {
   led(N.scrub, xtouch.step > 0);
   led(N.marker, !!c?.has_in);
   led(N.nudge, !!c?.has_out);
+  led(N.cycle, state.marks.some((m) => m.tai_ns >= oldestNs.value));
+  const upNext = !!c && !!nextEntryOf(c);
+  led(N.click, upNext);
+  led(N.solo, upNext);
   // No SELECT LEDs: the X-Touch One keeps its own lit.
   led(N.rewind, xtouch.spoolDir < 0);
   led(N.forward, xtouch.spoolDir > 0);
@@ -212,7 +232,7 @@ function refresh() {
 watch(
   () => {
     const c = control.value;
-    return c && [c.index, c.live, c.playing, c.target_speed, c.camera, c.timecode, c.has_in, c.has_out, c.shot, c.tally, state.faderMax];
+    return c && [c.index, c.live, c.playing, c.target_speed, c.camera, c.timecode, c.has_in, c.has_out, c.shot, c.tally, state.faderMax, c.playlist, c.playlist_next, state.marks.length];
   },
   refresh,
   { deep: true },
@@ -310,6 +330,31 @@ function button(note: number) {
     case N.nudge:
       say("OUT");
       return mark(c.index, "out");
+    case N.cycle:
+      if (xtouch.shift) {
+        stopSpool();
+        say("GO MARK");
+        return recallMark(c.index);
+      }
+      say("MARK");
+      return addMark(c.index);
+    case N.drop:
+      stopSpool();
+      say("< MARK");
+      return stepMark(c.index, -1);
+    case N.replace:
+      stopSpool();
+      say("MARK >");
+      return stepMark(c.index, 1);
+    case N.click:
+      stopSpool();
+      if (!nextEntryOf(c)) return say("NO NEXT");
+      say("NEXT");
+      return nextEntry(c.index);
+    case N.solo:
+      if (!nextEntryOf(c)) return say("NO NEXT");
+      say("SKIP");
+      return skipNext(c.index);
     case N.left:
       return selectClip(-1);
     case N.right:

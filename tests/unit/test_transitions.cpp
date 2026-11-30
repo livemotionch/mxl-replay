@@ -47,7 +47,7 @@ HttpResponse request(Engine& engine, std::string method, std::string path, std::
 
 // One camera, 64×32p50, `CH1_MOTION=repeat`: frames 0–29 grey 200 with audio at 0.5, frames 30–59 grey 800 with
 // audio at −0.25 (both channels). `reopen`: the same directory again, as after a restart (nothing ingested).
-std::unique_ptr<Engine> twoToneEngine(std::filesystem::path const& dir, bool reopen = false)
+std::unique_ptr<Engine> twoToneEngine(std::filesystem::path const& dir, bool reopen = false, std::string const& audioChannels = "2")
 {
     if (!reopen)
     {
@@ -56,7 +56,7 @@ std::unique_ptr<Engine> twoToneEngine(std::filesystem::path const& dir, bool reo
     auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
                                        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
                                        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"},
-                                       {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+                                       {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"REPLAY_AUDIO_CHANNELS", audioChannels}},
         {});
     auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
     engine->openBuffer();
@@ -651,6 +651,99 @@ TEST_CASE("a clip's audio as the aux track loops with edge fades and pauses with
     out += kPeriod;
     CHECK(std::all_of(paused.audio.begin(), paused.audio.end(), [](float s) { return s == 0.F; }));
     CHECK(engine->statusJson().find("\"aux\":null") != std::string::npos);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("audio meters: the peak of the last grains per channel in dBFS, the floor when silent or stale")
+{
+    PeakMeter meter;
+    CHECK(meter.peakDb(4).empty());
+    meter.feed({0.5f, -0.25f, 0.1f, 0.f}, 2);
+    auto db = meter.peakDb(4);
+    REQUIRE(db.size() == 2);
+    CHECK(db[0] == doctest::Approx(-6.02).epsilon(0.01));
+    CHECK(db[1] == doctest::Approx(-12.04).epsilon(0.01));
+    // As many as the grain has; another layout starts again.
+    meter.feed({0.1f, 0.1f, 1.f, 0.1f, 0.1f, 1.f}, 3);
+    db = meter.peakDb(4);
+    REQUIRE(db.size() == 3);
+    CHECK(db[0] == doctest::Approx(-20.0));
+    CHECK(db[2] == doctest::Approx(0.0));
+    // The window: a loud grain counts for `grains` grains, then falls out.
+    meter.clear();
+    meter.feed({1.f, 1.f}, 2);
+    for (int i = 0; i < 3; ++i)
+    {
+        meter.feed({0.f, 0.f}, 2);
+    }
+    CHECK(meter.peakDb(4)[0] == doctest::Approx(0.0));
+    CHECK(meter.peakDb(3)[0] == PeakMeter::kFloorDb);
+    CHECK(meterGrains(40000000) == 4);
+    CHECK(meterGrains(20000000) == 8);
+    CHECK(meterGrains(1000000) == PeakMeter::kGrains);
+
+    // In the status: a camera's input and a channel's output.
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-meters";
+    auto engine = twoToneEngine(dir);
+    engine->ingestAudio(1, at(300), std::vector<float>(1920 * 2, 0.5f), 2);
+    auto const status = engine->statusJson();
+    CHECK(status.find("\"audio_state\":\"\",\"audio_peak_db\":[-6,-6]") != std::string::npos);
+    CHECK(status.find("\"audio_peak_db\":[-100,-100]}") != std::string::npos);
+    CHECK(status.find("\"audio_channels\":2") != std::string::npos);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("REPLAY_AUDIO_CHANNELS: recorded, played and metered with that many channels; older recordings fit in")
+{
+    // Remapping: more are silent, fewer dropped, mono fills a pair, one output channel is the pair's mean.
+    CHECK(remapChannels({1.f, 2.f, 3.f, 4.f}, 2, 4) == std::vector<float>{1.f, 2.f, 0.f, 0.f, 3.f, 4.f, 0.f, 0.f});
+    CHECK(remapChannels({1.f, 2.f, 3.f, 4.f, 5.f, 6.f}, 3, 2) == std::vector<float>{1.f, 2.f, 4.f, 5.f});
+    CHECK(remapChannels({1.f, 2.f}, 1, 4) == std::vector<float>{1.f, 1.f, 0.f, 0.f, 2.f, 2.f, 0.f, 0.f});
+    CHECK(remapChannels({1.f, 3.f}, 2, 1) == std::vector<float>{2.f});
+    CHECK(storedAudioChannels(1920 * 2, 1920) == 2);
+    CHECK(storedAudioChannels(1601 * 8, 1601.6) == 8);
+    CHECK(storedAudioChannels(1602 * 3, 1601.6) == 3);
+    CHECK(storedAudioChannels(0, 1920) == 0);
+    CHECK_THROWS(loadConfig({{"REPLAY_AUDIO_CHANNELS", "17"}, {"HOST_ID", "ci"}}, {}));
+
+    // 4 channels: a stereo input is stored as 4 (3 and 4 silent), and a clip plays all 4.
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-audio-channels";
+    auto engine = twoToneEngine(dir, false, "4");
+    auto const clip = clipOf(*engine, 10, 20);
+    auto const play = [&](Engine& e, std::string const& id) {
+        auto const list = e.createPlaylist("x", {PlaylistEntry{id, 1, EndAction::Freeze, true}});
+        e.playPlaylist(1, list);
+        RenderedFrame frame;
+        std::uint64_t out = at(400);
+        for (int i = 0; i < 4; ++i, out += kPeriod)
+        {
+            frame = e.render(1, out);
+        }
+        return frame.audio;
+    };
+    auto audio = play(*engine, clip);
+    REQUIRE(audio.size() == 960 * 4);
+    CHECK(audio[0] == doctest::Approx(0.5F));
+    CHECK(audio[1] == doctest::Approx(0.5F));
+    CHECK(audio[2] == 0.F);
+    CHECK(audio[3] == 0.F);
+    CHECK(engine->statusJson().find("\"audio_peak_db\":[-6,-6,-100,-100]}") != std::string::npos);
+    // The same recording after a restart with 6 channels: its frames keep their 4, the output has 6.
+    engine.reset();
+    engine = twoToneEngine(dir, true, "6");
+    audio = play(*engine, clip);
+    REQUIRE(audio.size() == 960 * 6);
+    CHECK(audio[0] == doctest::Approx(0.5F));
+    CHECK(audio[4] == 0.F);
+    CHECK(audio[6] == doctest::Approx(0.5F));
+    // And with 1: the mean of the pair.
+    engine.reset();
+    engine = twoToneEngine(dir, true, "1");
+    audio = play(*engine, clip);
+    REQUIRE(audio.size() == 960);
+    CHECK(audio[0] == doctest::Approx(0.5F));
     engine.reset();
     std::filesystem::remove_all(dir);
 }

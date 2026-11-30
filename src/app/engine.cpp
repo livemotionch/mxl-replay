@@ -169,12 +169,18 @@ Catalog::Playlist findPlaylist(Catalog const& catalog, std::string const& id)
     return {};
 }
 
-// The first entry of the playlist whose clip still exists; -1 when there is none.
+// The clip an entry plays through: none when it is skipped or its clip was deleted.
+ClipRef entryClip(Catalog const& catalog, PlaylistEntry const& entry)
+{
+    return entry.skip ? ClipRef{} : catalog.clip(entry.clipId);
+}
+
+// The first entry of the playlist that plays (not skipped, its clip still exists); -1 when there is none.
 int firstPlayable(Catalog const& catalog, Catalog::Playlist const& playlist, ClipRef& clip)
 {
     for (std::size_t i = 0; i < playlist.entries.size(); ++i)
     {
-        clip = catalog.clip(playlist.entries[i].clipId);
+        clip = entryClip(catalog, playlist.entries[i]);
         if (!clip.id.empty())
         {
             return static_cast<int>(i);
@@ -768,6 +774,16 @@ void Engine::ingestVideo(int camera, int phase, std::uint64_t taiNs, Frame10 fra
     }
 }
 
+double Engine::samplesPerFrame() const
+{
+    return 48000.0 * static_cast<double>(config_.format.rateDen) / static_cast<double>(config_.format.rateNum);
+}
+
+std::vector<float> Engine::fitStoredAudio(std::vector<float> const& stored) const
+{
+    return remapChannels(stored, storedAudioChannels(stored.size(), samplesPerFrame()), config_.audioChannels);
+}
+
 void Engine::ingestAudio(int camera, std::uint64_t taiNs, std::vector<float> audio, int channels)
 {
     (void)taiNs;
@@ -777,7 +793,14 @@ void Engine::ingestAudio(int camera, std::uint64_t taiNs, std::vector<float> aud
         return;
     }
     auto& runtime = cameras_[static_cast<std::size_t>(camera - 1)];
-    runtime.audioChannels = channels;
+    // Stored with REPLAY_AUDIO_CHANNELS channels, whatever the reader gave.
+    if (channels != config_.audioChannels && !audio.empty())
+    {
+        audio = remapChannels(audio, channels, config_.audioChannels);
+    }
+    runtime.audioChannels = config_.audioChannels;
+    runtime.meter.feed(audio, config_.audioChannels);
+    runtime.meterNs = taiNowNs();
     runtime.audio = std::move(audio);
 }
 
@@ -946,7 +969,8 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     bool const still = !runtime.liveMode && (!runtime.scheduler.playing || runtime.black || speed <= 0.01);
     // A playlist entry whose own audio is off is silent too (its aux track plays, 1.6.0).
     bool const silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
-    std::vector<float> pcm(static_cast<std::size_t>(samples) * 2, 0.f);
+    auto const ac = config_.audioChannels;
+    std::vector<float> pcm(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
     if (auto const* ring = ringOf(audioCamera))
     {
         // Audio is stored with the frames on house times (phase 1 of an HFR camera).
@@ -960,7 +984,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         }
         runtime.audioNs = at;
         lock.unlock();
-        auto audio = ring->findNearestAudio(at);
+        auto audio = fitStoredAudio(ring->findNearestAudio(at));
         lock.lock();
         if (!audio.empty())
         {
@@ -972,13 +996,13 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     {
         if (cfg.audio == AudioMode::Stretch)
         {
-            pcm = timeStretch(pcm, 2, speed).samples;
-            pcm.resize(static_cast<std::size_t>(samples) * 2, 0.f);
+            pcm = timeStretch(pcm, ac, speed).samples;
+            pcm.resize(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
         }
         else if (cfg.audio == AudioMode::Follow)
         {
-            pcm = resampleLinear(pcm, 2, speed);
-            pcm.resize(static_cast<std::size_t>(samples) * 2, 0.f);
+            pcm = resampleLinear(pcm, ac, speed);
+            pcm.resize(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
         }
     }
     // Two-grain fades: out into silence, in when the channel plays (or goes live) again.
@@ -1021,7 +1045,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             }
             mix.audioNs = at;
             lock.unlock();
-            auto audio = ring->findNearestAudio(at);
+            auto audio = fitStoredAudio(ring->findNearestAudio(at));
             lock.lock();
             if (!audio.empty())
             {
@@ -1030,12 +1054,12 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             }
             if (outSpeed < 0.999 && mix.audio == AudioMode::Stretch)
             {
-                outPcm = timeStretch(outPcm, 2, outSpeed).samples;
+                outPcm = timeStretch(outPcm, ac, outSpeed).samples;
                 outPcm.resize(pcm.size(), 0.f);
             }
             else if (outSpeed < 0.999 && mix.audio == AudioMode::Follow)
             {
-                outPcm = resampleLinear(outPcm, 2, outSpeed);
+                outPcm = resampleLinear(outPcm, ac, outSpeed);
                 outPcm.resize(pcm.size(), 0.f);
             }
         }
@@ -1043,17 +1067,22 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         {
             applyMuteFade(outPcm, 0, 1);
         }
-        std::size_t const frames = pcm.size() / 2;
+        auto const step = static_cast<std::size_t>(ac);
+        std::size_t const frames = pcm.size() / step;
         for (std::size_t i = 0; i < frames; ++i)
         {
             auto const gains = still ? CrossfadeGains{1.f, 1.f} : crossfadeGains(mix.audioSamples + static_cast<std::int64_t>(i), mix.audioTotal);
-            pcm[2 * i] = pcm[2 * i] * gains.in + outPcm[2 * i] * gains.out;
-            pcm[2 * i + 1] = pcm[2 * i + 1] * gains.in + outPcm[2 * i + 1] * gains.out;
+            for (std::size_t c = 0; c < step; ++c)
+            {
+                pcm[step * i + c] = pcm[step * i + c] * gains.in + outPcm[step * i + c] * gains.out;
+            }
         }
         mix.audioSamples = still ? mix.audioTotal : mix.audioSamples + static_cast<std::int64_t>(frames);
         outgoingAudible = !outMuted;
     }
     mixAux(channel, lock, pcm, still, !silent || outgoingAudible, outputTaiNs);
+    runtime.meter.feed(pcm, ac);
+    runtime.meterNs = taiNowNs();
     if (audioReady)
     {
         lock.unlock();
@@ -1710,7 +1739,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
         std::vector<bool> present;
         for (auto const& item : list.entries)
         {
-            present.push_back(!catalog_.clip(item.clipId).id.empty());
+            present.push_back(!entryClip(catalog_, item).id.empty());
         }
         int const next = idleNext(present, runtime.playlistIndex);
         if (next >= 0)
@@ -1718,10 +1747,22 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
             plan.action = EndAction::Next;
             plan.idleNext = true;
             plan.next = next;
-            plan.nextClip = catalog_.clip(list.entries[static_cast<std::size_t>(next)].clipId);
+            plan.nextClip = entryClip(catalog_, list.entries[static_cast<std::size_t>(next)]);
             plan.autoAdvance = true;
             return plan;
         }
+    }
+    // The playing entry was removed: the entry now in its place follows, and plays on.
+    if (runtime.entryGone && !list.id.empty())
+    {
+        plan.action = EndAction::Next;
+        plan.autoAdvance = true;
+        plan.next = nextPlayable(list, runtime.playlistIndex, list.loop);
+        if (plan.next >= 0)
+        {
+            plan.nextClip = entryClip(catalog_, list.entries[static_cast<std::size_t>(plan.next)]);
+        }
+        return plan;
     }
     // A playlist entry has its own end action and auto-advance.
     PlaylistEntry const* entry = nullptr;
@@ -1741,7 +1782,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
     if (entry != nullptr && list.loop && (action == EndAction::Freeze || action == EndAction::Black))
     {
         int later = playlistNext(list.entries, runtime.playlistIndex);
-        while (later >= 0 && catalog_.clip(list.entries[static_cast<std::size_t>(later)].clipId).id.empty())
+        while (later >= 0 && entryClip(catalog_, list.entries[static_cast<std::size_t>(later)]).id.empty())
         {
             later = playlistNext(list.entries, later);
         }
@@ -1759,7 +1800,7 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
         plan.autoAdvance = entry->autoAdvance || wraps;
         int next = playlistNext(list.entries, runtime.playlistIndex);
         ClipRef nextClip;
-        while (next >= 0 && (nextClip = catalog_.clip(list.entries[static_cast<std::size_t>(next)].clipId)).id.empty())
+        while (next >= 0 && (nextClip = entryClip(catalog_, list.entries[static_cast<std::size_t>(next)])).id.empty())
         {
             next = playlistNext(list.entries, next);
         }
@@ -2666,6 +2707,7 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
     runtime.idle = false;
     runtime.mix.active = false;
     runtime.ownAudio = entry == nullptr || entry->ownAudio;
+    runtime.entryGone = false;
     runtime.clipId = clip.id;
     runtime.hasIn = true;
     runtime.hasOut = true;
@@ -2812,10 +2854,26 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
                 best = i;
             }
         }
-        runtime.playlistIndex = best >= 0 ? best : std::min(runtime.playlistIndex, size - 1);
-        if (runtime.playlistIndex < 0)
+        if (best >= 0)
         {
+            runtime.playlistIndex = best;
+            runtime.entryGone = false;
+        }
+        else if (size == 0)
+        {
+            runtime.playlistIndex = -1;
             runtime.playlistId.clear();
+            runtime.entryGone = false;
+        }
+        else if (!runtime.entryGone)
+        {
+            // The playing entry was removed: it plays on to its OUT, then the entry now in its place.
+            runtime.entryGone = true;
+            runtime.playlistIndex = std::min(runtime.playlistIndex, size) - 1;
+        }
+        else
+        {
+            runtime.playlistIndex = std::min(runtime.playlistIndex, size - 1);
         }
     }
     return true;
@@ -2903,6 +2961,222 @@ bool Engine::playPlaylist(int channel, std::string const& id, bool play, int fro
     runtime.shot.clipId = id;
     runtime.shot.state = play ? ShotState::Playing : ShotState::Cued;
     return true;
+}
+
+int Engine::nextPlayable(Catalog::Playlist const& list, int index, bool wrap) const
+{
+    int const size = static_cast<int>(list.entries.size());
+    for (int step = 1; step <= size; ++step)
+    {
+        int const i = index + step;
+        if (i >= size && !wrap)
+        {
+            return -1;
+        }
+        int const at = ((i % size) + size) % size;
+        if (!entryClip(catalog_, list.entries[static_cast<std::size_t>(at)]).id.empty())
+        {
+            return at;
+        }
+    }
+    return -1;
+}
+
+bool Engine::nextEntry(int channel, std::string& error)
+{
+    std::lock_guard lock{mutex_};
+    if (channel < 1 || channel > static_cast<int>(channels_.size()))
+    {
+        error = "unknown channel";
+        return false;
+    }
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto const list = runtime.liveMode || runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
+    if (list.id.empty())
+    {
+        error = "the channel is not on a playlist";
+        return false;
+    }
+    int const next = nextPlayable(list, runtime.playlistIndex, list.loop || runtime.idle);
+    if (next < 0)
+    {
+        error = "no entry after this one";
+        return false;
+    }
+    bool const playing = runtime.scheduler.playing;
+    bool const idle = runtime.idle;
+    auto const& entry = list.entries[static_cast<std::size_t>(next)];
+    runtime.playlistIndex = next;
+    cueClip(channel, entryClip(catalog_, entry), &entry);
+    runtime.idle = idle;
+    runtime.scheduler.playing = playing;
+    runtime.shot.state = playing ? ShotState::Playing : ShotState::Cued;
+    return true;
+}
+
+namespace
+{
+constexpr char const* kMarksKey = "marks";
+} // namespace
+
+std::vector<Engine::Mark> Engine::storedMarks() const
+{
+    std::vector<Mark> out;
+    Json doc;
+    if (!parseJson(catalog_.state(kMarksKey), doc) || doc.kind != Json::Kind::Array)
+    {
+        return out;
+    }
+    for (auto const& item : doc.items)
+    {
+        Mark mark;
+        auto const text = [&](char const* key) {
+            auto const* field = item.get(key);
+            return field != nullptr ? jsonText(*field).value_or("") : std::string{};
+        };
+        auto const number = [&](char const* key) {
+            auto const* field = item.get(key);
+            return field != nullptr ? jsonUnsigned(*field).value_or(0) : std::uint64_t{0};
+        };
+        mark.id = text("id");
+        mark.name = text("name");
+        mark.taiNs = number("tai_ns");
+        mark.camera = static_cast<int>(number("camera"));
+        mark.channel = static_cast<int>(number("channel"));
+        mark.createdNs = number("created_ns");
+        if (!mark.id.empty())
+        {
+            out.push_back(mark);
+        }
+    }
+    return out;
+}
+
+void Engine::storeMarks(std::vector<Mark> const& marks)
+{
+    std::ostringstream out;
+    out << '[';
+    for (std::size_t i = 0; i < marks.size(); ++i)
+    {
+        auto const& m = marks[i];
+        out << (i > 0 ? "," : "") << "{\"id\":" << jsonString(m.id) << ",\"name\":" << jsonString(m.name) << ",\"tai_ns\":" << m.taiNs
+            << ",\"camera\":" << m.camera << ",\"channel\":" << m.channel << ",\"created_ns\":" << m.createdNs << '}';
+    }
+    out << ']';
+    catalog_.setState(kMarksKey, out.str());
+}
+
+Engine::Mark Engine::addMarkAt(std::uint64_t taiNs, int camera, std::string const& name)
+{
+    std::lock_guard lock{mutex_};
+    if (ringOf(camera) == nullptr)
+    {
+        return {};
+    }
+    auto marks = storedMarks();
+    int serial = 0;
+    for (auto const& m : marks)
+    {
+        if (m.id.rfind("mark-", 0) == 0)
+        {
+            serial = std::max(serial, std::atoi(m.id.c_str() + 5));
+        }
+    }
+    Mark mark;
+    mark.id = "mark-" + std::to_string(serial + 1);
+    mark.name = name.empty() ? "M" + std::to_string(serial + 1) : name.substr(0, 60);
+    mark.taiNs = taiNs;
+    mark.camera = camera;
+    mark.createdNs = taiNowNs();
+    marks.push_back(mark);
+    if (marks.size() > kMaxMarks)
+    {
+        marks.erase(marks.begin(), marks.begin() + static_cast<std::ptrdiff_t>(marks.size() - kMaxMarks));
+    }
+    storeMarks(marks);
+    return mark;
+}
+
+Engine::Mark Engine::addMark(int channel, std::string const& name)
+{
+    std::uint64_t taiNs = 0;
+    int camera = 0;
+    {
+        std::lock_guard lock{mutex_};
+        if (channel < 1 || channel > static_cast<int>(channels_.size()))
+        {
+            return {};
+        }
+        auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+        taiNs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+        camera = runtime.scheduler.camera;
+    }
+    auto mark = addMarkAt(taiNs, camera, name);
+    if (!mark.id.empty())
+    {
+        std::lock_guard lock{mutex_};
+        auto marks = storedMarks();
+        for (auto& m : marks)
+        {
+            if (m.id == mark.id)
+            {
+                m.channel = mark.channel = channel;
+            }
+        }
+        storeMarks(marks);
+    }
+    return mark;
+}
+
+std::vector<Engine::Mark> Engine::marks() const
+{
+    std::lock_guard lock{mutex_};
+    return storedMarks();
+}
+
+bool Engine::renameMark(std::string const& id, std::string const& name)
+{
+    std::lock_guard lock{mutex_};
+    auto marks = storedMarks();
+    for (auto& m : marks)
+    {
+        if (m.id == id)
+        {
+            m.name = name.substr(0, 60);
+            storeMarks(marks);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Engine::deleteMark(std::string const& id)
+{
+    std::lock_guard lock{mutex_};
+    auto marks = storedMarks();
+    auto const before = marks.size();
+    std::erase_if(marks, [&](Mark const& m) { return m.id == id; });
+    if (marks.size() == before)
+    {
+        return false;
+    }
+    storeMarks(marks);
+    return true;
+}
+
+void Engine::clearMarks()
+{
+    std::lock_guard lock{mutex_};
+    storeMarks({});
+}
+
+std::string Engine::markJson(Mark const& mark) const
+{
+    std::ostringstream out;
+    out << "{\"id\":" << jsonString(mark.id) << ",\"name\":" << jsonString(mark.name) << ",\"tai_ns\":" << mark.taiNs
+        << ",\"tc\":" << jsonString(formatTimecode(mark.taiNs, config_.format.rateNum, config_.format.rateDen)) << ",\"camera\":" << mark.camera
+        << ",\"channel\":" << mark.channel << ",\"created_ns\":" << mark.createdNs << '}';
+    return out.str();
 }
 
 std::string Engine::upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error)
@@ -3145,10 +3419,11 @@ std::string Engine::exportClip(std::string const& id, std::string& error)
         auto const jpeg = encodeJpeg422(frame, config_.jpegQuality);
         std::ofstream out(dir + "/frame_" + std::to_string(index) + ".jpg", std::ios::binary);
         out.write(reinterpret_cast<char const*>(jpeg.data()), static_cast<std::streamsize>(jpeg.size()));
-        audio.insert(audio.end(), stored->audio.begin(), stored->audio.end());
+        auto const fitted = fitStoredAudio(stored->audio);
+        audio.insert(audio.end(), fitted.begin(), fitted.end());
         ++index;
     }
-    auto const wav = writeWav(audio, 2, 48000);
+    auto const wav = writeWav(audio, config_.audioChannels, 48000);
     std::ofstream wavOut(dir + "/audio.wav", std::ios::binary);
     wavOut.write(reinterpret_cast<char const*>(wav.data()), static_cast<std::streamsize>(wav.size()));
     return dir;
@@ -3822,7 +4097,7 @@ Catalog::Playlist const& Engine::currentPlaylist(int channel)
         runtime.planMaxTransition = 0;
         for (auto const& entry : runtime.plan.entries)
         {
-            auto const clip = catalog_.clip(entry.clipId);
+            auto const clip = entryClip(catalog_, entry);
             runtime.planLengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed));
             runtime.planMaxTransition = std::max(runtime.planMaxTransition, transitionPlan(entry).length());
         }
@@ -3835,7 +4110,7 @@ void Engine::maybeStartTransition(int channel)
 {
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     if (runtime.mix.active || runtime.liveMode || runtime.black || !runtime.scheduler.playing || runtime.playlistId.empty() || runtime.clipId.empty() ||
-        !runtime.hasOut)
+        !runtime.hasOut || runtime.entryGone)
     {
         return;
     }
@@ -3866,7 +4141,7 @@ void Engine::maybeStartTransition(int channel)
         return;
     }
     auto const& entry = list.entries[static_cast<std::size_t>(index)];
-    auto const exists = [&](int i) { return !catalog_.clip(list.entries[static_cast<std::size_t>(i)].clipId).id.empty(); };
+    auto const exists = [&](int i) { return !entryClip(catalog_, list.entries[static_cast<std::size_t>(i)]).id.empty(); };
     // The entry finishClip plays next: the idle playlist plays every entry on; otherwise `next` (or a looped
     // playlist's wrap) with auto-advance.
     int next = -1;
@@ -4016,7 +4291,9 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
     {
         auto const start = until(f);
         auto const size = until(f + 1) - start;
-        auto const audio = ring->findNearestAudio(clip.inNs + static_cast<std::uint64_t>(f) * period);
+        // The aux track is a stereo pair (mixAux puts it on the output's first two channels).
+        auto const stored = ring->findNearestAudio(clip.inNs + static_cast<std::uint64_t>(f) * period);
+        auto const audio = remapChannels(stored, storedAudioChannels(stored.size(), samplesPerFrame()), 2);
         for (auto s = position + done - start; s < size && done < count; ++s, ++done)
         {
             auto const i = static_cast<std::size_t>(s) * 2;
@@ -4070,11 +4347,12 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
         remaining = countdowns(runtime, list, runtime.planLengths, clipLeft);
     }
     auto const fadeNs = static_cast<std::int64_t>(aux.fadeOutFrames) * framePeriodNs(config_.format.rateNum, config_.format.rateDen);
-    auto const frames = static_cast<std::int64_t>(pcm.size() / 2);
+    auto const ac = static_cast<std::size_t>(config_.audioChannels);
+    auto const frames = static_cast<std::int64_t>(pcm.size() / ac);
     auto position = runtime.auxPosition;
     lock.unlock();
     // The samples of this grain, from the source's start again when it loops.
-    std::vector<float> samples(pcm.size(), 0.f);
+    std::vector<float> samples(static_cast<std::size_t>(frames) * 2, 0.f);
     std::vector<std::int64_t> where(static_cast<std::size_t>(frames), -1);
     std::int64_t done = 0;
     while (done < frames && length > 0 && (position < length || aux.loop))
@@ -4109,8 +4387,18 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
         auto const at = where[static_cast<std::size_t>(i)];
         double const edge = at < 0 ? 0.0 : edgeGain(at, length);
         auto const gain = static_cast<float>(level * duckGain * end * edge * rt.auxRun);
-        pcm[static_cast<std::size_t>(2 * i)] += samples[static_cast<std::size_t>(2 * i)] * gain;
-        pcm[static_cast<std::size_t>(2 * i + 1)] += samples[static_cast<std::size_t>(2 * i + 1)] * gain;
+        auto const l = samples[static_cast<std::size_t>(2 * i)] * gain;
+        auto const r = samples[static_cast<std::size_t>(2 * i + 1)] * gain;
+        auto* o = pcm.data() + static_cast<std::size_t>(i) * ac;
+        if (ac == 1)
+        {
+            o[0] += 0.5f * (l + r);
+        }
+        else
+        {
+            o[0] += l;
+            o[1] += r;
+        }
     }
     rt.auxPosition = aux.loop && length > 0 ? position % length : std::min(position, length);
     double const steady = level * duckGain * end;
@@ -4123,7 +4411,7 @@ std::int64_t Engine::countdowns(ChannelRuntime const& channel, Catalog::Playlist
     std::vector<std::int64_t> lengths;
     for (auto const& entry : list.entries)
     {
-        auto const clip = catalog_.clip(entry.clipId);
+        auto const clip = entryClip(catalog_, entry);
         lengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed));
     }
     return countdowns(channel, list, lengths, clipLeft);
@@ -4166,6 +4454,20 @@ std::string Engine::statusJson() const
     auto const tc = [&](std::int64_t ns) {
         return jsonString(formatTimecode(static_cast<std::uint64_t>(std::max<std::int64_t>(0, ns)), config_.format.rateNum, config_.format.rateDen));
     };
+    // Audio meters: the peak of about the last 150 ms per side in dBFS; the floor once no grain came for half a second.
+    auto const grains = meterGrains(period);
+    auto const meterJson = [&](PeakMeter const& meter, std::uint64_t fedNs) {
+        auto db = fedNs != 0 && fedNs + 500000000ull >= now ? meter.peakDb(grains) : std::vector<float>{};
+        db.resize(static_cast<std::size_t>(config_.audioChannels), PeakMeter::kFloorDb);
+        std::ostringstream m;
+        m << '[';
+        for (std::size_t c = 0; c < db.size(); ++c)
+        {
+            m << (c != 0 ? "," : "") << std::round(db[c] * 10) / 10;
+        }
+        m << ']';
+        return m.str();
+    };
     auto const routeState = [&](int camera, int phase, bool video) {
         auto const it = routes_.find(std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase));
         return jsonString(it == routes_.end() ? std::string{} : it->second.state);
@@ -4175,7 +4477,7 @@ std::string Engine::statusJson() const
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
         << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
-        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false")
+        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false") << ",\"audio_channels\":" << config_.audioChannels
         << ",\"cameras\":[";
     for (std::size_t i = 0; i < cameras_.size(); ++i)
     {
@@ -4200,7 +4502,7 @@ std::string Engine::statusJson() const
         {
             out << (phase > 1 ? "," : "") << routeState(cfg.index, phase, true);
         }
-        out << "],\"audio_state\":" << routeState(cfg.index, 1, false) << '}';
+        out << "],\"audio_state\":" << routeState(cfg.index, 1, false) << ",\"audio_peak_db\":" << meterJson(camera.meter, camera.meterNs) << '}';
     }
     out << "],\"channels\":[";
     for (std::size_t i = 0; i < channels_.size(); ++i)
@@ -4223,7 +4525,7 @@ std::string Engine::statusJson() const
             << ",\"tc_mode\":" << jsonString(tcModeName(cfg.timecode)) << ",\"position_tc\":" << tc(channel.scheduler.positionNs)
             << ",\"in_tc\":" << tc(static_cast<std::int64_t>(channel.inNs)) << ",\"out_tc\":" << tc(static_cast<std::int64_t>(channel.outNs))
             << ",\"shot_id\":" << jsonString(channel.shot.clipId) << ",\"playlist\":" << jsonString(channel.playlistId)
-            << ",\"playlist_index\":" << channel.playlistIndex << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
+            << ",\"playlist_index\":" << (channel.entryGone ? -1 : channel.playlistIndex) << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
             << ",\"tsl_lh\":" << channel.tslLh << ",\"tsl_rh\":" << channel.tslRh << ",\"tsl_text_tally\":" << channel.tslText
             << ",\"tally\":" << effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) << ",\"tally_play_ns\":" << channel.tallyPlayNs
             << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false");
@@ -4233,6 +4535,8 @@ std::string Engine::statusJson() const
         bool const onClip = !channel.liveMode && !channel.clipId.empty() && channel.hasOut;
         auto const list = onClip && !channel.playlistId.empty() ? findPlaylist(catalog_, channel.playlistId) : Catalog::Playlist{};
         std::int64_t const listLeft = countdowns(channel, list, clipLeft);
+        // The entry Next (and the end of this one, when it goes on) takes; -1: none.
+        out << ",\"playlist_next\":" << (list.id.empty() ? -1 : nextPlayable(list, channel.playlistIndex, list.loop || channel.idle));
         // A transition into the current entry (1.6.0) and the aux track.
         out << ",\"own_audio\":" << (channel.ownAudio ? "true" : "false") << ",\"transition\":";
         if (channel.mix.active)
@@ -4256,7 +4560,7 @@ std::string Engine::statusJson() const
         }
         auto const nsOrNull = [](std::int64_t ns) { return ns < 0 ? std::string("null") : std::to_string(ns); };
         out << ",\"clip_remaining_ns\":" << nsOrNull(clipLeft) << ",\"playlist_remaining_ns\":" << nsOrNull(listLeft)
-            << ",\"playlist_loop\":" << (list.loop ? "true" : "false") << '}';
+            << ",\"playlist_loop\":" << (list.loop ? "true" : "false") << ",\"audio_peak_db\":" << meterJson(channel.meter, channel.meterNs) << '}';
     }
     out << "],\"preview\":" << previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{}) << '}';
     return out.str();
