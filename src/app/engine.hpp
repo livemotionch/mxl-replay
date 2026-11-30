@@ -150,7 +150,7 @@ public:
     void countDropped(int camera, std::uint64_t grains);
     void ingestAudio(int camera, std::uint64_t taiNs, std::vector<float> audio, int channels);
 
-    // `audioReady` gets the grain's audio (interleaved stereo) before the picture is rendered (1.8.7),
+    // `audioReady` gets the grain's audio (interleaved, REPLAY_AUDIO_CHANNELS channels) before the picture is rendered (1.8.7),
     // without the engine lock; the returned frame holds it too.
     using AudioReady = std::function<void(std::vector<float> const&)>;
     [[nodiscard]] RenderedFrame render(int channel, std::uint64_t outputTaiNs, AudioReady const& audioReady = {});
@@ -263,6 +263,32 @@ public:
     // Plays the playlist from its first clip that exists, or from entry `from` (0-based) when it is one whose
     // clip exists; `play` false cues it there (paused, shot Cued). False when there is nothing to play.
     bool playPlaylist(int channel, std::string const& id, bool play = true, int from = -1);
+    // Next (SPECIFICATION.md §7): a channel on a playlist cuts to its next entry that plays now (skipped entries and
+    // deleted clips passed over; a looped or idle playlist wraps), playing on when it played, else cued there. False
+    // with `error` when the channel is not on a playlist or no entry follows.
+    bool nextEntry(int channel, std::string& error);
+
+    // Marks (SPECIFICATION.md §7): points in the recording, like an EVS cue point, shared by every operator and kept
+    // in the catalog. The newest kMaxMarks are kept.
+    struct Mark
+    {
+        std::string id;
+        std::string name;
+        std::uint64_t taiNs = 0;
+        int camera = 0;
+        int channel = 0; // the channel it was marked on; 0: none
+        std::uint64_t createdNs = 0;
+    };
+    static constexpr std::size_t kMaxMarks = 500;
+    // The channel's position on its camera. Empty id when the channel is unknown.
+    Mark addMark(int channel, std::string const& name);
+    // A given point. Empty id when the camera is unknown.
+    Mark addMarkAt(std::uint64_t taiNs, int camera, std::string const& name);
+    [[nodiscard]] std::vector<Mark> marks() const;
+    bool renameMark(std::string const& id, std::string const& name);
+    bool deleteMark(std::string const& id);
+    void clearMarks();
+    [[nodiscard]] std::string markJson(Mark const& mark) const;
 
     // A clip ("upload-N"), or an audio item ("audio-N") for a file with audio and no video.
     std::string upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error);
@@ -350,6 +376,9 @@ private:
         bool houseOpen = false;
         std::vector<float> audio;
         int audioChannels = 2;
+        // The input's audio level (operator screen meters) and when it last had a grain.
+        PeakMeter meter;
+        std::uint64_t meterNs = 0;
         std::uint64_t recorded = 0;
         std::uint64_t dropped = 0;
         std::uint64_t phaseMissing = 0;
@@ -386,10 +415,16 @@ private:
         std::string clipId;
         std::string playlistId;
         int playlistIndex = -1;
+        // The playing entry was removed from the playlist while it played: the clip plays on to its OUT, then the
+        // entry after `playlistIndex` (the one now in its place) follows. Cleared by the next cue.
+        bool entryGone = false;
         // The audio fade: 0 audible, 2 silent; each grain moves one step (render).
         int fadeFramesLeft = 0;
         // The house time of the audio the last grain read (0: none yet).
         std::uint64_t audioNs = 0;
+        // The output's audio level (operator screen meters) and when it last had a grain.
+        PeakMeter meter;
+        std::uint64_t meterNs = 0;
         Frame10 last;
         // The last output picture, replaced (never written into) each grain: a reader (the multiview, the preview)
         // takes a reference under the lock and reads it without.
@@ -502,6 +537,11 @@ private:
     void finishClip(int channel);
     // What finishClip will do at OUT with the channel on `list` (lock held).
     [[nodiscard]] ClipEnd planClipEnd(ChannelRuntime const& runtime, Catalog::Playlist const& list) const;
+    // The entry that plays after `index` (-1: from the first): not skipped, its clip there; `wrap` starts again at
+    // the first. -1 when none (lock held).
+    [[nodiscard]] int nextPlayable(Catalog::Playlist const& list, int index, bool wrap) const;
+    [[nodiscard]] std::vector<Mark> storedMarks() const;
+    void storeMarks(std::vector<Mark> const& marks);
     // Posts the stored frames the channel needs soon to the loader thread (lock held, no reads).
     void readAhead(int channel);
     // The shotbox countdowns of a channel on `list` (SPECIFICATION.md §8.1): the time to the playlist's end, and to
@@ -520,6 +560,10 @@ private:
     std::vector<float> readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count) const;
     [[nodiscard]] std::int64_t auxLength(std::string const& source) const;
     [[nodiscard]] std::string audioItemPath(std::string const& id) const;
+    // The 48 kHz samples of one house frame (1920 at 25p, 1601.6 at 29.97).
+    [[nodiscard]] double samplesPerFrame() const;
+    // A stored frame's audio with REPLAY_AUDIO_CHANNELS channels (frames keep the channels they were recorded with).
+    [[nodiscard]] std::vector<float> fitStoredAudio(std::vector<float> const& stored) const;
     // Plays the channel's idle playlist from its first entry (lock held). False when it has none or no clip of it exists.
     bool startIdle(int channel);
     // Posts the pairs the channel's next grains interpolate to its flow worker. Lock held.

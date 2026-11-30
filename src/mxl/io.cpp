@@ -2,6 +2,7 @@
 
 #include "domain/scan.hpp"
 #include "flow/cuda_flow.hpp"
+#include "media/audio.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
 #include "util/json.hpp"
@@ -224,7 +225,8 @@ void MxlBridge::start()
         }
         auto audioDef = std::string("{\"id\":\"") + ids.audioFlow(channel.index) + "\",\"format\":\"urn:x-nmos:format:audio\",\"label\":\"" + channel.label +
                         "\",\"tags\":{\"urn:x-nmos:tag:grouphint/v1.0\":[\"" + channel.label +
-                        ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":2,\"bit_depth\":32}";
+                        ":Audio\"]},\"media_type\":\"audio/float32\",\"sample_rate\":{\"numerator\":48000,\"denominator\":1},\"channel_count\":" +
+                         std::to_string(cfg.audioChannels) + ",\"bit_depth\":32}";
         mxlCreateFlowWriter(impl_->instance, audioDef.c_str(), "{}", &writer.audio, nullptr, &created);
         // An interlaced video's ANC runs at the field rate (MXL does not double a data flow).
         auto ancDef = std::string("{\"id\":\"") + ids.dataFlow(channel.index, cfg.format.token()) + "\",\"format\":\"urn:x-nmos:format:data\",\"label\":\"" +
@@ -396,11 +398,12 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
         // channel has its own ring (`stride` apart), possibly wrapped into two fragments.
         auto const first = audioSamplesUntil(index, cfg.format.rateNum, cfg.format.rateDen, 48000);
         auto const end = audioSamplesUntil(index + 1, cfg.format.rateNum, cfg.format.rateDen, 48000);
-        auto const count = std::min(static_cast<std::size_t>(end - first), audio.size() / 2);
+        auto const channels = static_cast<std::size_t>(std::max(1, cfg.audioChannels));
+        auto const count = std::min(static_cast<std::size_t>(end - first), audio.size() / channels);
         mxlMutableWrappedMultiBufferSlice slices{};
         if (count > 0 && mxlFlowWriterOpenSamples(writer.audio, first + count, count, &slices) == MXL_STATUS_OK)
         {
-            for (std::size_t channel = 0; channel < slices.count && channel < 2; ++channel)
+            for (std::size_t channel = 0; channel < slices.count && channel < channels; ++channel)
             {
                 std::size_t sample = 0;
                 for (auto const& fragment : slices.base.fragments)
@@ -408,7 +411,7 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
                     auto* out = reinterpret_cast<float*>(static_cast<std::uint8_t*>(fragment.pointer) + channel * slices.stride);
                     for (std::size_t i = 0; i < fragment.size / sizeof(float) && sample < count; ++i, ++sample)
                     {
-                        out[i] = audio[sample * 2 + channel];
+                        out[i] = audio[sample * channels + channel];
                     }
                 }
             }
@@ -551,23 +554,26 @@ void MxlBridge::readInput(int camera, int phase)
             return {};
         }
         audioMisses = 0;
-        std::vector<float> pcm(count * 2, 0.f);
-        for (std::size_t channel = 0; channel < 2; ++channel)
+        // The flow's channels, then REPLAY_AUDIO_CHANNELS of them (more are dropped, missing ones silent, mono
+        // fills a pair).
+        auto const flowChannels = std::min<std::size_t>(slices.count, kMaxAudioChannels);
+        std::vector<float> pcm(count * flowChannels, 0.f);
+        for (std::size_t channel = 0; channel < flowChannels; ++channel)
         {
-            auto const source = std::min(channel, slices.count - 1);
+            auto const source = channel;
             std::size_t sample = 0;
             for (auto const& fragment : slices.base.fragments)
             {
                 auto const* in = reinterpret_cast<float const*>(static_cast<std::uint8_t const*>(fragment.pointer) + source * slices.stride);
                 for (std::size_t i = 0; i < fragment.size / sizeof(float) && sample < count; ++i, ++sample)
                 {
-                    pcm[sample * 2 + channel] = in[i];
+                    pcm[sample * flowChannels + channel] = in[i];
                 }
             }
         }
         audioRoute(route, "running");
         audioProblem.clear();
-        return pcm;
+        return remapChannels(pcm, static_cast<int>(flowChannels), cfg.audioChannels);
     };
     // Logs once when the camera's audio stops while its video records, and again when it is back.
     auto const period = framePeriodNs(cfg.format.rateNum, cfg.format.rateDen);
@@ -736,7 +742,7 @@ void MxlBridge::readInput(int camera, int phase)
                     // Taken by the next frame this phase stores, which is this grain's.
                     auto pcm = readAudio(input.next);
                     watchAudio(!pcm.empty());
-                    engine_.ingestAudio(camera, mxlIndexToTimestamp(&rate, input.next), std::move(pcm), 2);
+                    engine_.ingestAudio(camera, mxlIndexToTimestamp(&rate, input.next), std::move(pcm), cfg.audioChannels);
                 }
                 if (input.interlaced)
                 {

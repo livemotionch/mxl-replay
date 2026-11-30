@@ -75,6 +75,8 @@ struct PlaylistEntry
     int audioFrames = -1;
     // The entry's own (clip) audio plays; off: only the playlist's aux track.
     bool ownAudio = true;
+    // Playback passes over the entry as over a deleted clip; cueing it on purpose still plays it.
+    bool skip = false;
 };
 
 // A playlist's audio aux track (SPECIFICATION.md §5.4, 1.6.0): a clip's audio or an audio item, under the

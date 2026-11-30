@@ -406,14 +406,26 @@ void NmosNode::start()
                     connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
                     nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
 
-                    std::vector<nmos::channel> audioChannels{{us("Left"), nmos::channel_symbols::L}, {us("Right"), nmos::channel_symbols::R}};
+                    // REPLAY_AUDIO_CHANNELS: mono M1; otherwise the first pair L/R, the others undefined (U03…).
+                    std::vector<nmos::channel> audioChannels;
+                    auto const channelCount = impl_->config.audioChannels;
+                    if (channelCount == 1)
+                    {
+                        audioChannels.push_back({us("Mono"), nmos::channel_symbols::M1});
+                    }
+                    for (int c = 1; channelCount > 1 && c <= channelCount; ++c)
+                    {
+                        audioChannels.push_back(c == 1   ? nmos::channel{us("Left"), nmos::channel_symbols::L}
+                                                : c == 2 ? nmos::channel{us("Right"), nmos::channel_symbols::R}
+                                                         : nmos::channel{us("Channel " + std::to_string(c)), nmos::channel_symbols::Undefined(static_cast<unsigned>(c))});
+                    }
                     auto audioSource = nmos::make_audio_source(us(impl_->ids.audioSource(channel.index)), us(impl_->ids.device), nmos::rational{48000, 1},
                         audioChannels, nodeModel.settings);
                     tagGroup(audioSource, channel.label, "Audio");
                     nmos::insert_resource(nodeModel.node_resources, std::move(audioSource));
                     auto audioFlow = nmos::make_raw_audio_flow(us(impl_->ids.audioFlow(channel.index)), us(impl_->ids.audioSource(channel.index)),
                         us(impl_->ids.device), nmos::rational{48000, 1}, nmos::media_types::audio_float32, 32, nodeModel.settings);
-                    audioFlow.data[U("channel_count")] = 2;
+                    audioFlow.data[U("channel_count")] = channelCount;
                     tagGroup(audioFlow, channel.label, "Audio");
                     nmos::insert_resource(nodeModel.node_resources, std::move(audioFlow));
                     auto audioSender = nmos::make_sender(us(impl_->ids.audioSender(channel.index)), us(impl_->ids.audioFlow(channel.index)), nmos::transports::mxl,

@@ -298,6 +298,15 @@ Per channel (and stored per clip), `motion_mode`:
   it plays or goes live (1.5.0; it repeated the frame's samples before). Live is unchanged.
 - Audio comes from the camera being played (angle switch switches audio), or from a
   fixed "atmos" camera (configurable per channel).
+- **Audio channels**: `REPLAY_AUDIO_CHANNELS` (1–16, default 2) per camera and per channel.
+  A camera's audio flow is read with that many channels (more are dropped, missing ones are
+  silent, a mono flow fills channels 1 and 2), stored, played, crossfaded and stretched per
+  channel, and each channel's audio flow and NMOS source have that many (`M1` for 1; else
+  `L`, `R`, then undefined `U03`…). Stored frames keep the channels they were recorded with
+  (the number is read from each frame's samples), so a recording or clip made with another
+  setting plays: channels it has are kept, others are silent; uploads are stored as stereo.
+  The aux track stays a stereo pair on channels 1 and 2 (the mean on a single channel). A
+  clip's exported WAV has the setting's channels. The status has `audio_channels`.
 - **Playlist transitions** (1.6.0, §7): a transition into an entry crossfades the two entries'
   audio over `audio_frames` with **equal power** (`out = cos(π/2·t)`, `in = sin(π/2·t)`,
   `t = (n + 0.5)/S` per sample over the crossfade's `S` samples). Two entries are different
@@ -423,6 +432,26 @@ The flow step (1–5) is a module behind one interface:
   (the list wraps and plays on); that entry's own `loop` (the clip repeats) and
   `return-to-live` still apply.
 - End action per clip: `freeze` (default), `black`, `loop`, `next`, `return-to-live`.
+- **Skip**: an entry's `skip` (default false; the API, the catalog and the config export) makes
+  playback pass over it as over a deleted clip: the end of the entry before, Next, a loop's wrap,
+  the idle playlist and the first entry of a cue all take the entry after it; it is left out of
+  `duration_ns` and the countdowns. Cueing it on purpose (`index`) still plays it.
+- **Next**: transport command `next` (`POST /api/v1/channels/{n}/transport {"command":"next"}`)
+  on a channel on a playlist cuts to the entry that plays next (skipped entries and deleted clips
+  passed over; a looped or idle playlist wraps) at once: a playing channel plays it on, a paused
+  or cued one is cued on it. 409 when the channel is not on a playlist or no entry follows. The
+  status has `playlist_next` per channel: that entry, −1 none.
+- **Edits while playing**: a playlist can be changed while a channel plays it (`PUT`, every
+  field). The channel stays on its entry (the same clip nearest its old place) and its next
+  entry, end action, transition and countdowns follow the new list from the next grain. When
+  the playing entry is removed, its clip plays on to its OUT and the entry now in its place
+  follows (it plays on); until then `playlist_index` is −1.
+- **Marks** (like an EVS cue point): `POST /api/v1/marks {"channel": n}` marks the channel's
+  position on its camera, `{"tai_ns", "camera"}` a given point (`name` optional, default
+  `M<n>`); `GET /api/v1/marks` (`id`, `name`, `tai_ns`, `tc`, `camera`, `channel`,
+  `created_ns`), `PUT /api/v1/marks/{id} {"name"}`, `DELETE /api/v1/marks/{id}`, `DELETE
+  /api/v1/marks` (all). Shared by every operator and kept in the catalog; the newest 500 are
+  kept. A mark older than the buffer stays listed.
 - **Transitions** (1.6.0). Each entry has a transition **into** it from the entry before (the
   edit-list convention; the first entry's applies when a looped or idle playlist wraps to it):
   `transition` `cut` (default) or `mix`, `transition_frames` (a mix: 1–250, default 25),
@@ -542,6 +571,24 @@ uses only the API of §8.5 and §8.9.
   OUT, red in the last 5 s while it plays) and the speed while playing. An inner frame says
   the mode (yellow cued, green playing a clip); the tally stays the outer border. The
   channel's timecode is in the strip under the transport buttons.
+- Uploads: *Upload* in the clip bin's header (several files) or files dropped on the bin
+  send each file in turn to `POST /api/v1/uploads` (named after the file) with a card in the
+  bin showing the sent percentage, then *Converting…*. A video or still becomes a clip and is
+  selected; an audio file becomes an audio item.
+- Aux track: the settings button (⚙) at the end of the playlist bar (a dot when the playlist
+  has an aux track) opens a panel under the bar with the aux source, level and loop: pick the source (audio items, then clips), *Upload audio* (the uploaded
+  file becomes the aux track), level, duck and loop (`PUT /api/v1/playlists/{id}` with a
+  partial `aux`). A clip or an audio file dropped on the open panel sets it as the aux track.
+- Audio meters: plain white bars, low on the right of each channel's monitor above the OSD
+  line (its output, after the speed's audio mode, the mix and the aux track; about a quarter
+  of the picture's height) and small on each camera tile (its input), one bar per audio
+  channel (`REPLAY_AUDIO_CHANNELS`, §5.4) in pairs, thinner with more channels; with more
+  than two, the monitor's meter numbers each pair with its first channel (1, 3, 5, …) under
+  it. A meter's size is fixed for the setting. The status has `audio_peak_db` per camera and per channel,
+  one value per audio channel: the sample peak over the last grains of about 150 ms (4 at
+  25p, 8 at 50p or more), in dBFS with one decimal, −100 when silent or when no grain came
+  for 0.5 s. The page rises at once, falls at 20 dB/s and holds the highest peak for 1.5 s as
+  a line. Scale −60 to 0 dBFS.
 - No layout shifts: cueing, playing, uncueing, selecting or a speed change move nothing
   else on the screen. A control that changes its words keeps the width of its longest one
   (IN / Trim IN, OUT / Trim OUT / OUT · new clip, the mode word), one that comes and goes
@@ -572,9 +619,22 @@ uses only the API of §8.5 and §8.9.
   follows); wheel 1 frame, 5 frames or 1 s a detent (*Scrub* cycles); arrows select a clip
   in the bin, the middle button cues it; Play play/pause, Stop pause, Record live; ◀◀ ▶▶
   spool by steps of the position (2×, 5×, 10×, each press the next); Fader bank ◀ ▶ camera;
-  Channel ◀ ▶ control A/B; Marker IN, Nudge OUT; F1–F6 cameras 1–6, with the top REC held
+  Channel ◀ ▶ control A/B; Marker IN, Nudge OUT; Cycle MARK (REC held: go to mark), Drop / Replace the
+  previous / next mark, Click Next, Solo Skip next (their LEDs lit when there is a mark in the
+  buffer or a next entry); F1–F6 cameras 1–6, with the top REC held
   7–12. The scribble strip shows channel, speed and camera or what a button did (red on air),
   the timecode display the channel's timecode; LEDs show the state. `operator-ui/src/lib/xtouch.ts`.
+- Marks: *MARK* (key M) marks the channel's point on air; Shift + MARK (Shift+M, a Shift-click,
+  or Cycle with the X-Touch's REC held) goes to the newest mark, and pressed again within 4 s to
+  the one made before it (it wraps), as an LSM recalls its last cue; ‹ › (keys `,` `.`) go to the mark
+  before or after the channel's position, the list button lists every mark (newest first; one
+  out of the buffer dimmed; × deletes, *Clear all*). Marks in view are yellow flags on each
+  channel's timeline; a click on one goes there. Going to a mark lets go of a loaded clip, puts
+  the mark's camera on the channel and pauses on its frame (Space plays from it).
+- Playlist on air: the header says the next entry; *Skip next* (key S) skips it (again: the one
+  after), *NEXT* (key N) cuts to it now. In the sidebar ⊘ skips an entry or plays it again (a
+  skipped entry is dimmed and struck through, tagged SKIP); NEXT tags the entry from
+  `playlist_next`. Every playlist edit works while it plays.
 - *Uncue* in the header of a channel with a clip or playlist: transport command `uncue`
   (`POST /api/v1/channels/{n}/transport {"command":"uncue"}`): the channel lets go of its clip
   or playlist and stays where it is (a playing one plays on in the buffer, otherwise paused);
@@ -974,6 +1034,7 @@ grain's wait for the recorder).
 | `REPLAY_FLOW_MODULE` | `dis-cuda` (`ofa` optional) |
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
+| `REPLAY_AUDIO_CHANNELS` | 2 (audio channels per camera and channel, 1–16; §5.4) |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
 | `REPLAY_STATE_DIR` | `/config` (catalog, imported settings, IS-05 routes) |
 | `MXL_DOMAIN_SCAN_PATH` / `MXL_OUTPUT_DOMAIN_DIR` / `MXL_OUTPUT_DOMAIN_ID` | `/Volumes/mxl` / `/Volumes/mxl/replay-<seed-short>` / UUIDv5 from `NMOS_SEED` |

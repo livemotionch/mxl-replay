@@ -17,9 +17,14 @@ import {
   cameras,
   control,
   cueClip,
+  addMark,
   mark,
   myChannels,
   nextControl,
+  nextEntry,
+  recallMark,
+  skipNext,
+  stepMark,
   operator,
   playPause,
   scrubFrames,
@@ -79,6 +84,11 @@ function onKey(e: KeyboardEvent) {
   else if (k === "[") mark(c.index, "goto-in");
   else if (k === "]") mark(c.index, "goto-out");
   else if (k === "l") transport(c.index, "live");
+  else if (k === "m") e.shiftKey ? recallMark(c.index) : addMark(c.index);
+  else if (k === ",") stepMark(c.index, -1);
+  else if (k === ".") stepMark(c.index, 1);
+  else if (k === "n") nextEntry(c.index);
+  else if (k === "s") skipNext(c.index);
   else if (k === "arrowleft" || k === "arrowright") {
     e.preventDefault();
     const dir = k === "arrowleft" ? -1 : 1;

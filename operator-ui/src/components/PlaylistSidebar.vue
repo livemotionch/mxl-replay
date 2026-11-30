@@ -2,12 +2,16 @@
 // The sidebar: the open playlist's entries, or (the picker) the list of every playlist in its place.
 // Entries: drag clips in from the bin, drag entries to reorder, × removes. Cue on A/B cues the playlist's start.
 // A click opens an entry: its clip's IN/OUT (set on a channel: cue it there, mark IN and OUT, Update clip), end,
-// auto-advance, cue from it, a copy of its clip for it. The speed badge opens presets; the pill between two entries
-// sets the transition into the second (cut, or a mix in frames).
+// auto-advance, cue from it, a copy of its clip for it. ⊘ skips an entry (playback passes over it). Everything can be
+// changed while the playlist plays: the channel stays on its entry, and a removed playing entry plays to its OUT. The speed badge opens presets; the pill between two entries
+// sets the transition into the second (cut, or a mix in frames). The settings button (⚙) opens the playlist's aux track:
+// an audio file (uploaded there) or a clip's audio under the entries, ducked while an entry's own audio plays. Drop a
+// clip or an audio file on the open panel to set it.
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { fmtDur, fmtSpeed, noThumb, playNs, thumbUrl, type PlaylistEntry, type PlaylistSummary } from "../lib/api";
+import { fmtDur, fmtSpeed, noThumb, playNs, thumbUrl, type Aux, type PlaylistEntry, type PlaylistSummary } from "../lib/api";
 import {
   addToPlaylist,
+  auxSourceName,
   cameraLabel,
   clipsById,
   copyForEntry,
@@ -15,11 +19,15 @@ import {
   letter,
   myChannels,
   newPlaylist,
+  openAux,
   openPlaylist,
+  setAux,
   setEntries,
   setEntry,
+  setSkip,
   state,
   toggleLoop,
+  uploadFiles,
 } from "../lib/store";
 import Icon from "./Icon.vue";
 
@@ -35,7 +43,7 @@ const rows = computed(() =>
   (pl.value?.entries || []).map((e, i) => {
     const clip = clipsById.value[e.clip_id] || null;
     const on = myChannels.value.find((c) => c.playlist === pl.value?.id && c.playlist_index === i && !c.live) || null;
-    const next = myChannels.value.find((c) => c.playlist === pl.value?.id && c.playing && c.playlist_index + 1 === i) || null;
+    const next = myChannels.value.find((c) => c.playlist === pl.value?.id && !c.live && c.playlist_next === i && c.playlist_index !== i) || null;
     return { e, i, clip, on, next, dur: clip ? playNs(clip, e.speed) : 0 };
   }),
 );
@@ -133,6 +141,38 @@ const edit = (i: number, fields: Partial<PlaylistEntry>) => pl.value && setEntry
 function setMix(i: number, frames: number) {
   edit(i, { transition: "mix", transition_frames: Math.max(1, Math.min(250, Math.round(frames) || 25)) });
 }
+// The aux track.
+const auxOpen = ref(false);
+const auxOver = ref(false);
+const auxFile = ref<HTMLInputElement | null>(null);
+const auxUpload = computed(() => state.uploads.find((u) => u.aux) || null);
+const auxIsAudio = computed(() => state.audio.some((a) => a.id === openAux.value.source));
+function auxNumber(field: keyof Aux, text: string, min: number, max: number) {
+  const n = Math.round(Number(text));
+  if (text !== "" && Number.isFinite(n)) setAux({ [field]: Math.max(min, Math.min(max, n)) });
+}
+function auxPicked(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) uploadFiles([file], true);
+  input.value = "";
+}
+function auxDrag(e: DragEvent) {
+  const types = e.dataTransfer?.types || [];
+  if (!pl.value || !(types.includes("text/x-clip") || types.includes("Files"))) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  auxOver.value = true;
+}
+function auxDrop(e: DragEvent) {
+  auxOver.value = false;
+  if (!pl.value) return;
+  const clipId = e.dataTransfer?.getData("text/x-clip");
+  const file = e.dataTransfer?.files?.[0];
+  if (clipId) setAux({ source: clipId });
+  else if (file) uploadFiles([file], true);
+}
+
 const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transition_frames}` : "Cut");
 </script>
 
@@ -174,6 +214,40 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
         </button>
         <button class="b" data-speed-badge :disabled="!pl?.entries.length" title="Set every entry's speed" @click="openSpeed($event, 'all')">All speeds</button>
         <button class="b" :class="{ on: pl?.loop }" :disabled="!pl" title="Loop the playlist" @click="toggleLoop"><Icon name="loop" />Loop</button>
+        <button class="b gear" :class="{ open: auxOpen }" :disabled="!pl" :title="openAux.source ? `Playlist settings · aux track ${auxSourceName(openAux.source)}` : 'Playlist settings: aux track'" aria-label="Playlist settings" @click="auxOpen = !auxOpen">
+          <Icon name="gear" /><span v-if="openAux.source || auxUpload" class="dot"></span>
+        </button>
+      </div>
+      <div v-if="pl && auxOpen" class="aux open" :class="{ over: auxOver, set: openAux.source }" @dragover="auxDrag" @dragleave="auxOver = false" @drop.prevent="auxDrop">
+        <button class="auxrow" title="Close the settings" @click="auxOpen = false">
+          <Icon name="note" />
+          <span class="lbl">Aux</span>
+          <span v-if="auxUpload" class="val">{{ auxUpload.name }} · {{ auxUpload.phase === "sending" ? `${Math.round(auxUpload.progress * 100)}%` : "converting…" }}</span>
+          <span v-else-if="openAux.source" class="val">{{ auxSourceName(openAux.source) }}<small> · {{ openAux.level_db > 0 ? "+" : "" }}{{ openAux.level_db }} dB{{ openAux.loop ? " · loops" : "" }}</small></span>
+          <span v-else class="val none">None · drop a clip or audio file here</span>
+          <Icon name="x" />
+        </button>
+        <div class="auxedit">
+          <div class="frow">
+            <select class="src" :value="openAux.source" aria-label="Aux source" @change="setAux({ source: ($event.target as HTMLSelectElement).value })">
+              <option value="">None</option>
+              <optgroup v-if="state.audio.length" label="Audio files">
+                <option v-for="a in state.audio" :key="a.id" :value="a.id">♪ {{ a.name }} · {{ fmtDur(a.duration_ns) }}</option>
+              </optgroup>
+              <optgroup v-if="state.clips.length" label="Clips (their audio)">
+                <option v-for="c in state.clips" :key="c.id" :value="c.id">{{ c.name }} · {{ fmtDur(c.out_ns - c.in_ns) }}</option>
+              </optgroup>
+            </select>
+            <button class="b sm" :disabled="!!auxUpload" title="Upload an audio file (WAV, MP3, AAC, FLAC) as this playlist's aux track" @click="auxFile?.click()"><Icon name="upload" />Upload audio</button>
+            <input ref="auxFile" type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.aac,.flac" @change="auxPicked" />
+          </div>
+          <div class="frow" :class="{ off: !openAux.source }">
+            <label>Level <input type="number" min="-60" max="12" step="1" :value="openAux.level_db" :disabled="!openAux.source" @change="auxNumber('level_db', ($event.target as HTMLInputElement).value, -60, 12)" /> dB</label>
+            <label title="The aux level while an entry's own audio plays">Duck <input type="number" min="-60" max="0" step="1" :value="openAux.duck_db" :disabled="!openAux.source" @change="auxNumber('duck_db', ($event.target as HTMLInputElement).value, -60, 0)" /> dB</label>
+            <label class="check"><input type="checkbox" :checked="openAux.loop" :disabled="!openAux.source" @change="setAux({ loop: ($event.target as HTMLInputElement).checked })" /> Loop</label>
+          </div>
+          <span class="hint">{{ openAux.source ? `${auxIsAudio ? "The audio file" : "The clip's audio"} plays under the entries from the playlist's start at 100 %, ducked while an entry's own audio plays, and fades out over the playlist's last ${openAux.fade_out_frames} frames.` : "Audio under the playlist: an audio file or a clip's audio." }}</span>
+        </div>
       </div>
       <div ref="box" class="entries" :class="{ dragging: dragKind }" @dragover="over" @dragleave="leave" @drop.prevent="drop">
         <template v-for="r in rows" :key="`${r.i}-${r.e.clip_id}`">
@@ -196,7 +270,7 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
           </div>
           <div
             class="entry"
-            :class="{ playing: r.on?.playing, cued: r.on && !r.on.playing, gone: !r.clip, opened: open === r.i, moving: dragFrom === r.i }"
+            :class="{ playing: r.on?.playing, cued: r.on && !r.on.playing, gone: !r.clip, skipped: r.e.skip, opened: open === r.i, moving: dragFrom === r.i }"
             draggable="true"
             @dragstart="startEntry($event, r.i)"
             @dragend="endDrag"
@@ -207,6 +281,7 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
               <span v-else class="thumb"></span>
               <span v-if="r.on" class="st over" :class="r.on.playing ? 'air' : 'cue'">{{ letter(r.on) }} {{ r.on.playing ? "PLAY" : "CUED" }}</span>
               <span v-else-if="r.next" class="st over next">NEXT</span>
+              <span v-else-if="r.e.skip" class="st over skip">SKIP</span>
               <span class="n">
                 {{ r.clip?.name || `${r.e.clip_id} (deleted, skipped)` }}
                 <small v-if="r.clip">{{ r.clip.camera }} {{ cameraLabel(r.clip.camera) }} · {{ r.e.end }}{{ r.e.auto_advance ? "" : " · waits" }}</small>
@@ -219,6 +294,7 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
                   </button>
                 </span>
               </span>
+              <button class="x sk" :class="{ on: r.e.skip }" :title="r.e.skip ? 'Skipped: click to play it again' : 'Skip: playback passes over this entry'" :aria-label="r.e.skip ? 'Play this entry again' : 'Skip this entry'" :aria-pressed="!!r.e.skip" @click.stop="setSkip(pl!.id, r.i, !r.e.skip)"><Icon name="skip" /></button>
               <button class="x" title="Remove from playlist" aria-label="Remove from playlist" @click.stop="remove(r.i)"><Icon name="x" /></button>
             </div>
             <div v-if="open === r.i && r.clip" class="edit">
@@ -257,8 +333,26 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
 <style scoped>
 #side { display: grid; grid-template-rows: 1fr; container-type: inline-size; }
 /* A narrow sidebar: the playlist's name on its own row, its two buttons sharing the next. */
-@container (max-width: 360px) { .plbar .plpick { flex-basis: 100%; } .plbar:has(.plpick) .b { flex: 1; } }
+@container (max-width: 440px) { .plbar .plpick { flex-basis: 100%; } .plbar:has(.plpick) .b { flex: 1; } }
 .view { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; }
+.gear { position: relative; width: 36px; padding: 0; flex: none !important; }
+.gear.open { border-color: var(--accent); color: var(--accent); }
+.gear .dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.view:has(> .aux) { grid-template-rows: auto auto 1fr auto; }
+.aux { margin: 4px 10px 0; border: 1px solid var(--border); border-radius: 5px; background: var(--sunk); }
+.aux.open { border-color: var(--accent); background: var(--panel); }
+.aux.over { border-color: var(--accent); border-style: dashed; background: rgba(77,163,255,.08); }
+.auxrow { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; background: none; border: 0; text-align: left; font-size: 12px; }
+.auxrow :deep(svg) { flex: none; width: 14px; height: 14px; color: var(--muted); }
+.aux.set .auxrow > :deep(svg:first-child) { color: var(--accent); }
+.auxrow .lbl { font-weight: 700; color: var(--muted); }
+.auxrow .val { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.auxrow .val small { font-weight: 400; color: var(--muted); font-size: 12px; }
+.auxrow .val.none { font-weight: 400; color: var(--muted); }
+.auxedit { display: flex; flex-direction: column; gap: 8px; padding: 2px 10px 10px; font-size: 12px; }
+.auxedit .src { flex: 1 1 160px; min-width: 0; }
+.auxedit .off { opacity: .5; }
+.auxedit .hint { color: var(--muted); font-size: 11px; line-height: 1.35; }
 .plbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 10px 4px; }
 .plbar .b { height: 36px; }
 .title { align-self: center; font-size: 15px; font-weight: 700; }
@@ -295,7 +389,7 @@ const joinText = (e: PlaylistEntry) => (e.transition === "mix" ? `Mix ${e.transi
 .dropline.end span { top: -5px; }
 .entry.moving { opacity: .35; }
 .entry { border-radius: 5px; font-size: 12px; border: 1px solid transparent; cursor: grab; }
-.erow { position: relative; display: grid; grid-template-columns: 20px 80px 1fr auto 28px; gap: 8px; align-items: center; padding: 5px 6px; cursor: pointer; }
+.erow { position: relative; display: grid; grid-template-columns: 20px 80px 1fr auto 26px 26px; gap: 8px; align-items: center; padding: 5px 6px; cursor: pointer; }
 /* The entry's state over its thumbnail, so a cue does not move the row's text. */
 .st.over { position: absolute; left: 37px; bottom: 8px; font-size: 10px; font-weight: 800; line-height: 14px; padding: 0 4px; border-radius: 3px; background: rgba(11,15,20,.85); }
 .entry:hover { background: var(--panel2); }
@@ -328,6 +422,12 @@ input[type="number"] { width: 60px; font-family: var(--mono); }
 .entry.playing { border-color: var(--ok); background: rgba(63,185,104,.08); }
 .entry.cued { border-color: var(--cue); background: rgba(232,195,58,.06); }
 .entry.gone { opacity: .5; }
+.entry.skipped .thumb, .entry.skipped .n, .entry.skipped .rt { opacity: .4; }
+.entry.skipped .n { text-decoration: line-through; }
+.st.skip { color: var(--warn); }
+.x.sk { opacity: .55; }
+.entry:hover .x.sk { opacity: 1; }
+.x.sk.on { opacity: 1; color: var(--warn); border-color: var(--warn); }
 .idx { color: var(--muted); font-family: var(--mono); text-align: right; }
 .entry .thumb { width: 80px; height: 45px; border-radius: 3px; }
 .n { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

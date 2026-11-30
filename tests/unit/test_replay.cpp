@@ -1720,6 +1720,120 @@ TEST_CASE("a playlist keeps deleted clips as skipped entries and a playing chann
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("playlist entries can be skipped, Next cuts to the next entry, edits apply while playing; marks")
+{
+    auto const dir = freshDir("mxl-replay-playlist-next");
+    auto engine = recordedEngine(dir, 20);
+    auto const clipFrom = [&](int in, int out) {
+        engine->setPosition(1, frameTime(in));
+        engine->markIn(1);
+        engine->setPosition(1, frameTime(out));
+        engine->markOut(1);
+        std::string error;
+        return engine->createClip(1, "", false, false, error);
+    };
+    auto const a = clipFrom(0, 4);
+    auto const b = clipFrom(5, 7);
+    auto const c = clipFrom(8, 10);
+    auto const d = clipFrom(11, 13);
+    auto const field = [](std::string const& body, std::string const& key) {
+        auto const at = body.find("\"" + key + "\":") + key.size() + 3;
+        return body.substr(at, body.find_first_of(",}", at) - at);
+    };
+    auto const entries = [&](std::vector<std::pair<std::string, bool>> const& list) {
+        std::string out;
+        for (auto const& [clip, skip] : list)
+        {
+            out += (out.empty() ? "" : ",") + std::string("{\"clip_id\":\"") + clip + "\",\"skip\":" + (skip ? "true" : "false") + "}";
+        }
+        return "{\"entries\":[" + out + "]}";
+    };
+    // Plays until the channel is on another clip (at most 30 grains).
+    auto const playToNext = [&] {
+        auto const before = field(engine->statusJson(), "clip");
+        for (int i = 0; i < 30 && field(engine->statusJson(), "clip") == before; ++i)
+        {
+            (void)engine->render(1, 0);
+        }
+        return field(engine->statusJson(), "clip");
+    };
+    auto const id = engine->createPlaylist("p", {PlaylistEntry{a}, PlaylistEntry{b}, PlaylistEntry{c}, PlaylistEntry{d}});
+    auto const path = "/api/v1/playlists/" + id;
+
+    // A skipped entry is kept, answered and stored, left out of the duration and passed over in playback.
+    auto const full = field(call(*engine, "GET", path).body, "duration_ns");
+    REQUIRE(call(*engine, "PUT", path, entries({{a, false}, {b, true}, {c, false}, {d, false}})).status == 200);
+    CHECK(call(*engine, "GET", path).body.find("\"skip\":true") != std::string::npos);
+    CHECK(engine->playlist(id).entries[1].skip);
+    CHECK(std::stoll(field(call(*engine, "GET", path).body, "duration_ns")) < std::stoll(full));
+    engine->playPlaylist(1, id);
+    CHECK(field(engine->statusJson(), "playlist_next") == "2");
+    CHECK(playToNext() == "\"" + c + "\"");
+    // A skipped entry cued on purpose plays.
+    CHECK(call(*engine, "POST", path + "/cue", "{\"channel\":1,\"index\":1}").status == 200);
+    CHECK(field(engine->statusJson(), "clip") == "\"" + b + "\"");
+
+    // Next: from c (playing) to d at once, still playing; after the last entry there is none.
+    engine->playPlaylist(1, id, true, 2);
+    auto next = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}");
+    CHECK(next.status == 200);
+    CHECK(field(next.body, "clip") == "\"" + d + "\"");
+    CHECK(field(next.body, "playlist_index") == "3");
+    CHECK(field(next.body, "playing") == "true");
+    CHECK(field(next.body, "playlist_next") == "-1");
+    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}").status == 409);
+    // Cued (paused), Next cues the next entry; a looped playlist wraps past its skipped entries.
+    REQUIRE(call(*engine, "PUT", path, "{\"loop\":true}").status == 200);
+    engine->playPlaylist(1, id, false, 3);
+    next = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}");
+    CHECK(field(next.body, "clip") == "\"" + a + "\"");
+    CHECK(field(next.body, "shot") == "\"cued\"");
+    REQUIRE(call(*engine, "PUT", path, "{\"loop\":false}").status == 200);
+    engine->live(1);
+    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}").status == 409);
+
+    // Edits while playing: the playing entry removed, it plays to its OUT and the entry now in its place follows.
+    REQUIRE(call(*engine, "PUT", path, entries({{a, false}, {b, false}, {c, false}, {d, false}})).status == 200);
+    engine->playPlaylist(1, id);
+    (void)engine->render(1, 0);
+    REQUIRE(call(*engine, "PUT", path, entries({{b, false}, {c, false}, {d, false}})).status == 200);
+    auto status = engine->statusJson();
+    CHECK(field(status, "clip") == "\"" + a + "\"");
+    CHECK(field(status, "playlist_index") == "-1");
+    CHECK(field(status, "playlist_next") == "0");
+    CHECK(playToNext() == "\"" + b + "\"");
+    CHECK(field(engine->statusJson(), "playlist_index") == "0");
+    // An entry moved in after the playing one plays next.
+    REQUIRE(call(*engine, "PUT", path, entries({{b, false}, {d, false}, {c, false}})).status == 200);
+    CHECK(field(engine->statusJson(), "playlist_next") == "1");
+    CHECK(playToNext() == "\"" + d + "\"");
+
+    // Marks: a channel's position on its camera, or a given point; renamed, deleted, cleared.
+    engine->setPosition(1, frameTime(6));
+    auto const mark = call(*engine, "POST", "/api/v1/marks", "{\"channel\":1}");
+    REQUIRE(mark.status == 201);
+    CHECK(field(mark.body, "tai_ns") == std::to_string(frameTime(6)));
+    CHECK(field(mark.body, "camera") == "1");
+    CHECK(field(mark.body, "channel") == "1");
+    CHECK(field(mark.body, "name") == "\"M1\"");
+    auto const markId = field(mark.body, "id").substr(1, field(mark.body, "id").size() - 2);
+    auto const at = call(*engine, "POST", "/api/v1/marks", "{\"tai_ns\":" + std::to_string(frameTime(3)) + ",\"camera\":1,\"name\":\"Goal\"}");
+    CHECK(at.status == 201);
+    CHECK(field(at.body, "id") == "\"mark-2\"");
+    CHECK(call(*engine, "POST", "/api/v1/marks", "{\"tai_ns\":1,\"camera\":9}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v1/marks", "{\"channel\":9}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v1/marks", "{}").status == 400);
+    CHECK(call(*engine, "PUT", "/api/v1/marks/" + markId, "{\"name\":\"Save\"}").status == 200);
+    CHECK(call(*engine, "GET", "/api/v1/marks").body.find("\"name\":\"Save\"") != std::string::npos);
+    CHECK(call(*engine, "DELETE", "/api/v1/marks/" + markId).status == 200);
+    CHECK(call(*engine, "DELETE", "/api/v1/marks/" + markId).status == 404);
+    CHECK(engine->marks().size() == 1);
+    CHECK(call(*engine, "DELETE", "/api/v1/marks").status == 200);
+    CHECK(call(*engine, "GET", "/api/v1/marks").body == "[]");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end and on stop, and loops; a looped playlist starts again")
 {
     auto const dir = freshDir("mxl-replay-idle");

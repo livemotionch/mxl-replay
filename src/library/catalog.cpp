@@ -73,7 +73,8 @@ void Catalog::open(std::string const& path)
                                 {"aux_duck_db", "REAL NOT NULL DEFAULT -12"}, {"aux_attack_ms", "INTEGER NOT NULL DEFAULT 200"},
                                 {"aux_release_ms", "INTEGER NOT NULL DEFAULT 500"}});
     addColumns("playlist_entries", {{"transition", "TEXT NOT NULL DEFAULT 'cut'"}, {"transition_frames", "INTEGER NOT NULL DEFAULT 0"},
-                                       {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"}});
+                                       {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"},
+                                       {"skip", "INTEGER NOT NULL DEFAULT 0"}});
 }
 
 void Catalog::close()
@@ -200,8 +201,8 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
     sqlite3_bind_text(stmt, 1, playlist.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    sqlite3_prepare_v2(db_, "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)", -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_, "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)", -1, &stmt, nullptr);
     for (std::size_t i = 0; i < playlist.entries.size(); ++i)
     {
         auto const& entry = playlist.entries[i];
@@ -217,6 +218,7 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
         sqlite3_bind_int(stmt, 8, entry.transitionFrames);
         sqlite3_bind_int(stmt, 9, entry.audioFrames);
         sqlite3_bind_int(stmt, 10, entry.ownAudio ? 1 : 0);
+        sqlite3_bind_int(stmt, 11, entry.skip ? 1 : 0);
         sqlite3_step(stmt);
     }
     sqlite3_finalize(stmt);
@@ -257,7 +259,7 @@ std::vector<Catalog::Playlist> Catalog::playlists() const
         out.push_back(std::move(playlist));
     }
     sqlite3_finalize(stmt);
-    sqlite3_prepare_v2(db_, "SELECT playlist,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio FROM playlist_entries ORDER BY position", -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_, "SELECT playlist,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip FROM playlist_entries ORDER BY position", -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         std::string const id = reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0));
@@ -271,6 +273,7 @@ std::vector<Catalog::Playlist> Catalog::playlists() const
         entry.transitionFrames = sqlite3_column_int(stmt, 6);
         entry.audioFrames = sqlite3_column_int(stmt, 7);
         entry.ownAudio = sqlite3_column_int(stmt, 8) != 0;
+        entry.skip = sqlite3_column_int(stmt, 9) != 0;
         for (auto& playlist : out)
         {
             if (playlist.id == id)

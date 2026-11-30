@@ -121,7 +121,7 @@ std::string entryTransitionJson(PlaylistEntry const& entry)
     std::ostringstream out;
     out << "\"transition\":\"" << transitionName(entry.transition) << "\",\"transition_frames\":" << plan.videoFrames
         << ",\"audio_frames\":" << entry.audioFrames << ",\"audio_frames_effective\":" << plan.audioFrames
-        << ",\"own_audio\":" << (entry.ownAudio ? "true" : "false");
+        << ",\"own_audio\":" << (entry.ownAudio ? "true" : "false") << ",\"skip\":" << (entry.skip ? "true" : "false");
     return out.str();
 }
 
@@ -199,7 +199,8 @@ bool readEntryTransition(Json const& item, PlaylistEntry& entry, std::string& pr
         }
     }
     if (!readInt(item, "transition_frames", 0, kMaxTransitionFrames, entry.transitionFrames, problem) ||
-        !readInt(item, "audio_frames", -1, kMaxTransitionFrames, entry.audioFrames, problem) || !readBool(item, "own_audio", entry.ownAudio, problem))
+        !readInt(item, "audio_frames", -1, kMaxTransitionFrames, entry.audioFrames, problem) || !readBool(item, "own_audio", entry.ownAudio, problem) ||
+        !readBool(item, "skip", entry.skip, problem))
     {
         return false;
     }

@@ -1,13 +1,16 @@
 <script setup lang="ts">
 // The clips, newest first. One click selects; Enter or a double-click cues it on the channel under control
-// (Space then plays). Drag a clip onto the playlist to add it there.
+// (Space then plays). Drag a clip onto the playlist to add it there. Upload (or files dropped on the bin) sends video,
+// stills and audio to the replay: a video or still becomes a clip, an audio file an aux track source.
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { fmtDur, fmtSpeed, noThumb, playNs, tagsOf, thumbUrl, type Clip } from "../lib/api";
 import Icon from "./Icon.vue";
 import SelectedClip from "./SelectedClip.vue";
 import { smoothPos } from "../lib/smooth";
-import { cameraLabel, control, cueClip, letter, myChannels, state } from "../lib/store";
+import { cameraLabel, control, cueClip, letter, myChannels, state, uploadFiles } from "../lib/store";
 import { bin } from "../lib/xtouch";
+
+const ACCEPT = "video/*,image/*,audio/*,.mxf,.mov,.mkv,.wav,.mp3,.m4a,.aac,.flac";
 
 // Tag filters: the most used tags; several chips filter with AND. Other tags: the search.
 const filters = ref<string[]>([]);
@@ -71,6 +74,32 @@ function openMenu(e: MouseEvent, clip: Clip) {
   state.speedMenu = null;
   state.clipMenu = state.clipMenu?.id === clip.id ? null : { id: clip.id, x: r.right, y: r.top };
 }
+// Uploads: the button's file picker, or files dragged in from the desktop.
+const fileInput = ref<HTMLInputElement | null>(null);
+const fileOver = ref(false);
+const clipUploads = computed(() => state.uploads.filter((u) => !u.aux));
+function picked(e: Event) {
+  const input = e.target as HTMLInputElement;
+  uploadFiles([...(input.files || [])]);
+  input.value = "";
+}
+const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
+function fileDrag(e: DragEvent) {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  fileOver.value = true;
+}
+function fileLeave(e: DragEvent) {
+  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) fileOver.value = false;
+}
+function fileDrop(e: DragEvent) {
+  fileOver.value = false;
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  uploadFiles([...(e.dataTransfer?.files || [])]);
+}
+
 function drag(e: DragEvent, clip: Clip) {
   e.dataTransfer?.setData("text/x-clip", clip.id);
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
@@ -86,8 +115,18 @@ function drag(e: DragEvent, clip: Clip) {
       <span class="spacer"></span>
       <span v-if="control" class="hint">Double-click or Enter cues on <b>{{ control.label }}</b></span>
       <input v-model="query" class="search" placeholder="Search name or tag" @keydown.esc="($event.target as HTMLInputElement).blur()" />
+      <button class="b up" title="Upload video, stills or audio (or drop files on the clips)" @click="fileInput?.click()"><Icon name="upload" />Upload</button>
+      <input ref="fileInput" type="file" multiple hidden :accept="ACCEPT" @change="picked" />
     </div>
-    <div ref="binEl" class="bin">
+    <div ref="binEl" class="bin" :class="{ fileover: fileOver }" @dragover="fileDrag" @dragleave="fileLeave" @drop="fileDrop">
+      <div v-for="u in clipUploads" :key="`up-${u.key}`" class="clip upload">
+        <span class="thumb"><Icon name="upload" /></span>
+        <span class="prog" :style="{ width: `${Math.round(u.progress * 100)}%` }"></span>
+        <div class="meta">
+          <div class="n">{{ u.name }}</div>
+          <div class="s">{{ u.phase === "sending" ? `Sending ${Math.round(u.progress * 100)}%` : "Converting…" }}</div>
+        </div>
+      </div>
       <div
         v-for="clip in shown"
         :key="clip.id"
@@ -115,7 +154,7 @@ function drag(e: DragEvent, clip: Clip) {
         </div>
       </div>
       <div v-if="!shown.length" class="empty" style="grid-column: 1 / -1">
-        {{ state.clips.length ? "No clip matches. Clear the search or pick All." : "No clips yet. Mark IN, then OUT on a channel." }}
+        {{ state.clips.length ? "No clip matches. Clear the search or pick All." : "No clips yet. Mark IN, then OUT on a channel, or upload a file." }}
       </div>
     </div>
     <SelectedClip />
@@ -152,5 +191,10 @@ function drag(e: DragEvent, clip: Clip) {
 .chtag { position: absolute; left: 7px; bottom: 6px; font-size: 10px; font-weight: 800; padding: 0 4px; border-radius: 3px; line-height: 14px; }
 .clip.cued .chtag { background: var(--cue); color: #1d1600; }
 .clip.playing .chtag { background: var(--ok); color: #06140b; }
+.up { height: 28px; font-size: 12px; padding: 0 10px; }
+.bin.fileover { outline: 2px dashed var(--accent); outline-offset: -4px; background: rgba(77,163,255,.05); }
+.clip.upload { cursor: default; border-style: dashed; }
+.clip.upload .thumb { display: grid; place-items: center; background: var(--sunk); color: var(--muted); }
+.clip.upload .prog { background: var(--accent); }
 .prog { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--ok); }
 </style>

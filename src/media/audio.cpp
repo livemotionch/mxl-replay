@@ -433,4 +433,111 @@ std::vector<std::uint8_t> writeWav(std::vector<float> const& interleaved, int ch
     std::memcpy(out.data() + 44, interleaved.data(), dataBytes);
     return out;
 }
+std::vector<float> remapChannels(std::vector<float> const& interleaved, int from, int to)
+{
+    if (from == to || from <= 0 || to <= 0)
+    {
+        return interleaved;
+    }
+    auto const frames = interleaved.size() / static_cast<std::size_t>(from);
+    std::vector<float> out(frames * static_cast<std::size_t>(to), 0.f);
+    for (std::size_t i = 0; i < frames; ++i)
+    {
+        auto const* in = interleaved.data() + i * static_cast<std::size_t>(from);
+        auto* o = out.data() + i * static_cast<std::size_t>(to);
+        if (to == 1)
+        {
+            o[0] = from >= 2 ? 0.5f * (in[0] + in[1]) : in[0];
+            continue;
+        }
+        for (int c = 0; c < to; ++c)
+        {
+            if (c < from)
+            {
+                o[c] = in[c];
+            }
+            else if (from == 1 && c == 1)
+            {
+                o[c] = in[0];
+            }
+        }
+    }
+    return out;
+}
+
+int storedAudioChannels(std::size_t floats, double samplesPerFrame)
+{
+    if (floats == 0 || samplesPerFrame <= 0)
+    {
+        return 0;
+    }
+    auto const channels = static_cast<int>(std::lround(static_cast<double>(floats) / samplesPerFrame));
+    return std::clamp(channels, 1, kMaxAudioChannels);
+}
+
+void PeakMeter::feed(std::vector<float> const& interleaved, int count)
+{
+    std::array<float, kMaxAudioChannels> peak{};
+    count = std::clamp(count, 0, kMaxAudioChannels);
+    if (count > 0)
+    {
+        auto const step = static_cast<std::size_t>(count);
+        for (std::size_t i = 0; i + step <= interleaved.size(); i += step)
+        {
+            for (std::size_t c = 0; c < step; ++c)
+            {
+                peak[c] = std::max(peak[c], std::fabs(interleaved[i + c]));
+            }
+        }
+    }
+    if (count != channels)
+    {
+        // Another layout: the older grains' peaks do not belong to these channels.
+        peaks = {};
+        filled = 0;
+        channels = count;
+    }
+    peaks[static_cast<std::size_t>(next)] = peak;
+    next = (next + 1) % kGrains;
+    filled = std::min(filled + 1, kGrains);
+}
+
+void PeakMeter::clear()
+{
+    peaks = {};
+    next = 0;
+    filled = 0;
+    channels = 0;
+}
+
+std::vector<float> PeakMeter::peakDb(int grains) const
+{
+    std::array<float, kMaxAudioChannels> peak{};
+    int const n = std::min(std::max(grains, 1), filled);
+    for (int k = 1; k <= n; ++k)
+    {
+        auto const& p = peaks[static_cast<std::size_t>((next - k + kGrains) % kGrains)];
+        for (int c = 0; c < channels; ++c)
+        {
+            peak[static_cast<std::size_t>(c)] = std::max(peak[static_cast<std::size_t>(c)], p[static_cast<std::size_t>(c)]);
+        }
+    }
+    std::vector<float> db(static_cast<std::size_t>(channels), kFloorDb);
+    for (int c = 0; c < channels; ++c)
+    {
+        auto const v = peak[static_cast<std::size_t>(c)];
+        db[static_cast<std::size_t>(c)] = v <= 1e-5f ? kFloorDb : std::max(kFloorDb, 20.f * std::log10(v));
+    }
+    return db;
+}
+
+int meterGrains(std::int64_t framePeriodNs)
+{
+    if (framePeriodNs <= 0)
+    {
+        return 4;
+    }
+    auto const grains = static_cast<int>((150000000 + framePeriodNs - 1) / framePeriodNs);
+    return std::clamp(grains, 1, PeakMeter::kGrains);
+}
 } // namespace replay

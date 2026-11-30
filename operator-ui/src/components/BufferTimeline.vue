@@ -6,7 +6,8 @@
 import { computed, ref } from "vue";
 import type { Channel } from "../lib/api";
 import { smoothPos } from "../lib/smooth";
-import { loadedClip, newestNs, oldestNs, scrubFrames, scrubSeconds, seek, state } from "../lib/store";
+import { gotoMark, loadedClip, newestNs, oldestNs, scrubFrames, scrubSeconds, seek, state } from "../lib/store";
+import type { Mark } from "../lib/api";
 
 const props = defineProps<{ ch: Channel }>();
 const MIN = 60e9;
@@ -57,6 +58,17 @@ const clipMarks = computed(() =>
     }),
 );
 
+// Marks (cue points) in view: a flag on the timeline; a click puts the channel there.
+const markFlags = computed(() =>
+  state.marks
+    .filter((m) => m.tai_ns >= start.value && m.tai_ns <= start.value + span.value && m.tai_ns >= oldestNs.value)
+    .map((m) => ({ m, left: `${pct(m.tai_ns)}%`, end: pct(m.tai_ns) > 85 })),
+);
+function pickMark(e: PointerEvent, m: Mark) {
+  e.stopPropagation();
+  gotoMark(props.ch.index, m);
+}
+
 const ticks = computed(() => {
   if (zoom.value && loaded.value) {
     // Seconds from the clip's IN.
@@ -105,6 +117,7 @@ function wheel(e: WheelEvent) {
     <div v-if="stored" class="stored" :title="`${loaded?.name}: IN/OUT as stored`" :style="stored"></div>
     <div v-if="range" class="range" :style="range"></div>
     <div class="head" :style="{ left: `${pct(smoothPos(ch))}%` }"></div>
+    <button v-for="f in markFlags" :key="f.m.id" class="flag" :class="{ end: f.end }" :style="{ left: f.left }" :title="`${f.m.name} · ${f.m.tc} · camera ${f.m.camera}: go there`" :aria-label="`Go to mark ${f.m.name}`" @pointerdown="pickMark($event, f.m)"><span>{{ f.m.name }}</span></button>
     <div class="ticks"><span v-for="t in ticks" :key="t.left" :style="{ left: t.left }">{{ t.text }}</span></div>
   </div>
 </template>
@@ -115,6 +128,11 @@ function wheel(e: WheelEvent) {
 .range { position: absolute; top: 8px; bottom: 14px; background: var(--accent-tint); border: 1px solid var(--accent); border-radius: 2px; }
 .stored { position: absolute; top: 5px; bottom: 11px; border: 1px dashed var(--muted); border-radius: 2px; pointer-events: none; }
 .tl:has(.stored) .ticks span:last-child { transform: translateX(-50%); }
+.flag { position: absolute; top: 0; bottom: 13px; width: 12px; margin-left: -6px; padding: 0; border: 0; background: none; cursor: pointer; z-index: 1; }
+.flag::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--cue); }
+.flag span { position: absolute; left: 7px; top: 0; font: 700 9px/11px var(--mono); color: #1d1600; background: var(--cue); padding: 0 3px; border-radius: 0 2px 2px 0; white-space: nowrap; pointer-events: none; }
+.flag.end span { left: auto; right: 7px; border-radius: 2px 0 0 2px; }
+.flag:hover::before { width: 3px; }
 .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; }
 .ticks { position: absolute; inset: auto 0 0 0; height: 13px; font-size: 11px; color: var(--muted); font-family: var(--mono); pointer-events: none; }
 .ticks span { position: absolute; bottom: 0; transform: translateX(-50%); }

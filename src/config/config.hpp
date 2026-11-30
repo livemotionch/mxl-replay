@@ -102,6 +102,8 @@ struct Config
     FlowModuleKind flowModule = FlowModuleKind::DisCuda;
     InterpPreset preset = InterpPreset::Balanced;
     AudioMode slowmoAudio = AudioMode::Mute;
+    // REPLAY_AUDIO_CHANNELS: audio channels per camera and per channel, recorded, played and sent (1–16).
+    int audioChannels = 2;
     int rampFrames = 3;
     double hfrSnap = 0.1;
     int segmentSeconds = 10;

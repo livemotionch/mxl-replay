@@ -12,6 +12,8 @@ export interface Camera {
   newest_ns: number;
   buffer_hours: number;
   last_frame_age_s: number;
+  /** The input's audio peak of about the last 150 ms per channel (REPLAY_AUDIO_CHANNELS), in dBFS (-100: silent). */
+  audio_peak_db?: number[];
 }
 
 export interface Channel {
@@ -29,8 +31,13 @@ export interface Channel {
   shot_id: string;
   clip: string;
   playlist: string;
+  /** The entry playing; -1 when it was removed from the playlist while it played. */
   playlist_index: number;
+  /** The entry Next takes (and that follows this one when it goes on): skipped entries passed over; -1 none. */
+  playlist_next?: number;
   playlist_loop: boolean;
+  /** The output's audio peak of about the last 150 ms per channel (REPLAY_AUDIO_CHANNELS), in dBFS (-100: silent). */
+  audio_peak_db?: number[];
   has_in: boolean;
   has_out: boolean;
   in_ns: number;
@@ -80,6 +87,8 @@ export interface Status {
   gpu: boolean;
   free_bytes: number;
   storage_bps: number;
+  /** REPLAY_AUDIO_CHANNELS: audio channels per camera and channel. */
+  audio_channels?: number;
   cameras: Camera[];
   channels: Channel[];
   operators?: Operator[];
@@ -115,6 +124,7 @@ export interface PlaylistSummary {
   loop: boolean;
   entries: number;
   clip_ids: string[];
+  aux_source?: string;
   duration_ns: number;
 }
 
@@ -127,6 +137,42 @@ export interface PlaylistEntry {
   transition_frames: number;
   audio_frames?: number;
   own_audio?: boolean;
+  /** Playback passes over the entry; cueing it on purpose still plays it. */
+  skip?: boolean;
+}
+
+/** A point in the recording (GET /api/v1/marks), like an EVS cue point; shared by every operator. */
+export interface Mark {
+  id: string;
+  name: string;
+  tai_ns: number;
+  tc: string;
+  camera: number;
+  /** The channel it was marked on; 0 none. */
+  channel: number;
+  created_ns: number;
+}
+
+/** A playlist's aux track (SPECIFICATION.md §7): audio under its entries, ducked while an entry's own audio plays. */
+export interface Aux {
+  /** An audio item's id or a clip's id; "" none. */
+  source: string;
+  level_db: number;
+  loop: boolean;
+  fade_out_frames: number;
+  duck_db: number;
+  attack_ms: number;
+  release_ms: number;
+}
+
+export const AUX_DEFAULTS: Aux = { source: "", level_db: 0, loop: true, fade_out_frames: 50, duck_db: -12, attack_ms: 200, release_ms: 500 };
+
+/** An uploaded file without video (GET /api/v1/audio): an aux track source. */
+export interface AudioItem {
+  id: string;
+  name: string;
+  samples: number;
+  duration_ns: number;
 }
 
 export interface Playlist {
@@ -134,6 +180,7 @@ export interface Playlist {
   name: string;
   loop: boolean;
   entries: PlaylistEntry[];
+  aux?: Aux;
   duration_ns: number;
 }
 
