@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import Pill from "./components/Pill.vue";
 import Segmented from "./components/Segmented.vue";
 import Multiview from "./components/Multiview.vue";
@@ -13,6 +13,7 @@ import SettingsTab from "./components/SettingsTab.vue";
 import { fmtBytes } from "./api.js";
 import { actionFor, comboOf } from "./keys.js";
 import { onHidAction, restoreHid, SHUTTLE_SPEEDS } from "./hid.js";
+import { onMidiAction, restoreMidi, showSpeed } from "./midi.js";
 import {
   active,
   cameras,
@@ -90,6 +91,39 @@ function pickOperator(index) {
   if (fromUrl >= 1) setOperator(fromUrl);
 }
 
+// The X-Touch One's fader and shuttle drive the speed: a burst of fader messages is one request at a time,
+// the newest value each (0 pauses; another speed sets it and plays).
+let driveTarget = null;
+let driveBusy = false;
+async function driveSpeed(speed) {
+  driveTarget = speed;
+  if (driveBusy) return;
+  driveBusy = true;
+  try {
+    while (driveTarget !== null) {
+      const s = driveTarget;
+      driveTarget = null;
+      if (s === 0) {
+        if (active.value?.playing) await transport("pause");
+      } else {
+        await setSpeed(s);
+        if (!active.value?.playing) await transport("play");
+      }
+    }
+  } finally {
+    driveBusy = false;
+  }
+}
+// Shuttle on the X-Touch's wheel: 5 % a tick from the speed the channel plays at (0 when paused).
+let shuttleSpeed = 0;
+const playingSpeed = () => (active.value?.playing ? (active.value.target_speed ?? 1) : 0);
+
+// The motor fader and the Play LED follow the selected channel.
+watch(
+  () => [active.value?.playing, active.value?.target_speed, active.value?.index],
+  () => showSpeed(playingSpeed(), !!active.value?.playing),
+);
+
 // Actions from the keyboard and the jog/shuttle. The page gets the first look (digits,
 // Enter, banks, create clip); the rest works on the selected channel.
 function dispatch(action, value) {
@@ -127,6 +161,16 @@ function dispatch(action, value) {
       return nudgeSpeed(-5);
     case "jog":
       return scrubFrames(value);
+    case "pause":
+      return transport("pause");
+    case "fader":
+      return driveSpeed(value);
+    case "shuttleMode":
+      shuttleSpeed = playingSpeed();
+      return;
+    case "shuttleStep":
+      shuttleSpeed = Math.max(-1, Math.min(2, Math.round(shuttleSpeed * 100 + value * 5) / 100));
+      return driveSpeed(shuttleSpeed);
     case "shuttle": {
       if (value === 0) return transport("pause");
       const s = Math.sign(value) * SHUTTLE_SPEEDS[Math.min(7, Math.abs(value))];
@@ -169,6 +213,8 @@ onMounted(() => {
   start();
   onHidAction((action, value) => dispatch(action, value));
   restoreHid();
+  onMidiAction((action, value) => dispatch(action, value));
+  restoreMidi();
 });
 onUnmounted(() => {
   window.removeEventListener("hashchange", onHash);

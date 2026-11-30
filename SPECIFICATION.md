@@ -526,7 +526,8 @@ tally; config import/export as one JSON document) — like the siblings.
 
 - Keyboard shortcuts (configurable map).
 - Optional: USB jog/shuttle controllers via the browser's WebHID API (e.g.
-  Contour ShuttlePro), mapped to scrub, speed and buttons. Out of scope: dedicated
+  Contour ShuttlePro), mapped to scrub, speed and buttons; a Behringer X-Touch One
+  (Mackie Control) via Web MIDI: fader for speed, wheel for jog and shuttle. Out of scope: dedicated
   LSM remote panels.
 
 ### 8.5 API

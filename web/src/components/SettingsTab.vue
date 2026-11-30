@@ -1,11 +1,12 @@
 <script setup>
 // Settings: the channel modes and play on red light (SPECIFICATION.md §8.2, §8.8), configuration
-// export/import as one JSON document (§8.5), the keyboard map and the jog/shuttle controller (§8.4).
+// export/import as one JSON document (§8.5), the keyboard map and the jog/shuttle controllers (§8.4).
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import Segmented from "./Segmented.vue";
 import { api, AUDIO_MODES, MOTION_MODES } from "../api.js";
 import { ACTIONS, comboOf, keyLabel, keymap, resetKeys, setKey } from "../keys.js";
 import { BUTTON_LAYOUTS, connectHid, disconnectHid, hid, SHUTTLE_SPEEDS } from "../hid.js";
+import { connectMidi, disconnectMidi, midi, useInput } from "../midi.js";
 import { act, channelPost, channels, refreshLists, refreshStatus, setMode, state } from "../store.js";
 
 // Channel modes (the same calls the LSM screen made): they apply at once and are not kept over a restart.
@@ -245,6 +246,38 @@ const ACTION_LABELS = { ...Object.fromEntries(ACTIONS.map((a) => [a.id, a.label]
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div class="panel">
+      <h3>Behringer X-Touch One (Web MIDI)</h3>
+      <p class="note">
+        In its Mackie Control mode (MC, the default). The fader sets the selected channel's speed from 0 to 100 % and plays (bottom pauses); the motor fader follows
+        the speed when nobody holds it. The wheel steps frames; <b>Scrub</b> switches it to shuttle (its LED lit): 5 % a tick, −100 % to 200 %, through 0 pauses.
+        Play plays or pauses, Stop pauses, ◀◀ / ▶▶ go one second back or forward.
+      </p>
+      <div v-if="!midi.supported" class="warnbox">This browser has no Web MIDI: use Chrome, Edge or Firefox.</div>
+      <div v-else-if="!midi.secure" class="warnbox">Web MIDI needs a secure page: open the UI over https or on localhost (for example through an SSH tunnel).</div>
+      <template v-else>
+        <dl class="kv">
+          <dt>Device</dt>
+          <dd>{{ midi.device || "none" }}</dd>
+          <template v-if="midi.device">
+            <dt>Fader</dt>
+            <dd>{{ midi.fader == null ? "–" : `${Math.round((midi.fader / 16383) * 100)} %` }}{{ midi.touched ? " (held)" : "" }}</dd>
+            <dt>Wheel</dt>
+            <dd>{{ midi.shuttle ? "shuttle" : "jog" }}</dd>
+          </template>
+        </dl>
+        <div v-if="midi.error" class="msg err">{{ midi.error }}</div>
+        <div class="actions">
+          <select v-if="midi.inputs.length" :value="midi.inputs.find((i) => i.name === midi.device)?.id || ''" @change="useInput($event.target.value)">
+            <option value="" disabled>Choose a MIDI input</option>
+            <option v-for="i in midi.inputs" :key="i.id" :value="i.id">{{ i.name }}</option>
+          </select>
+          <button v-if="midi.device" class="btn secondary" @click="disconnectMidi">Disconnect</button>
+          <button v-if="!midi.inputs.length" class="btn" @click="connectMidi">Connect</button>
+        </div>
+      </template>
     </div>
   </div>
 </template>
