@@ -33,6 +33,18 @@ struct OperatingPoint
     float overlap = 0.75f;
     bool variational = true;
     float splatSize = 4.f;
+    // Where the flow comes from on the GPU: DIS (these operating points) or NVIDIA's optical flow
+    // engine (NVOF, Turing and newer; the operating point is then unused).
+    enum class Source
+    {
+        Dis,
+        Nvof
+    };
+    Source source = Source::Dis;
+    // Forward and backward flow, splatted to the output's moment with occlusion handling
+    // (REPLAY_INTERP_METHOD=bidir, the default). false: one forward flow sampled at the output
+    // position (`legacy`, what 1.8.7 did).
+    bool bidirectional = true;
 };
 
 [[nodiscard]] OperatingPoint operatingPoint(InterpPreset preset);

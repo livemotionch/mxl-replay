@@ -291,7 +291,7 @@ std::vector<std::string> configKeys()
 {
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
-        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
+        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
@@ -394,7 +394,28 @@ char const* tcModeName(TcMode mode)
 
 char const* flowModuleName(FlowModuleKind kind)
 {
-    return kind == FlowModuleKind::Ofa ? "ofa" : "dis-cuda";
+    return kind == FlowModuleKind::Ofa ? "ofa" : kind == FlowModuleKind::Nvof ? "nvof" : "dis-cuda";
+}
+
+FlowModuleKind parseFlowModule(std::string const& text, bool* ok)
+{
+    if (ok != nullptr)
+    {
+        *ok = true;
+    }
+    if (text == "ofa")
+    {
+        return FlowModuleKind::Ofa;
+    }
+    if (text == "nvof")
+    {
+        return FlowModuleKind::Nvof;
+    }
+    if (text != "dis-cuda" && ok != nullptr)
+    {
+        *ok = false;
+    }
+    return FlowModuleKind::DisCuda;
 }
 
 std::map<std::string, std::string> readConfigFile(std::string const& path)
@@ -659,19 +680,19 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.vmx.threads = parseInt("REPLAY_VMX_THREADS", take(values, "REPLAY_VMX_THREADS", "1"), 1, 16);
     cfg.uploadMaxMb = parseInt("REPLAY_UPLOAD_MAX_MB", take(values, "REPLAY_UPLOAD_MAX_MB", "8192"), 0, 1048576);
     cfg.protectMaxPct = parseInt("REPLAY_PROTECT_MAX_PCT", take(values, "REPLAY_PROTECT_MAX_PCT", "50"), 1, 100);
-    auto const flow = lower(take(values, "REPLAY_FLOW_MODULE", "dis-cuda"));
-    if (flow == "ofa")
+    bool flowOk = false;
+    cfg.flowModule = parseFlowModule(lower(take(values, "REPLAY_FLOW_MODULE", "dis-cuda")), &flowOk);
+    if (!flowOk)
     {
-        cfg.flowModule = FlowModuleKind::Ofa;
+        throw ConfigError("REPLAY_FLOW_MODULE must be dis-cuda, nvof or ofa");
     }
-    else if (flow == "dis-cuda")
+    auto const method = lower(take(values, "REPLAY_INTERP_METHOD", "bidir"));
+    if (method != "bidir" && method != "legacy")
     {
-        cfg.flowModule = FlowModuleKind::DisCuda;
+        throw ConfigError("REPLAY_INTERP_METHOD must be bidir or legacy");
     }
-    else
-    {
-        throw ConfigError("REPLAY_FLOW_MODULE must be dis-cuda or ofa");
-    }
+    cfg.bidirectional = method == "bidir";
+    cfg.rifeModel = take(values, "REPLAY_RIFE_MODEL", "");
     bool presetOk = false;
     cfg.preset = parsePreset(lower(take(values, "REPLAY_INTERP_PRESET", "balanced")), &presetOk);
     if (!presetOk)
@@ -901,18 +922,11 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         {
             throw ConfigError("CH tc must be source or output");
         }
-        auto const module = lower(take(values, "CH" + std::to_string(i) + "_FLOW", flowModuleName(cfg.flowModule)));
-        if (module == "ofa")
+        bool moduleOk = false;
+        channel.flow = parseFlowModule(lower(take(values, "CH" + std::to_string(i) + "_FLOW", flowModuleName(cfg.flowModule))), &moduleOk);
+        if (!moduleOk)
         {
-            channel.flow = FlowModuleKind::Ofa;
-        }
-        else if (module == "dis-cuda")
-        {
-            channel.flow = FlowModuleKind::DisCuda;
-        }
-        else
-        {
-            throw ConfigError("CH flow must be dis-cuda or ofa");
+            throw ConfigError("CH flow must be dis-cuda, nvof or ofa");
         }
         channel.atmosCamera = parseInt("CH_ATMOS", take(values, "CH" + std::to_string(i) + "_ATMOS", "0"), 0, cfg.inputs);
         if (!parseBool(take(values, "CH" + std::to_string(i) + "_LOCK", i == 2 ? "false" : "false"), &channel.lockToFirst))
@@ -972,6 +986,11 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_PROTECT_MAX_PCT=" << config.protectMaxPct << "\n";
     out << "REPLAY_FLOW_MODULE=" << flowModuleName(config.flowModule) << "\n";
     out << "REPLAY_INTERP_PRESET=" << presetName(config.preset) << "\n";
+    out << "REPLAY_INTERP_METHOD=" << (config.bidirectional ? "bidir" : "legacy") << "\n";
+    if (!config.rifeModel.empty())
+    {
+        out << "REPLAY_RIFE_MODEL=" << config.rifeModel << "\n";
+    }
     out << "REPLAY_SLOWMO_AUDIO=" << audioModeName(config.slowmoAudio) << "\n";
     out << "MXL_DOMAIN_SCAN_PATH=" << config.scanPath << "\n";
     out << "MXL_OUTPUT_DOMAIN_DIR=" << config.outputDomainDir << "\n";

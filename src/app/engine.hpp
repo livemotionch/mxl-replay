@@ -24,12 +24,14 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace replay
@@ -180,6 +182,10 @@ public:
     void gotoOut(int channel);
     void setAngle(int channel, int camera);
     void setMotion(int channel, MotionMode mode);
+    // The channel's optical flow for interpolation (live: the next flows computed ahead use it).
+    void setFlowModule(int channel, FlowModuleKind module);
+    // The operating point a flow of `module` is computed with (NVOF only where available).
+    [[nodiscard]] OperatingPoint flowOperatingPoint(FlowModuleKind module, InterpPreset preset) const;
     void setAudioMode(int channel, AudioMode mode);
     void setTimecodeMode(int channel, TcMode mode);
     void setLock(int channel, bool enabled);
@@ -304,6 +310,28 @@ public:
     static constexpr std::uint64_t kUploadReserveBytes = 1ull << 30;
     // Stops a running upload (shutdown): it fails with "shutting down" after its current frame.
     void stopUploads() { uploadsStopped_.store(true); }
+
+    // Clip renders ahead of time (render ahead): a clip's range at a slow speed, rendered with a better
+    // interpolation than live playout can afford (RIFE, NVOF or DIS quality, bidirectional) into a new
+    // library clip that plays at 100 %. One job at a time on a worker thread; jobs wait in a queue.
+    struct RenderRequest
+    {
+        std::string clipId;
+        // rife, nvof or dis.
+        std::string engine;
+        double speed = 0.25;
+        InterpPreset preset = InterpPreset::Quality;
+    };
+    // The job's id; empty and `error` set when it cannot start (unknown clip: error starts with "not found").
+    std::string startRender(RenderRequest const& request, std::string& error);
+    // Cancels a queued or running job and drops it from the list (a finished one is only dropped).
+    bool cancelRender(std::string const& id);
+    [[nodiscard]] std::string rendersJson() const;
+    // One job as rendersJson lists it; "null" when unknown.
+    [[nodiscard]] std::string renderJson(std::string const& id) const;
+    // The engines this replay can render with (rife when the helper, its model and a GPU are there).
+    [[nodiscard]] std::vector<std::string> renderEngines() const;
+    void stopRenders();
     std::string exportClip(std::string const& id, std::string& error);
     bool consolidate(std::string const& id, std::string& error);
 
@@ -620,6 +648,20 @@ private:
     // One upload at a time: each starts after the library's newest frame.
     std::mutex uploadMutex_;
     std::atomic<bool> uploadsStopped_{false};
+
+    struct RenderJob;
+    [[nodiscard]] static std::string renderJobJson(RenderJob const& job);
+    void renderLoop();
+    // Renders the job's pictures and stores them as a library clip; false and `error` on failure.
+    bool runRender(RenderJob& job, std::string& error);
+    // The finished pictures (stored codec) as a new library clip; its id.
+    std::string storeRendered(RenderJob const& job, std::vector<std::vector<std::uint8_t>> const& pictures, std::string& error);
+    mutable std::mutex renderMutex_;
+    std::condition_variable renderCv_;
+    std::vector<std::shared_ptr<RenderJob>> renderJobs_;
+    std::thread renderThread_;
+    bool renderStop_ = false;
+    std::uint64_t renderSerial_ = 1;
     std::uint64_t cameraBudgetBytes_ = 0; // the camera buffers' size on disk (estimate at start)
     std::string storeUpload(UploadSource const& source, std::string const& name, std::string& error);
     struct Preview

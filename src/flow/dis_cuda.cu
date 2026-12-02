@@ -13,13 +13,20 @@
 
 #include <nvjpeg.h>
 
+#include "nvOpticalFlowCuda.h"
+
+#include <dlfcn.h>
+
 #include <cuda.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <thread>
 #include <vector>
 
 namespace replay
@@ -853,6 +860,264 @@ __global__ void blendKernel(std::uint8_t const* ay, std::uint8_t const* acb, std
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Bidirectional interpolation (REPLAY_INTERP_METHOD=bidir). The flow raster is fw × fh; flows are in raster
+// pixels. F: A → B, G: B → A. For an output at phase t:
+//  1. every raster pixel of A moves to p + t·F(p) and every pixel of B to p + (1 − t)·G(p); each lands, with
+//     the A → B motion it carries (F(p), or −G(p)), on the 2 × 2 raster cells around it. Where several land,
+//     the one whose forward and backward flow agree best wins (atomicMin on the error, then a second pass
+//     writes the winner's motion);
+//  2. cells nothing landed on (disocclusions) take the mean of their filled neighbours, a few sweeps;
+//  3. each output pixel x with motion m reads A at x − t·m and B at x + (1 − t)·m. A side is used where its
+//     own flow agrees with m (visible there); where both are, they are mixed by t, where neither, by t too.
+// The legacy kernel (blendKernel) read the flow at x itself, which belongs to whatever A shows at x, not to
+// what moves there by t: moving edges smeared and doubled.
+
+__device__ inline float consistencyError(float const* fu, float const* fv, float const* gu, float const* gv, int fw, int fh, float px, float py)
+{
+    // |F(p) + G(p + F(p))|: small where p is visible in both frames and the flows agree.
+    float const u = sampleF(fu, fw, fh, px, py);
+    float const v = sampleF(fv, fw, fh, px, py);
+    float const bu = sampleF(gu, fw, fh, px + u, py + v);
+    float const bv = sampleF(gv, fw, fh, px + u, py + v);
+    return hypotf(u + bu, v + bv);
+}
+
+__global__ void splatKernel(float const* fu, float const* fv, float const* gu, float const* gv, int fw, int fh, float t, int pass, unsigned* best,
+    float* mu, float* mv)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    int const side = blockIdx.z; // 0: from A along F, 1: from B along G
+    if (x >= fw || y >= fh)
+    {
+        return;
+    }
+    int const i = y * fw + x;
+    float const* su = side == 0 ? fu : gu;
+    float const* sv = side == 0 ? fv : gv;
+    float const* ou = side == 0 ? gu : fu;
+    float const* ov = side == 0 ? gv : fv;
+    float const u = su[i];
+    float const v = sv[i];
+    float const travel = side == 0 ? t : 1.f - t;
+    float const qx = static_cast<float>(x) + travel * u;
+    float const qy = static_cast<float>(y) + travel * v;
+    // Prefer the side the output is closer to on ties (its picture is sharper there), and consistent motion.
+    float const err = consistencyError(su, sv, ou, ov, fw, fh, static_cast<float>(x), static_cast<float>(y)) + 0.01f * travel;
+    unsigned const key = __float_as_uint(fmaxf(err, 0.f));
+    // The motion A → B this sample carries.
+    float const mx = side == 0 ? u : -u;
+    float const my = side == 0 ? v : -v;
+    int const x0 = static_cast<int>(floorf(qx));
+    int const y0 = static_cast<int>(floorf(qy));
+    for (int dy = 0; dy <= 1; ++dy)
+    {
+        for (int dx = 0; dx <= 1; ++dx)
+        {
+            int const cx = x0 + dx;
+            int const cy = y0 + dy;
+            if (cx < 0 || cy < 0 || cx >= fw || cy >= fh)
+            {
+                continue;
+            }
+            int const c = cy * fw + cx;
+            if (pass == 0)
+            {
+                atomicMin(&best[c], key);
+            }
+            else if (best[c] == key)
+            {
+                mu[c] = mx;
+                mv[c] = my;
+            }
+        }
+    }
+}
+
+__global__ void fillKernel(unsigned const* best, float const* mu, float const* mv, unsigned* bestOut, float* muOut, float* mvOut, int fw, int fh)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= fw || y >= fh)
+    {
+        return;
+    }
+    int const i = y * fw + x;
+    // Cells start at 0x7f7f7f7f (a memset; a huge finite float as bits, above every error and the fill mark).
+    constexpr unsigned kEmpty = 0x7f7f7f7fu;
+    if (best[i] != kEmpty)
+    {
+        bestOut[i] = best[i];
+        muOut[i] = mu[i];
+        mvOut[i] = mv[i];
+        return;
+    }
+    // A disocclusion opens behind a moving object and shows background, which mostly moves less: take the
+    // mean of the filled neighbours whose motion is within a pixel of the slowest of them.
+    float su = 0.f;
+    float sv = 0.f;
+    float n = 0.f;
+    float minMag = 1e30f;
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int const nx = x + dx;
+            int const ny = y + dy;
+            if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= fw || ny >= fh)
+            {
+                continue;
+            }
+            int const j = ny * fw + nx;
+            if (best[j] != kEmpty)
+            {
+                minMag = fminf(minMag, hypotf(mu[j], mv[j]));
+            }
+        }
+    }
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int const nx = x + dx;
+            int const ny = y + dy;
+            if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= fw || ny >= fh)
+            {
+                continue;
+            }
+            int const j = ny * fw + nx;
+            if (best[j] != kEmpty && hypotf(mu[j], mv[j]) <= minMag + 1.f)
+            {
+                su += mu[j];
+                sv += mv[j];
+                n += 1.f;
+            }
+        }
+    }
+    if (n > 0.f)
+    {
+        bestOut[i] = 0x7f000000u; // filled (large but finite)
+        muOut[i] = su / n;
+        mvOut[i] = sv / n;
+    }
+    else
+    {
+        bestOut[i] = kEmpty;
+        muOut[i] = 0.f;
+        mvOut[i] = 0.f;
+    }
+}
+
+__global__ void bidirKernel(std::uint8_t const* ay, std::uint8_t const* acb, std::uint8_t const* acr, std::uint8_t const* by, std::uint8_t const* bcb,
+    std::uint8_t const* bcr, int aPitchY, int aPitchC, int bPitchY, int bPitchC, int width, int height, float const* fu, float const* fv, float const* gu,
+    float const* gv, float const* mu, float const* mv, int fw, int fh, float t, std::uint8_t* oy, std::uint8_t* ocb, std::uint8_t* ocr, int oPitchY,
+    int oPitchC)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height)
+    {
+        return;
+    }
+    float const sx = static_cast<float>(fw) / static_cast<float>(width);
+    float const sy = static_cast<float>(fh) / static_cast<float>(height);
+    // The output pixel on the flow raster, and its motion there (raster pixels).
+    float const rx = (static_cast<float>(x) + 0.5f) * sx - 0.5f;
+    float const ry = (static_cast<float>(y) + 0.5f) * sy - 0.5f;
+    float const m0 = sampleF(mu, fw, fh, rx, ry);
+    float const m1 = sampleF(mv, fw, fh, rx, ry);
+    // Where it comes from in A and B (raster), and whether each frame's own flow there agrees.
+    float const ax = rx - t * m0;
+    float const ayr = ry - t * m1;
+    float const bx = rx + (1.f - t) * m0;
+    float const byr = ry + (1.f - t) * m1;
+    float const eA = hypotf(sampleF(fu, fw, fh, ax, ayr) - m0, sampleF(fv, fw, fh, ax, ayr) - m1);
+    float const eB = hypotf(sampleF(gu, fw, fh, bx, byr) + m0, sampleF(gv, fw, fh, bx, byr) + m1);
+    // Disagreement in raster pixels; soft visibility (1 px on a full-resolution raster = 1).
+    float const scale = 1.f / fmaxf(sx, 1e-3f);
+    float const visA = __expf(-(eA * scale) * (eA * scale) / 8.f);
+    float const visB = __expf(-(eB * scale) * (eB * scale) / 8.f);
+    float wA = (1.f - t) * visA;
+    float wB = t * visB;
+    if (wA + wB < 1e-3f)
+    {
+        wA = 1.f - t;
+        wB = t;
+    }
+    float const norm = 1.f / (wA + wB);
+    wA *= norm;
+    wB *= norm;
+    // Full-resolution positions.
+    float const pax = (ax + 0.5f) / sx - 0.5f;
+    float const pay = (ayr + 0.5f) / sy - 0.5f;
+    float const pbx = (bx + 0.5f) / sx - 0.5f;
+    float const pby = (byr + 0.5f) / sy - 0.5f;
+    float const y0 = sampleU8(ay, aPitchY, width, height, pax, pay);
+    float const y1 = sampleU8(by, bPitchY, width, height, pbx, pby);
+    oy[y * oPitchY + x] = static_cast<std::uint8_t>(fminf(255.f, fmaxf(0.f, wA * y0 + wB * y1 + 0.5f)));
+    if ((x & 1) == 0)
+    {
+        int const cw = width / 2;
+        int const cx = x / 2;
+        // Chroma is half width: its sample positions are the luma ones halved in x.
+        float const cb0 = sampleU8(acb, aPitchC, cw, height, (pax + 0.5f) * 0.5f - 0.5f, pay);
+        float const cb1 = sampleU8(bcb, bPitchC, cw, height, (pbx + 0.5f) * 0.5f - 0.5f, pby);
+        float const cr0 = sampleU8(acr, aPitchC, cw, height, (pax + 0.5f) * 0.5f - 0.5f, pay);
+        float const cr1 = sampleU8(bcr, bPitchC, cw, height, (pbx + 0.5f) * 0.5f - 0.5f, pby);
+        ocb[y * oPitchC + cx] = static_cast<std::uint8_t>(fminf(255.f, fmaxf(0.f, wA * cb0 + wB * cb1 + 0.5f)));
+        ocr[y * oPitchC + cx] = static_cast<std::uint8_t>(fminf(255.f, fmaxf(0.f, wA * cr0 + wB * cr1 + 0.5f)));
+    }
+}
+
+// NVOF S10.5 vectors on a grid of `grid` pixels → float flow in raster pixels (one raster cell per grid cell).
+__global__ void nvofToFloatKernel(short2 const* src, int stridePixels, int fw, int fh, float invScale, float* u, float* v)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= fw || y >= fh)
+    {
+        return;
+    }
+    short2 const s = src[y * stridePixels + x];
+    u[y * fw + x] = static_cast<float>(s.x) * (1.f / 32.f) * invScale;
+    v[y * fw + x] = static_cast<float>(s.y) * (1.f / 32.f) * invScale;
+}
+
+// 3 × 3 median of a flow component: NVOF's block vectors have outliers at edges.
+__global__ void median3Kernel(float const* src, float* dst, int fw, int fh)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= fw || y >= fh)
+    {
+        return;
+    }
+    float w[9];
+    int n = 0;
+    for (int dy = -1; dy <= 1; ++dy)
+    {
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            int const nx = max(0, min(fw - 1, x + dx));
+            int const ny = max(0, min(fh - 1, y + dy));
+            w[n++] = src[ny * fw + nx];
+        }
+    }
+    for (int i = 1; i < 9; ++i)
+    {
+        float const k = w[i];
+        int j = i - 1;
+        while (j >= 0 && w[j] > k)
+        {
+            w[j + 1] = w[j];
+            --j;
+        }
+        w[j + 1] = k;
+    }
+    dst[y * fw + x] = w[4];
+}
+
 // v210 kernels: one thread per 6-pixel group (launch with v210Grid). One thread per
 // row, as before, kept the GPU nearly idle and took milliseconds per frame.
 dim3 v210Grid(int width, int height)
@@ -1252,8 +1517,11 @@ int loadPair(std::uint8_t const* jpegA, std::size_t sizeA, std::string const& ke
 // drops the last reference: every holder has synchronised its own work with it by then.
 struct GpuFlow
 {
+    // A → B, and B → A when the flow is bidirectional (bu null: legacy interpolation).
     float* u = nullptr;
     float* v = nullptr;
+    float* bu = nullptr;
+    float* bv = nullptr;
     int width = 0;
     int height = 0;
 
@@ -1265,8 +1533,347 @@ struct GpuFlow
     {
         devFree(u);
         devFree(v);
+        devFree(bu);
+        devFree(bv);
     }
 };
+
+namespace
+{
+// ------------------------------------------------------------------------------------------------- NVOF
+// NVIDIA Optical Flow through its CUDA interface: libnvidia-opticalflow.so.1 comes with the driver (the
+// container toolkit mounts it with the `video` or `compute` capability), loaded at run time so the binary
+// runs without it. One session per thread (flow workers, the render worker), on that thread's stream.
+struct NvofLibrary
+{
+    NV_OF_CUDA_API_FUNCTION_LIST api{};
+    bool loaded = false;
+    std::string error;
+};
+
+NvofLibrary const& nvofLibrary()
+{
+    static NvofLibrary const library = [] {
+        NvofLibrary lib;
+        void* handle = dlopen("libnvidia-opticalflow.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (handle == nullptr)
+        {
+            lib.error = "libnvidia-opticalflow.so.1 not found";
+            return lib;
+        }
+        using Create = NV_OF_STATUS(NVOFAPI*)(uint32_t, NV_OF_CUDA_API_FUNCTION_LIST*);
+        auto create = reinterpret_cast<Create>(dlsym(handle, "NvOFAPICreateInstanceCuda"));
+        if (create == nullptr || create(NV_OF_API_VERSION, &lib.api) != NV_OF_SUCCESS)
+        {
+            lib.error = "NvOFAPICreateInstanceCuda failed";
+            return lib;
+        }
+        lib.loaded = true;
+        return lib;
+    }();
+    return library;
+}
+
+int envGrid()
+{
+    char const* text = std::getenv("REPLAY_NVOF_GRID");
+    int const grid = text != nullptr ? std::atoi(text) : 0;
+    return grid == 1 || grid == 2 || grid == 4 ? grid : 0;
+}
+
+NV_OF_PERF_LEVEL envPerf()
+{
+    char const* text = std::getenv("REPLAY_NVOF_PERF");
+    std::string const level = text != nullptr ? text : "slow";
+    return level == "fast" ? NV_OF_PERF_LEVEL_FAST : level == "medium" ? NV_OF_PERF_LEVEL_MEDIUM : NV_OF_PERF_LEVEL_SLOW;
+}
+
+struct Nvof
+{
+    NvOFHandle handle = nullptr;
+    NvOFGPUBufferHandle input[2]{};
+    NvOFGPUBufferHandle output[2]{};
+    CUdeviceptr inputPtr[2]{};
+    std::uint32_t inputPitch[2]{};
+    CUdeviceptr outputPtr[2]{};
+    std::uint32_t outputPitch[2]{};
+    int width = 0;
+    int height = 0;
+    int grid = 0;
+    bool failed = false;
+
+    Nvof() = default;
+    Nvof(Nvof const&) = delete;
+    Nvof& operator=(Nvof const&) = delete;
+
+    ~Nvof()
+    {
+        release();
+    }
+
+    void release()
+    {
+        auto const& api = nvofLibrary().api;
+        if (handle == nullptr)
+        {
+            return;
+        }
+        for (int i = 0; i < 2; ++i)
+        {
+            if (input[i] != nullptr)
+            {
+                api.nvOFDestroyGPUBufferCuda(input[i]);
+            }
+            if (output[i] != nullptr)
+            {
+                api.nvOFDestroyGPUBufferCuda(output[i]);
+            }
+            input[i] = nullptr;
+            output[i] = nullptr;
+        }
+        api.nvOFDestroy(handle);
+        handle = nullptr;
+        width = 0;
+        height = 0;
+    }
+
+    // A session for width × height on the calling thread's stream (made once per size).
+    bool ensure(int w, int h)
+    {
+        if (handle != nullptr && w == width && h == height)
+        {
+            return true;
+        }
+        if (failed || !nvofLibrary().loaded || !prepareNv())
+        {
+            return false;
+        }
+        release();
+        auto const& api = nvofLibrary().api;
+        CUcontext context = nullptr;
+        cudaFree(nullptr); // the runtime's primary context is current from here on
+        // cuCtxGetCurrent through the runtime: the binary does not link libcuda (it must start without a driver).
+        using GetCurrent = CUresult (*)(CUcontext*);
+        void* entry = nullptr;
+        cudaDriverEntryPointQueryResult found{};
+        if (cudaGetDriverEntryPoint("cuCtxGetCurrent", &entry, cudaEnableDefault, &found) != cudaSuccess || entry == nullptr ||
+            reinterpret_cast<GetCurrent>(entry)(&context) != CUDA_SUCCESS || context == nullptr ||
+            api.nvCreateOpticalFlowCuda(context, &handle) != NV_OF_SUCCESS)
+        {
+            handle = nullptr;
+            failed = true;
+            return false;
+        }
+        // The finest grid the hardware offers unless REPLAY_NVOF_GRID says otherwise.
+        int chosen = envGrid();
+        if (chosen == 0)
+        {
+            std::uint32_t size = 0;
+            chosen = 4;
+            if (api.nvOFGetCaps(handle, NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES, nullptr, &size) == NV_OF_SUCCESS && size > 0)
+            {
+                std::vector<std::uint32_t> grids(size);
+                if (api.nvOFGetCaps(handle, NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES, grids.data(), &size) == NV_OF_SUCCESS)
+                {
+                    for (auto const g : grids)
+                    {
+                        chosen = std::min(chosen, static_cast<int>(g));
+                    }
+                }
+            }
+        }
+        NV_OF_INIT_PARAMS init{};
+        init.width = static_cast<std::uint32_t>(w);
+        init.height = static_cast<std::uint32_t>(h);
+        init.outGridSize = static_cast<NV_OF_OUTPUT_VECTOR_GRID_SIZE>(chosen);
+        init.hintGridSize = NV_OF_HINT_VECTOR_GRID_SIZE_UNDEFINED;
+        init.mode = NV_OF_MODE_OPTICALFLOW;
+        init.perfLevel = envPerf();
+        if (api.nvOFInit(handle, &init) != NV_OF_SUCCESS)
+        {
+            api.nvOFDestroy(handle);
+            handle = nullptr;
+            failed = true;
+            return false;
+        }
+        auto const stream = reinterpret_cast<CUstream>(nv().stream);
+        api.nvOFSetIOCudaStreams(handle, stream, stream);
+        int const ow = (w + chosen - 1) / chosen;
+        int const oh = (h + chosen - 1) / chosen;
+        for (int i = 0; i < 2; ++i)
+        {
+            NV_OF_BUFFER_DESCRIPTOR in{static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), NV_OF_BUFFER_USAGE_INPUT, NV_OF_BUFFER_FORMAT_GRAYSCALE8};
+            NV_OF_BUFFER_DESCRIPTOR out{static_cast<std::uint32_t>(ow), static_cast<std::uint32_t>(oh), NV_OF_BUFFER_USAGE_OUTPUT, NV_OF_BUFFER_FORMAT_SHORT2};
+            NV_OF_CUDA_BUFFER_STRIDE_INFO stride{};
+            if (api.nvOFCreateGPUBufferCuda(handle, &in, NV_OF_CUDA_BUFFER_TYPE_CUDEVICEPTR, &input[i]) != NV_OF_SUCCESS ||
+                api.nvOFCreateGPUBufferCuda(handle, &out, NV_OF_CUDA_BUFFER_TYPE_CUDEVICEPTR, &output[i]) != NV_OF_SUCCESS)
+            {
+                release();
+                failed = true;
+                return false;
+            }
+            inputPtr[i] = api.nvOFGPUBufferGetCUdeviceptr(input[i]);
+            api.nvOFGPUBufferGetStrideInfo(input[i], &stride);
+            inputPitch[i] = stride.strideInfo[0].strideXInBytes;
+            outputPtr[i] = api.nvOFGPUBufferGetCUdeviceptr(output[i]);
+            api.nvOFGPUBufferGetStrideInfo(output[i], &stride);
+            outputPitch[i] = stride.strideInfo[0].strideXInBytes;
+        }
+        width = w;
+        height = h;
+        grid = chosen;
+        return true;
+    }
+};
+
+Nvof& nvofState()
+{
+    thread_local Nvof state;
+    return state;
+}
+
+std::atomic<int> nvofGridSeen{0};
+
+// Forward and backward NVOF flow of the pair in slots a and 1 − a into `flow` (raster: the output grid).
+bool nvofFlowPair(DevPlanes const& planesA, DevPlanes const& planesB, GpuFlow& flow)
+{
+    auto& of = nvofState();
+    if (!of.ensure(planesA.width, planesA.height))
+    {
+        return false;
+    }
+    auto const& api = nvofLibrary().api;
+    auto& state = nv();
+    auto const copyLuma = [&](DevPlanes const& from, int i) {
+        return cudaMemcpy2DAsync(reinterpret_cast<void*>(of.inputPtr[i]), of.inputPitch[i], from.y, static_cast<std::size_t>(from.pitchY),
+                   static_cast<std::size_t>(from.width), static_cast<std::size_t>(from.height), cudaMemcpyDeviceToDevice, state.stream) == cudaSuccess;
+    };
+    if (!copyLuma(planesA, 0) || !copyLuma(planesB, 1))
+    {
+        return false;
+    }
+    for (int direction = 0; direction < 2; ++direction)
+    {
+        NV_OF_EXECUTE_INPUT_PARAMS in{};
+        in.inputFrame = of.input[direction];
+        in.referenceFrame = of.input[1 - direction];
+        in.disableTemporalHints = NV_OF_TRUE;
+        NV_OF_EXECUTE_OUTPUT_PARAMS out{};
+        out.outputBuffer = of.output[direction];
+        if (api.nvOFExecute(of.handle, &in, &out) != NV_OF_SUCCESS)
+        {
+            return false;
+        }
+    }
+    int const fw = (of.width + of.grid - 1) / of.grid;
+    int const fh = (of.height + of.grid - 1) / of.grid;
+    std::size_t const bytes = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh) * sizeof(float);
+    float* tmp = nullptr;
+    if (!devAlloc(flow.u, bytes) || !devAlloc(flow.v, bytes) || !devAlloc(flow.bu, bytes) || !devAlloc(flow.bv, bytes) || !devAlloc(tmp, bytes))
+    {
+        devFree(tmp);
+        return false;
+    }
+    float const invScale = 1.f / static_cast<float>(of.grid);
+    float* us[2] = {flow.u, flow.bu};
+    float* vs[2] = {flow.v, flow.bv};
+    for (int direction = 0; direction < 2; ++direction)
+    {
+        nvofToFloatKernel<<<grid2(fw, fh), block2(), 0, state.stream>>>(reinterpret_cast<short2 const*>(of.outputPtr[direction]),
+            static_cast<int>(of.outputPitch[direction] / sizeof(short2)), fw, fh, invScale, us[direction], vs[direction]);
+        // Median-filter both components (in place through tmp).
+        median3Kernel<<<grid2(fw, fh), block2(), 0, state.stream>>>(us[direction], tmp, fw, fh);
+        cudaMemcpyAsync(us[direction], tmp, bytes, cudaMemcpyDeviceToDevice, state.stream);
+        median3Kernel<<<grid2(fw, fh), block2(), 0, state.stream>>>(vs[direction], tmp, fw, fh);
+        cudaMemcpyAsync(vs[direction], tmp, bytes, cudaMemcpyDeviceToDevice, state.stream);
+    }
+    devFree(tmp);
+    flow.width = fw;
+    flow.height = fh;
+    nvofGridSeen.store(of.grid);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+// The motion field at phase t (bidirectional flow) on the flow raster: mu, mv (caller frees).
+bool splatMotion(GpuFlow const& flow, float t, float*& mu, float*& mv)
+{
+    int const fw = flow.width;
+    int const fh = flow.height;
+    std::size_t const cells = static_cast<std::size_t>(fw) * static_cast<std::size_t>(fh);
+    unsigned* best[2] = {nullptr, nullptr};
+    float* u2 = nullptr;
+    float* v2 = nullptr;
+    mu = nullptr;
+    mv = nullptr;
+    auto& state = nv();
+    bool ok = devAlloc(best[0], cells * sizeof(unsigned)) && devAlloc(best[1], cells * sizeof(unsigned)) && devAlloc(mu, cells * sizeof(float)) &&
+              devAlloc(mv, cells * sizeof(float)) && devAlloc(u2, cells * sizeof(float)) && devAlloc(v2, cells * sizeof(float));
+    if (ok)
+    {
+        // Empty: 0x7f7f7f7f in every cell (fillKernel's kEmpty).
+        cudaMemsetAsync(best[0], 0x7f, cells * sizeof(unsigned), state.stream);
+        cudaMemsetAsync(mu, 0, cells * sizeof(float), state.stream);
+        cudaMemsetAsync(mv, 0, cells * sizeof(float), state.stream);
+        dim3 const grid(grid2(fw, fh).x, grid2(fw, fh).y, 2);
+        splatKernel<<<grid, block2(), 0, state.stream>>>(flow.u, flow.v, flow.bu, flow.bv, fw, fh, t, 0, best[0], mu, mv);
+        splatKernel<<<grid, block2(), 0, state.stream>>>(flow.u, flow.v, flow.bu, flow.bv, fw, fh, t, 1, best[0], mu, mv);
+        // Holes: sweeps of neighbour means (each closes a 1-cell ring); enough for disocclusions of the size
+        // the motion opens at this raster, capped.
+        int const sweeps = std::min(64, std::max(8, (fw + 63) / 64));
+        int from = 0;
+        float* fromU = mu;
+        float* fromV = mv;
+        float* toU = u2;
+        float* toV = v2;
+        for (int sweep = 0; sweep < sweeps; ++sweep)
+        {
+            fillKernel<<<grid2(fw, fh), block2(), 0, state.stream>>>(best[from], fromU, fromV, best[1 - from], toU, toV, fw, fh);
+            from = 1 - from;
+            std::swap(fromU, toU);
+            std::swap(fromV, toV);
+        }
+        if (fromU != mu)
+        {
+            cudaMemcpyAsync(mu, fromU, cells * sizeof(float), cudaMemcpyDeviceToDevice, state.stream);
+            cudaMemcpyAsync(mv, fromV, cells * sizeof(float), cudaMemcpyDeviceToDevice, state.stream);
+        }
+    }
+    devFree(best[0]);
+    devFree(best[1]);
+    devFree(u2);
+    devFree(v2);
+    if (!ok)
+    {
+        devFree(mu);
+        devFree(mv);
+        mu = nullptr;
+        mv = nullptr;
+    }
+    return ok && cudaGetLastError() == cudaSuccess;
+}
+} // namespace
+
+bool nvofAvailable()
+{
+    // A session on a probe thread: the library, the device and its caps.
+    static bool const available = [] {
+        if (!nvofLibrary().loaded || cudaFlowDeviceCount() <= 0)
+        {
+            return false;
+        }
+        bool ok = false;
+        std::thread probe([&] { ok = nvofState().ensure(64, 64); });
+        probe.join();
+        return ok;
+    }();
+    return available;
+}
+
+int nvofGridSize()
+{
+    int const seen = nvofGridSeen.load();
+    return seen != 0 ? seen : envGrid();
+}
 
 int cudaFlowDeviceCount()
 {
@@ -1304,13 +1911,27 @@ std::shared_ptr<GpuFlow const> gpuComputeFlow(std::uint8_t const* jpegA, std::si
     float* grayA = nullptr;
     float* grayB = nullptr;
     auto flow = std::make_shared<GpuFlow>();
-    if (launchGray(state.slots[a], grayA) && launchGray(state.slots[1 - a], grayB))
+    if (op.source == OperatingPoint::Source::Nvof)
+    {
+        // Both directions always: NVOF's block vectors need the occlusion handling of the bidirectional path.
+        if (!nvofFlowPair(state.slots[a], state.slots[1 - a], *flow))
+        {
+            flow->u = nullptr;
+        }
+    }
+    else if (launchGray(state.slots[a], grayA) && launchGray(state.slots[1 - a], grayB))
     {
         auto const dev = computeFlowDevice(grayA, grayB, width, height, op);
         flow->u = dev.u;
         flow->v = dev.v;
         flow->width = dev.width;
         flow->height = dev.height;
+        if (op.bidirectional && dev.u != nullptr)
+        {
+            auto const back = computeFlowDevice(grayB, grayA, width, height, op);
+            flow->bu = back.u;
+            flow->bv = back.v;
+        }
     }
     devFree(grayA);
     devFree(grayB);
@@ -1374,11 +1995,25 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
         {
             return false;
         }
-        // Without a flow the kernel blends.
-        DevFlow const f = flow != nullptr ? DevFlow{flow->u, flow->v, flow->width, flow->height} : DevFlow{};
-        blendKernel<<<grid2(planesA.width, planesA.height), block2(), 0, nv().stream>>>(planesA.y, planesA.cb, planesA.cr, planesB.y, planesB.cb, planesB.cr,
-            planesA.pitchY, planesA.pitchC, planesB.pitchY, planesB.pitchC, planesA.width, planesA.height, f.u, f.v, f.width, f.height, phase,
-            state.slots[2].y, state.slots[2].cb, state.slots[2].cr, state.slots[2].pitchY, state.slots[2].pitchC);
+        float* mu = nullptr;
+        float* mv = nullptr;
+        if (flow != nullptr && flow->bu != nullptr && splatMotion(*flow, phase, mu, mv))
+        {
+            bidirKernel<<<grid2(planesA.width, planesA.height), block2(), 0, nv().stream>>>(planesA.y, planesA.cb, planesA.cr, planesB.y, planesB.cb,
+                planesB.cr, planesA.pitchY, planesA.pitchC, planesB.pitchY, planesB.pitchC, planesA.width, planesA.height, flow->u, flow->v, flow->bu,
+                flow->bv, mu, mv, flow->width, flow->height, phase, state.slots[2].y, state.slots[2].cb, state.slots[2].cr, state.slots[2].pitchY,
+                state.slots[2].pitchC);
+            devFree(mu);
+            devFree(mv);
+        }
+        else
+        {
+            // Without a flow the kernel blends.
+            DevFlow const f = flow != nullptr ? DevFlow{flow->u, flow->v, flow->width, flow->height} : DevFlow{};
+            blendKernel<<<grid2(planesA.width, planesA.height), block2(), 0, nv().stream>>>(planesA.y, planesA.cb, planesA.cr, planesB.y, planesB.cb,
+                planesB.cr, planesA.pitchY, planesA.pitchC, planesB.pitchY, planesB.pitchC, planesA.width, planesA.height, f.u, f.v, f.width, f.height,
+                phase, state.slots[2].y, state.slots[2].cb, state.slots[2].cr, state.slots[2].pitchY, state.slots[2].pitchC);
+        }
         source = &state.slots[2];
     }
     if (cudaStreamSynchronize(state.stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
@@ -1392,6 +2027,22 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
     }
     state.last = source;
     return true;
+}
+
+std::vector<std::uint8_t> gpuEncodeLast(int quality)
+{
+    auto& state = nv();
+    if (!state.ready || state.last == nullptr)
+    {
+        return {};
+    }
+    std::vector<std::uint8_t> jpeg;
+    if (!encodePlanes(*state.last, quality, jpeg))
+    {
+        cudaGetLastError();
+        return {};
+    }
+    return jpeg;
 }
 
 std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality)

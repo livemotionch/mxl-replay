@@ -69,6 +69,11 @@ std::vector<std::uint8_t> gpuEncodeFrame10(Frame10 const&, int)
     return {};
 }
 
+std::vector<std::uint8_t> gpuEncodeLast(int)
+{
+    return {};
+}
+
 void gpuReleaseHostMemory()
 {
 }
@@ -95,6 +100,16 @@ bool gpuCopyRows(void*, std::size_t, void const*, std::size_t, std::size_t, std:
 void* gpuContext()
 {
     return nullptr;
+}
+
+bool nvofAvailable()
+{
+    return false;
+}
+
+int nvofGridSize()
+{
+    return 0;
 }
 #endif
 

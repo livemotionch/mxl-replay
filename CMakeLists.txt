@@ -133,8 +133,20 @@ if(CUDAToolkit_FOUND)
     enable_language(CUDA)
     target_sources(replay-core PRIVATE src/flow/dis_cuda.cu)
     set_target_properties(replay-core PROPERTIES CUDA_ARCHITECTURES "75;86;89" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    target_link_libraries(replay-core PUBLIC CUDA::cudart CUDA::nvjpeg)
+    target_link_libraries(replay-core PUBLIC CUDA::cudart CUDA::nvjpeg ${CMAKE_DL_LIBS})
+    # NVIDIA Optical Flow SDK interface headers (BSD-3-Clause), loaded at run time from the driver.
+    target_include_directories(replay-core PRIVATE third_party/nvof)
     target_compile_definitions(replay-core PUBLIC REPLAY_WITH_CUDA=1 REPLAY_WITH_NVJPEG=1)
+endif()
+
+# The RIFE helper for clip renders (render ahead): built when ONNX Runtime is there
+# (-DONNXRUNTIME_ROOT=<dir with include/ and lib/>, the Dockerfile's ORT_VERSION).
+set(ONNXRUNTIME_ROOT "" CACHE PATH "ONNX Runtime (GPU) with include/ and lib/")
+if(ONNXRUNTIME_ROOT AND EXISTS ${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h)
+    add_executable(mxl-replay-rife src/tools/rife_main.cpp)
+    target_include_directories(mxl-replay-rife PRIVATE ${ONNXRUNTIME_ROOT}/include)
+    target_link_libraries(mxl-replay-rife PRIVATE replay-core ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so)
+    set_target_properties(mxl-replay-rife PROPERTIES BUILD_RPATH ${ONNXRUNTIME_ROOT}/lib INSTALL_RPATH /usr/local/lib)
 endif()
 
 if(REPLAY_BUILD_TESTS)

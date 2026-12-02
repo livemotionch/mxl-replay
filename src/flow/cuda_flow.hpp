@@ -17,6 +17,12 @@ namespace replay
 [[nodiscard]] bool cudaFlowAvailable();
 [[nodiscard]] bool ofaProbe();
 [[nodiscard]] bool ofaAvailable();
+// NVIDIA Optical Flow (libnvidia-opticalflow from the driver, CUDA interface): true when the library
+// loads and a session can be created on this device. Checked once.
+[[nodiscard]] bool nvofAvailable();
+// The NVOF session's output grid (1, 2 or 4; REPLAY_NVOF_GRID, else the finest the GPU offers) and
+// perf level ("slow", "medium", "fast"; REPLAY_NVOF_PERF, default slow): for the status.
+[[nodiscard]] int nvofGridSize();
 [[nodiscard]] char const* activeFlowModuleName();
 
 // "nvjpeg" when this binary was linked with nvJPEG and a device is visible.
@@ -86,6 +92,10 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
 // so recorder inputs and playout channels run in parallel. An MXL grain passed here is
 // page-locked on first use (direct DMA).
 [[nodiscard]] std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality);
+
+// JPEG of the picture the calling thread last rendered or decoded on the device (gpuRenderFromJpeg), without
+// a copy to the host and back (clip renders). Empty when there is none or the encode fails.
+[[nodiscard]] std::vector<std::uint8_t> gpuEncodeLast(int quality);
 
 // Unlock the MXL grain memory the calling thread passed to gpuEncodeV210. Call it
 // before releasing that MXL reader.

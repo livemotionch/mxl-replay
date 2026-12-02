@@ -561,6 +561,14 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         bool const hasMotion = fields.string("motion", motion);
         bool const hasAudio = fields.string("audio", audio);
         bool const hasTc = fields.string("timecode", tc);
+        std::string flowText;
+        bool const hasFlow = fields.string("flow", flowText);
+        bool flowOk = true;
+        auto const flowModule = hasFlow ? parseFlowModule(flowText, &flowOk) : FlowModuleKind::DisCuda;
+        if (!flowOk)
+        {
+            fields.invalid("flow", "dis-cuda or nvof");
+        }
         bool motionOk = true;
         bool audioOk = true;
         auto const motionMode = hasMotion ? parseMotion(motion, &motionOk) : MotionMode::Repeat;
@@ -581,9 +589,13 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         {
             return error(400, fields.error());
         }
-        if (!hasMotion && !hasAudio && !hasTc)
+        if (!hasMotion && !hasAudio && !hasTc && !hasFlow)
         {
-            return error(400, "motion, audio or timecode is required");
+            return error(400, "motion, audio, timecode or flow is required");
+        }
+        if (hasFlow)
+        {
+            engine.setFlowModule(channel, flowModule);
         }
         if (hasMotion)
         {
@@ -981,6 +993,21 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return channelCommand(engine, channel, suffixAfter(path, "/"), body);
     }
+    if (path == "/api/v1/renders" && method == "GET")
+    {
+        return json(200, engine.rendersJson());
+    }
+    if (path.rfind("/api/v1/renders/", 0) == 0 && method == "DELETE")
+    {
+        auto const id = path.substr(std::string("/api/v1/renders/").size());
+        if (!engine.cancelRender(id))
+        {
+            return error(404, "unknown render");
+        }
+        HttpResponse response;
+        response.status = 204;
+        return response;
+    }
     if (path == "/api/v1/operators" && method == "GET")
     {
         return json(200, engine.operatorsJson());
@@ -1169,6 +1196,37 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                 return error(problem == "unknown clip" ? 404 : 400, problem);
             }
             return json(200, "{\"consolidated\":true}");
+        }
+        if (action == "render" && method == "POST")
+        {
+            // Render ahead: {engine: rife|nvof|dis, speed: 0.05–1, preset?: fast|balanced|quality (dis)}.
+            Engine::RenderRequest render;
+            render.clipId = id;
+            if (!fields.string("engine", render.engine))
+            {
+                return error(400, "engine is required (rife, nvof or dis)");
+            }
+            if (!fields.number("speed", render.speed))
+            {
+                return error(400, "speed is required (0.05 to 1)");
+            }
+            std::string preset;
+            if (fields.string("preset", preset))
+            {
+                bool ok = false;
+                render.preset = parsePreset(preset, &ok);
+                if (!ok)
+                {
+                    return error(400, "preset must be fast, balanced or quality");
+                }
+            }
+            std::string problem;
+            auto const job = engine.startRender(render, problem);
+            if (job.empty())
+            {
+                return error(problem.rfind("not found", 0) == 0 ? 404 : 400, problem);
+            }
+            return json(202, engine.renderJson(job));
         }
         return error(404, "not found");
     }

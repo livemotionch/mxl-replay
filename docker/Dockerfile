@@ -3,6 +3,12 @@
 ARG CUDA_IMAGE=nvidia/cuda:12.8.2-devel-ubuntu24.04
 # The built-in MediaMTX of the WebRTC preview (own mode) is the official image's static binary (MIT).
 ARG MEDIAMTX_VERSION=1.20.1
+# Clip renders with RIFE (render ahead): ORT_VERSION (ONNX Runtime GPU for CUDA 12, from NuGet) builds the
+# helper and puts the model in the image; its CUDA EP needs cuDNN 9 and cuBLAS at run time, so the runtime
+# stage then starts from NVIDIA's cudnn runtime image (RUNTIME_IMAGE). Empty: no RIFE, the plain image.
+ARG ORT_VERSION=
+ARG RUNTIME_IMAGE=ubuntu:24.04
+ARG RIFE_MODEL_URL=https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z
 
 FROM bluenviron/mediamtx:${MEDIAMTX_VERSION} AS mediamtx
 
@@ -61,16 +67,35 @@ RUN git init /opt/nmos-cpp \
     && git -C /opt/nmos-cpp fetch --depth 1 origin "${NMOS_CPP_REF}" \
     && git -C /opt/nmos-cpp checkout FETCH_HEAD
 
+ARG ORT_VERSION
+ARG RIFE_MODEL_URL
+RUN mkdir -p /opt/ort /opt/rife && if [ -n "${ORT_VERSION}" ]; then \
+        set -eu; \
+        curl -fsSL -o /tmp/ort.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.gpu.linux/${ORT_VERSION}/microsoft.ml.onnxruntime.gpu.linux.${ORT_VERSION}.nupkg"; \
+        mkdir -p /tmp/ort /opt/ort/include /opt/ort/lib; \
+        unzip -q /tmp/ort.nupkg -d /tmp/ort; \
+        cp /tmp/ort/buildTransitive/native/include/*.h /opt/ort/include/; \
+        cp /tmp/ort/runtimes/linux-x64/native/libonnxruntime*.so* /opt/ort/lib/; \
+        rm -rf /tmp/ort /tmp/ort.nupkg; \
+        apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends p7zip-full && rm -rf /var/lib/apt/lists/*; \
+        curl -fsSL -o /tmp/rife.7z "${RIFE_MODEL_URL}"; \
+        7z x -o/tmp/rife /tmp/rife.7z >/dev/null; \
+        cp "$(find /tmp/rife -path '*rife_v2/*.onnx' | head -n1)" /opt/rife/rife.onnx; \
+        rm -rf /tmp/rife /tmp/rife.7z; \
+    fi
+
 COPY . /src
 COPY --from=webui /web/dist /src/web/dist
 COPY --from=operatorui /operator-ui/dist /src/operator-ui/dist
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DREPLAY_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
+        -DONNXRUNTIME_ROOT=/opt/ort \
     && cmake --build /src/build -j"$(nproc)" \
-    && /src/build/unit-tests
+    && /src/build/unit-tests \
+    && mkdir -p /opt/rife-bin && if [ -x /src/build/mxl-replay-rife ]; then cp /src/build/mxl-replay-rife /opt/rife-bin/; fi
 
-FROM ubuntu:24.04 AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl libjpeg-turbo8 libsqlite3-0 \
@@ -84,6 +109,10 @@ COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /src/build/mxl-replay /usr/local/bin/mxl-replay
 COPY --from=build /src/build/mxl-replay-harness /usr/local/bin/mxl-replay-harness
+# The RIFE helper, ONNX Runtime and the model: only when built with ORT_VERSION (empty directories otherwise).
+COPY --from=build /opt/ort/lib/ /usr/local/lib/
+COPY --from=build /opt/rife/ /usr/local/share/mxl-replay/
+COPY --from=build /opt/rife-bin/ /usr/local/bin/
 COPY --from=mediamtx /mediamtx /usr/local/bin/mediamtx
 COPY --from=mediamtx /LICENSE /usr/share/doc/mediamtx/LICENSE
 # ubuntu:24.04 already owns uid/gid 1000 (user "ubuntu"), so

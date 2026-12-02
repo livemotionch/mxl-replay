@@ -467,6 +467,7 @@ int main(int argc, char** argv)
             }
         }
         engine.stopUploads();
+        engine.stopRenders();
         server.stop();
         if (publisher)
         {

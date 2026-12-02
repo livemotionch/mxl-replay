@@ -17,6 +17,8 @@
 #include "util/logging.hpp"
 
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -29,6 +31,7 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -37,6 +40,17 @@ namespace replay
 {
 namespace
 {
+// A flow cached ahead is the module's: switching a channel's module does not reuse the other's flows.
+std::string moduleFlowKey(FlowModuleKind module, int camera, std::uint64_t taiA, std::uint64_t taiB)
+{
+    auto key = flowKey(camera, taiA, taiB);
+    if (module == FlowModuleKind::Nvof)
+    {
+        key += ":nvof";
+    }
+    return key;
+}
+
 PictureSettings picturesOf(Config const& config)
 {
     return PictureSettings{config.codec, config.jpegQuality, config.vmx};
@@ -399,7 +413,10 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         {"channels", std::to_string(config_.channels)}});
 }
 
-Engine::~Engine() = default;
+Engine::~Engine()
+{
+    stopRenders();
+}
 
 void Engine::setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer)
 {
@@ -1270,7 +1287,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         bool const second = storedB && storedA && storedB->taiNs != storedA->taiNs;
         GpuPicture gpuPicture;
         // Held until the picture is done.
-        auto const flow = wantFlow && second ? ahead.find(flowKey(camera, taiA, taiB)).gpu : nullptr;
+        auto const flow = wantFlow && second ? ahead.find(moduleFlowKey(cfg.flow, camera, taiA, taiB)).gpu : nullptr;
         bool onGpu = false;
         if (storedA && !storedA->jpeg.empty())
         {
@@ -1454,7 +1471,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     {
         // Interpolation on the CPU (REPLAY_ALLOW_CPU_INTERP without a GPU) with the flow computed ahead; blended
         // while it is not ready.
-        auto const flow = runtime.ahead->find(flowKey(camera, taiA, taiB)).cpu;
+        auto const flow = runtime.ahead->find(moduleFlowKey(cfg.flow, camera, taiA, taiB)).cpu;
         auto const op = operatingPoint(config_.preset);
         lock.unlock();
         if (flow)
@@ -1561,7 +1578,7 @@ void Engine::planFlows(int channel)
             auto const b = static_cast<std::uint64_t>(pair.frameB) * periodSrc;
             if (b <= newest)
             {
-                plan.push_back({flowKey(camera, a, b), camera, a, b, now + std::chrono::nanoseconds(pair.last * moving.framePeriodNs)});
+                plan.push_back({moduleFlowKey(cfg.flow, camera, a, b), camera, a, b, now + std::chrono::nanoseconds(pair.last * moving.framePeriodNs)});
             }
         }
     }
@@ -1572,7 +1589,15 @@ AheadFlow Engine::computeFlow(FlowAhead::Pair const& pair, int channel)
 {
     // On the channel's worker, without the engine lock: the rings have their own.
     AheadFlow flow;
-    auto const op = operatingPoint(config_.preset);
+    FlowModuleKind module = FlowModuleKind::DisCuda;
+    {
+        std::lock_guard lock{mutex_};
+        if (channel >= 1 && channel <= static_cast<int>(config_.channelList.size()))
+        {
+            module = config_.channelList[static_cast<std::size_t>(channel - 1)].flow;
+        }
+    }
+    auto const op = flowOperatingPoint(module, config_.preset);
     auto const* ring = ringOf(pair.camera);
     if (ring == nullptr)
     {
@@ -2306,6 +2331,25 @@ void Engine::setMotion(int channel, MotionMode mode)
         return;
     }
     config_.channelList[static_cast<std::size_t>(channel - 1)].motion = mode;
+}
+
+void Engine::setFlowModule(int channel, FlowModuleKind module)
+{
+    std::lock_guard lock{mutex_};
+    if (channel < 1 || channel > static_cast<int>(config_.channelList.size()))
+    {
+        return;
+    }
+    config_.channelList[static_cast<std::size_t>(channel - 1)].flow = module;
+}
+
+OperatingPoint Engine::flowOperatingPoint(FlowModuleKind module, InterpPreset preset) const
+{
+    auto op = operatingPoint(preset);
+    op.bidirectional = config_.bidirectional;
+    // NVOF when the channel asks for it and this GPU has it; DIS otherwise (ofa is still DIS).
+    op.source = module == FlowModuleKind::Nvof && nvofAvailable() ? OperatingPoint::Source::Nvof : OperatingPoint::Source::Dis;
+    return op;
 }
 
 void Engine::setAudioMode(int channel, AudioMode mode)
@@ -4865,6 +4909,15 @@ std::string Engine::statusJson() const
         << "\",\"label\":" << jsonString(deviceLabel(config_)) << ",\"tai_ns\":" << now << ",\"frame_ns\":" << period
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
+        << ",\"interp_method\":" << jsonString(config_.bidirectional ? "bidir" : "legacy") << ",\"flow_modules\":[\"dis-cuda\""
+        << (gpuPictures(config_) && nvofAvailable() ? ",\"nvof\"" : "") << "],\"nvof_grid\":" << nvofGridSize() << ",\"render_engines\":[" << [&] {
+               std::string list;
+               for (auto const& engine : renderEngines())
+               {
+                   list += (list.empty() ? "" : ",") + jsonString(engine);
+               }
+               return list;
+           }() << "]"
         << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
         << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false") << ",\"audio_channels\":" << config_.audioChannels
         << ",\"cameras\":[";
@@ -4906,7 +4959,7 @@ std::string Engine::statusJson() const
             << ",\"playing\":" << (channel.scheduler.playing ? "true" : "false") << ",\"speed\":" << channel.scheduler.speed
             << ",\"target_speed\":" << channel.scheduler.targetSpeed
             << ",\"position_ns\":" << channel.scheduler.positionNs << ",\"camera\":" << channel.scheduler.camera
-            << ",\"motion\":" << jsonString(motionName(cfg.motion)) << ",\"audio\":" << jsonString(audioModeName(cfg.audio))
+            << ",\"motion\":" << jsonString(motionName(cfg.motion)) << ",\"flow\":" << jsonString(flowModuleName(cfg.flow)) << ",\"audio\":" << jsonString(audioModeName(cfg.audio))
             << ",\"shot\":" << jsonString(shotStateName(channel.shot.state)) << ",\"clip\":" << jsonString(channel.clipId)
             << ",\"in_ns\":" << channel.inNs << ",\"out_ns\":" << channel.outNs << ",\"lock\":" << (cfg.lockToFirst ? "true" : "false")
             << ",\"has_in\":" << (channel.hasIn ? "true" : "false") << ",\"has_out\":" << (channel.hasOut ? "true" : "false")
@@ -4961,5 +5014,571 @@ std::string Engine::statusJson() const
     }
     out << "],\"preview\":" << previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{}) << '}';
     return out.str();
+}
+// ------------------------------------------------------------------------------------------- render ahead
+// A clip's range at `speed`, rendered into a library clip (SPECIFICATION.md §7.4). Output picture n shows the
+// clip at in + n · speed · period: an exact stored frame where that falls on one (copied as stored), else the
+// pair around it at a phase, interpolated by the job's engine.
+
+struct Engine::RenderJob
+{
+    std::string id;
+    std::string clipId;
+    std::string clipName;
+    std::string engine;
+    double speed = 0.25;
+    InterpPreset preset = InterpPreset::Quality;
+    std::string state = "queued";
+    int framesDone = 0;
+    int framesTotal = 0;
+    std::string resultClipId;
+    std::string error;
+    std::uint64_t createdNs = 0;
+    std::chrono::steady_clock::time_point started{};
+    std::chrono::steady_clock::time_point finished{};
+    std::atomic<bool> cancelled{false};
+    pid_t child = 0;
+};
+
+namespace
+{
+constexpr char const* kRifeHelper = "/usr/local/bin/mxl-replay-rife";
+constexpr char const* kRifeModel = "/usr/local/share/mxl-replay/rife.onnx";
+
+std::string rifeModelPath(Config const& config)
+{
+    return config.rifeModel.empty() ? std::string(kRifeModel) : config.rifeModel;
+}
+
+std::string engineLabel(std::string const& engine)
+{
+    return engine == "rife" ? "RIFE" : engine == "nvof" ? "NVOF" : "DIS";
+}
+} // namespace
+
+std::vector<std::string> Engine::renderEngines() const
+{
+    std::vector<std::string> engines;
+    if (!gpuPictures(config_))
+    {
+        return engines;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(kRifeHelper, ec) && std::filesystem::exists(rifeModelPath(config_), ec))
+    {
+        engines.emplace_back("rife");
+    }
+    if (nvofAvailable())
+    {
+        engines.emplace_back("nvof");
+    }
+    engines.emplace_back("dis");
+    return engines;
+}
+
+std::string Engine::startRender(RenderRequest const& request, std::string& error)
+{
+    auto const engines = renderEngines();
+    if (std::find(engines.begin(), engines.end(), request.engine) == engines.end())
+    {
+        error = "engine must be one of the render engines (" + [&] {
+            std::string list;
+            for (auto const& e : engines)
+            {
+                list += (list.empty() ? "" : ", ") + e;
+            }
+            return list.empty() ? std::string("none: no GPU") : list;
+        }() + ")";
+        return {};
+    }
+    if (!(request.speed >= 0.05 && request.speed <= 1.0))
+    {
+        error = "speed must be 0.05 to 1";
+        return {};
+    }
+    auto job = std::make_shared<RenderJob>();
+    {
+        std::lock_guard lock{mutex_};
+        auto const clip = catalog_.clip(request.clipId);
+        if (clip.id.empty())
+        {
+            error = "not found: clip " + request.clipId;
+            return {};
+        }
+        if (clip.outNs <= clip.inNs)
+        {
+            error = "the clip has no range";
+            return {};
+        }
+        job->clipName = clip.name;
+    }
+    job->clipId = request.clipId;
+    job->engine = request.engine;
+    job->speed = request.speed;
+    job->preset = request.preset;
+    job->createdNs = taiNowNs();
+    {
+        std::lock_guard lock{renderMutex_};
+        job->id = "render-" + std::to_string(renderSerial_++);
+        renderJobs_.insert(renderJobs_.begin(), job);
+        if (renderJobs_.size() > 50)
+        {
+            renderJobs_.resize(50);
+        }
+        if (!renderThread_.joinable())
+        {
+            renderStop_ = false;
+            renderThread_ = std::thread([this] { renderLoop(); });
+        }
+    }
+    renderCv_.notify_all();
+    logInfo("render_queued", {{"id", job->id}, {"clip", job->clipId}, {"engine", job->engine}, {"speed", std::to_string(job->speed)}});
+    return job->id;
+}
+
+bool Engine::cancelRender(std::string const& id)
+{
+    std::lock_guard lock{renderMutex_};
+    auto const it = std::find_if(renderJobs_.begin(), renderJobs_.end(), [&](auto const& job) { return job->id == id; });
+    if (it == renderJobs_.end())
+    {
+        return false;
+    }
+    (*it)->cancelled.store(true);
+    if ((*it)->child > 0)
+    {
+        ::kill((*it)->child, SIGTERM);
+    }
+    renderJobs_.erase(it);
+    return true;
+}
+
+std::string Engine::renderJobJson(RenderJob const& job)
+{
+    double seconds = 0;
+    if (job.state == "running")
+    {
+        seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count();
+    }
+    else if (job.state == "done" || job.state == "failed")
+    {
+        seconds = std::chrono::duration<double>(job.finished - job.started).count();
+    }
+    double const progress = job.framesTotal > 0 ? static_cast<double>(job.framesDone) / job.framesTotal : 0.0;
+    std::ostringstream out;
+    out << "{\"id\":" << jsonString(job.id) << ",\"clip_id\":" << jsonString(job.clipId) << ",\"clip_name\":" << jsonString(job.clipName)
+        << ",\"engine\":" << jsonString(job.engine) << ",\"speed\":" << job.speed << ",\"preset\":" << jsonString(presetName(job.preset))
+        << ",\"state\":" << jsonString(job.state) << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone
+        << ",\"frames_total\":" << job.framesTotal << ",\"result_clip_id\":" << (job.resultClipId.empty() ? "null" : jsonString(job.resultClipId))
+        << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << '}';
+    return out.str();
+}
+
+std::string Engine::rendersJson() const
+{
+    std::lock_guard lock{renderMutex_};
+    std::string out = "[";
+    for (auto const& job : renderJobs_)
+    {
+        out += (out.size() > 1 ? "," : "") + renderJobJson(*job);
+    }
+    return out + "]";
+}
+
+std::string Engine::renderJson(std::string const& id) const
+{
+    std::lock_guard lock{renderMutex_};
+    for (auto const& job : renderJobs_)
+    {
+        if (job->id == id)
+        {
+            return renderJobJson(*job);
+        }
+    }
+    return "null";
+}
+
+void Engine::stopRenders()
+{
+    {
+        std::lock_guard lock{renderMutex_};
+        renderStop_ = true;
+        for (auto const& job : renderJobs_)
+        {
+            job->cancelled.store(true);
+            if (job->child > 0)
+            {
+                ::kill(job->child, SIGTERM);
+            }
+        }
+    }
+    renderCv_.notify_all();
+    if (renderThread_.joinable())
+    {
+        renderThread_.join();
+    }
+}
+
+void Engine::renderLoop()
+{
+    gpuPrepareThread(GpuPriority::Flow);
+    while (true)
+    {
+        std::shared_ptr<RenderJob> job;
+        {
+            std::unique_lock lock{renderMutex_};
+            renderCv_.wait(lock, [&] {
+                return renderStop_ || std::any_of(renderJobs_.begin(), renderJobs_.end(), [](auto const& j) { return j->state == "queued"; });
+            });
+            if (renderStop_)
+            {
+                return;
+            }
+            // The oldest queued job (the list is newest first).
+            for (auto it = renderJobs_.rbegin(); it != renderJobs_.rend(); ++it)
+            {
+                if ((*it)->state == "queued")
+                {
+                    job = *it;
+                    break;
+                }
+            }
+            job->state = "running";
+            job->started = std::chrono::steady_clock::now();
+        }
+        std::string error;
+        bool const ok = runRender(*job, error);
+        {
+            std::lock_guard lock{renderMutex_};
+            job->finished = std::chrono::steady_clock::now();
+            job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+            job->error = ok ? std::string{} : error;
+        }
+        auto const seconds = std::chrono::duration<double>(job->finished - job->started).count();
+        if (ok)
+        {
+            logInfo("render_done", {{"id", job->id}, {"clip", job->resultClipId}, {"frames", std::to_string(job->framesTotal)}, {"seconds", std::to_string(seconds)}});
+        }
+        else
+        {
+            logWarn("render_failed", {{"id", job->id}, {"error", error}});
+        }
+    }
+}
+
+bool Engine::runRender(RenderJob& job, std::string& error)
+{
+    ClipRef clip;
+    {
+        std::lock_guard lock{mutex_};
+        clip = catalog_.clip(job.clipId);
+    }
+    auto const* ring = clip.id.empty() ? nullptr : ringOf(clip.camera);
+    if (ring == nullptr)
+    {
+        error = "the clip or its camera is gone";
+        return false;
+    }
+    auto const period = static_cast<double>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+    auto const range = static_cast<double>(clip.outNs - clip.inNs);
+    int const total = static_cast<int>(std::floor(range / (job.speed * period) + 1e-6)) + 1;
+    {
+        std::lock_guard lock{renderMutex_};
+        job.framesTotal = total;
+    }
+    // Each output picture: the stored pair around its moment and the phase between them.
+    struct Pick
+    {
+        std::uint64_t a = 0;
+        std::uint64_t b = 0;
+        float phase = 0.f;
+    };
+    std::vector<Pick> picks;
+    picks.reserve(static_cast<std::size_t>(total));
+    std::map<std::uint64_t, StoredFrame> frames;
+    auto frameAtOrBefore = [&](std::uint64_t t) -> StoredFrame const* {
+        auto found = ring->findAtOrBefore(t);
+        if (!found || found->taiNs < clip.inNs)
+        {
+            found = ring->findNearest(t);
+        }
+        if (!found)
+        {
+            return nullptr;
+        }
+        auto const tai = found->taiNs;
+        return &frames.try_emplace(tai, std::move(*found)).first->second;
+    };
+    for (int n = 0; n < total; ++n)
+    {
+        auto const moment = static_cast<std::uint64_t>(static_cast<double>(clip.inNs) + n * job.speed * period);
+        auto const* a = frameAtOrBefore(moment);
+        if (a == nullptr || a->jpeg.empty())
+        {
+            error = "a frame of the clip is not in the buffer any more";
+            return false;
+        }
+        Pick pick{a->taiNs, a->taiNs, 0.f};
+        auto const offset = moment > a->taiNs ? moment - a->taiNs : 0;
+        if (offset > period * 0.02)
+        {
+            auto next = ring->findAfter(a->taiNs);
+            if (next && next->taiNs <= clip.outNs + static_cast<std::uint64_t>(period) && !next->jpeg.empty())
+            {
+                pick.b = next->taiNs;
+                pick.phase = static_cast<float>(std::clamp(static_cast<double>(offset) / static_cast<double>(next->taiNs - a->taiNs), 0.0, 1.0));
+                frames.try_emplace(next->taiNs, std::move(*next));
+                if (pick.phase > 0.98f)
+                {
+                    // Practically the next frame: show it as stored.
+                    pick.a = pick.b;
+                    pick.phase = 0.f;
+                }
+            }
+        }
+        picks.push_back(pick);
+    }
+    std::vector<std::vector<std::uint8_t>> pictures(picks.size());
+    auto progress = [&](int done) {
+        std::lock_guard lock{renderMutex_};
+        job.framesDone = done;
+    };
+    auto const quality = config_.jpegQuality;
+    if (job.engine == "rife")
+    {
+        // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them.
+        auto const dir = config_.storageDir + "/render-tmp/" + job.id;
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        if (ec)
+        {
+            error = "cannot create " + dir;
+            return false;
+        }
+        struct Cleanup
+        {
+            std::string dir;
+            ~Cleanup()
+            {
+                std::error_code ignored;
+                std::filesystem::remove_all(dir, ignored);
+            }
+        } cleanup{dir};
+        auto const sourcePath = [&](std::uint64_t tai) { return dir + "/s" + std::to_string(tai) + ".pic"; };
+        for (auto const& [tai, frame] : frames)
+        {
+            std::ofstream out(sourcePath(tai), std::ios::binary);
+            out.write(reinterpret_cast<char const*>(frame.jpeg.data()), static_cast<std::streamsize>(frame.jpeg.size()));
+        }
+        std::vector<std::size_t> interpolated;
+        {
+            std::ofstream manifest(dir + "/manifest.txt");
+            for (std::size_t i = 0; i < picks.size(); ++i)
+            {
+                if (picks[i].phase > 0.f)
+                {
+                    manifest << sourcePath(picks[i].a) << ' ' << sourcePath(picks[i].b) << ' ' << picks[i].phase << ' ' << dir << "/o" << i << ".pic\n";
+                    interpolated.push_back(i);
+                }
+            }
+        }
+        if (!interpolated.empty())
+        {
+            int pipeFd[2];
+            if (::pipe(pipeFd) != 0)
+            {
+                error = "pipe failed";
+                return false;
+            }
+            auto const model = rifeModelPath(config_);
+            auto const manifestPath = dir + "/manifest.txt";
+            auto const qualityText = std::to_string(quality);
+            pid_t const pid = ::fork();
+            if (pid == 0)
+            {
+                ::dup2(pipeFd[1], STDOUT_FILENO);
+                ::close(pipeFd[0]);
+                ::close(pipeFd[1]);
+                ::execl(kRifeHelper, kRifeHelper, "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", qualityText.c_str(),
+                    static_cast<char*>(nullptr));
+                ::_exit(127);
+            }
+            ::close(pipeFd[1]);
+            if (pid < 0)
+            {
+                ::close(pipeFd[0]);
+                error = "fork failed";
+                return false;
+            }
+            {
+                std::lock_guard lock{renderMutex_};
+                job.child = pid;
+            }
+            // "progress <done> <total>" lines.
+            std::string buffer;
+            char chunk[256];
+            ssize_t got = 0;
+            int const exact = static_cast<int>(picks.size() - interpolated.size());
+            while ((got = ::read(pipeFd[0], chunk, sizeof(chunk))) > 0)
+            {
+                buffer.append(chunk, static_cast<std::size_t>(got));
+                std::size_t nl = 0;
+                while ((nl = buffer.find('\n')) != std::string::npos)
+                {
+                    std::istringstream line(buffer.substr(0, nl));
+                    buffer.erase(0, nl + 1);
+                    std::string word;
+                    int done = 0;
+                    if (line >> word >> done && word == "progress")
+                    {
+                        progress(exact + done);
+                    }
+                }
+            }
+            ::close(pipeFd[0]);
+            int status = 0;
+            ::waitpid(pid, &status, 0);
+            {
+                std::lock_guard lock{renderMutex_};
+                job.child = 0;
+            }
+            if (job.cancelled.load())
+            {
+                error = "cancelled";
+                return false;
+            }
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            {
+                error = "the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)";
+                return false;
+            }
+        }
+        for (std::size_t i = 0; i < picks.size(); ++i)
+        {
+            if (picks[i].phase > 0.f)
+            {
+                std::ifstream in(dir + "/o" + std::to_string(i) + ".pic", std::ios::binary);
+                pictures[i].assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                if (pictures[i].empty())
+                {
+                    error = "the RIFE helper wrote no picture " + std::to_string(i);
+                    return false;
+                }
+            }
+            else
+            {
+                pictures[i] = frames[picks[i].a].jpeg;
+            }
+        }
+    }
+    else
+    {
+        // DIS or NVOF on this thread's GPU stream, bidirectional, the flow once per pair.
+        auto op = flowOperatingPoint(job.engine == "nvof" ? FlowModuleKind::Nvof : FlowModuleKind::DisCuda, job.preset);
+        op.bidirectional = true;
+        int const width = config_.format.width;
+        int const height = config_.format.height;
+        auto const rowBytes = static_cast<int>(v210RowBytes(width));
+        std::shared_ptr<GpuFlow const> flow;
+        std::uint64_t flowA = 0;
+        std::uint64_t flowB = 0;
+        for (std::size_t i = 0; i < picks.size(); ++i)
+        {
+            if (job.cancelled.load())
+            {
+                error = "cancelled";
+                return false;
+            }
+            auto const& pick = picks[i];
+            auto const& a = frames[pick.a];
+            if (pick.phase <= 0.f)
+            {
+                pictures[i] = a.jpeg;
+            }
+            else
+            {
+                auto const& b = frames[pick.b];
+                auto const keyA = "render:" + std::to_string(clip.camera) + ":" + std::to_string(pick.a);
+                auto const keyB = "render:" + std::to_string(clip.camera) + ":" + std::to_string(pick.b);
+                if (!flow || flowA != pick.a || flowB != pick.b)
+                {
+                    double gpuSeconds = 0;
+                    flow = gpuComputeFlow(a.jpeg.data(), a.jpeg.size(), keyA, b.jpeg.data(), b.jpeg.size(), keyB, op, width, height, gpuSeconds);
+                    flowA = pick.a;
+                    flowB = pick.b;
+                }
+                GpuPicture rendered;
+                if (!flow || !gpuRenderFromJpeg(a.jpeg.data(), a.jpeg.size(), keyA, b.jpeg.data(), b.jpeg.size(), keyB, pick.phase, flow.get(), width, height, rendered))
+                {
+                    error = "the GPU could not interpolate picture " + std::to_string(i);
+                    return false;
+                }
+                pictures[i] = gpuEncodeLast(quality);
+                if (pictures[i].empty())
+                {
+                    pictures[i] = encodePictureV210(rendered.v210.data(), width, height, rowBytes, picturesOf(config_));
+                }
+                if (pictures[i].empty())
+                {
+                    error = "the GPU could not encode picture " + std::to_string(i);
+                    return false;
+                }
+            }
+            progress(static_cast<int>(i + 1));
+        }
+    }
+    progress(total);
+    auto const id = storeRendered(job, pictures, error);
+    if (id.empty())
+    {
+        return false;
+    }
+    std::lock_guard lock{renderMutex_};
+    job.resultClipId = id;
+    return true;
+}
+
+std::string Engine::storeRendered(RenderJob const& job, std::vector<std::vector<std::uint8_t>> const& pictures, std::string& error)
+{
+    // As an upload: on the library's frame grid after its newest frame, protected, then a library clip.
+    std::lock_guard serial{uploadMutex_};
+    auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+    auto const origin = (library_->newestNs() / period + 1) * period;
+    constexpr std::uint64_t kOpenEnd = std::numeric_limits<std::uint64_t>::max();
+    library_->protect(origin, kOpenEnd);
+    for (std::size_t n = 0; n < pictures.size(); ++n)
+    {
+        StoredFrame frame;
+        frame.taiNs = origin + n * period;
+        frame.jpeg = pictures[n];
+        if (!library_->push(std::move(frame)))
+        {
+            library_->unprotect(origin, kOpenEnd);
+            library_->discardFrom(origin);
+            error = "the rendered clip could not be stored (frame " + std::to_string(n) + ")";
+            return {};
+        }
+    }
+    ClipRef clip;
+    clip.camera = kLibraryCamera;
+    clip.inNs = origin;
+    clip.outNs = origin + (pictures.size() - 1) * period;
+    library_->protect(clip.inNs, clip.outNs);
+    library_->unprotect(origin, kOpenEnd);
+    std::lock_guard lock{mutex_};
+    clip.id = "render-clip-" + std::to_string(clipSerial_++);
+    auto const percent = static_cast<int>(std::lround(job.speed * 100));
+    clip.name = job.clipName + " · " + std::to_string(percent) + " % " + engineLabel(job.engine);
+    clip.speed = 1;
+    clip.motion = "repeat";
+    clip.audio = "mute";
+    clip.library = true;
+    clip.tags = "rendered," + job.engine;
+    clip.end = EndAction::Freeze;
+    catalog_.upsertClip(clip);
+    ++catalogVersion_;
+    return clip.id;
 }
 } // namespace replay

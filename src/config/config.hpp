@@ -50,8 +50,13 @@ enum class TcMode
 enum class FlowModuleKind
 {
     DisCuda,
-    Ofa
+    Ofa,
+    // NVIDIA Optical Flow through its CUDA interface (libnvidia-opticalflow); falls back to DIS when the
+    // driver has no session for this GPU.
+    Nvof
 };
+// Parses dis-cuda, ofa, nvof; false in *ok otherwise.
+[[nodiscard]] FlowModuleKind parseFlowModule(std::string const& text, bool* ok = nullptr);
 
 struct CameraConfig
 {
@@ -101,6 +106,11 @@ struct Config
     int protectMaxPct = 50;
     FlowModuleKind flowModule = FlowModuleKind::DisCuda;
     InterpPreset preset = InterpPreset::Balanced;
+    // REPLAY_INTERP_METHOD: bidir (forward and backward flow splatted to the output's moment, occlusion-aware;
+    // the default) or legacy (one forward flow read at the output position, as 1.8.7).
+    bool bidirectional = true;
+    // REPLAY_RIFE_MODEL: the RIFE ONNX model for clip renders (empty: the image's, when there is one).
+    std::string rifeModel;
     AudioMode slowmoAudio = AudioMode::Mute;
     // REPLAY_AUDIO_CHANNELS: audio channels per camera and per channel, recorded, played and sent (1–16).
     int audioChannels = 2;

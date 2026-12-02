@@ -105,8 +105,11 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_VMX_THREADS` | 1. libvmx's threads per picture |
 | `REPLAY_UPLOAD_MAX_MB` | 8192 (the largest upload body; 0: no limit) |
 | `REPLAY_PROTECT_MAX_PCT` | 50 |
-| `REPLAY_FLOW_MODULE` | `dis-cuda` (`ofa` is accepted and still uses the DIS path) |
+| `REPLAY_FLOW_MODULE` | `dis-cuda`; `nvof` uses NVIDIA's optical flow engine (libnvidia-opticalflow from the driver, Turing and newer; DIS where it is missing); `ofa` is accepted and still uses the DIS path. Per channel: `CH<n>_FLOW`, or live with `POST /api/v1/channels/{n}/mode {"flow"}` |
 | `REPLAY_INTERP_PRESET` | `balanced` |
+| `REPLAY_INTERP_METHOD` | `bidir`: forward and backward flow splatted to the output's moment with occlusion handling; `legacy`: one forward flow read at the output position (1.8.7) |
+| `REPLAY_NVOF_GRID`, `REPLAY_NVOF_PERF` | NVOF output grid `1`, `2`, `4` (default: the finest the GPU offers) and perf level `slow` (default), `medium`, `fast` |
+| `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
 | `REPLAY_RAMP_FRAMES` | 3 |
@@ -213,6 +216,24 @@ Each grain's time is a histogram, `playout_seconds{channel,stage}` (`render`: th
 The next 2 grains' stored pictures are decoded ahead (1.8.5): a worker per channel, with its own GPU stream and nvJPEG state, decodes the frames the position and speed say come next (frame A, and B of a grain between two frames) into 10 slots (a repeat of the picture before it is skipped: the output thread does not decode it either), and the output thread copies the decoded picture instead of decoding it. A slower decode on a busy GPU then overlaps the grains before it. Since 1.8.6 also the clip after OUT (the next playlist entry, auto-advance or cued, the idle playlist's next or first entry, a loop back to IN: its first 6 frames at its speed, from 12 grains before the playlist's longest transition starts), both entries of a mix on the GPU (the incoming one 6 grains ahead: a mix needs two new pictures a grain, and the frames decoded before it keep the worker ahead), and a cued shot's frame and the first frame of its play at the cue. The output thread waits at most 5 ms for a frame the worker is still decoding, and decodes a frame itself after a jump, a speed or angle change and close to live (the next frame is recorded just as it is needed). `decode_ahead_frames_total{channel,result}` counts each frame the output thread needed: `hit` (decoded ahead), `late` (still decoding after the wait), `miss` (decoded on the output thread); `decode_ahead_wait_seconds{channel}` is the time it waited. It costs about 70 MiB of GPU memory per channel (10 slots of a 1080 picture, about 4 MB each, and the worker's nvJPEG state). Without a GPU the worker decodes single frames into v210 (not the two frames of a blend).
 
 `REPLAY_SYNTHETIC=true` feeds a moving test raster into the recorder so the UI and the integration test can run without other MXL flows. With `REPLAY_SYNTHETIC_FILE` set to a file of raw v210 pictures of the house raster (made with `ffmpeg … -c:v v210 -f rawvideo`), every camera records those pictures instead. Each camera starts at another place in the file and runs on its own thread, like an MXL reader. This gives real pictures for measurements without MXL (`tests/bench/replay_bench.py`).
+
+## Render ahead (slow motion)
+
+A clip can be rendered ahead of time at a slow speed into a new library clip that plays at 100 %
+(tags `rendered,<engine>`, motion `repeat`). The render uses a better interpolation than live playout can
+afford: `rife` (Practical-RIFE 4.26 through ONNX Runtime on the GPU, the `mxl-replay-rife` helper), `nvof`
+or `dis` (the preset, default `quality`), both bidirectional. One job runs at a time; the others wait.
+
+- `POST /api/v1/clips/{id}/render` `{"engine": "rife"|"nvof"|"dis", "speed": 0.05–1, "preset"?}` → 202, the job
+- `GET /api/v1/renders` → jobs, newest first: `state` (`queued`, `running`, `done`, `failed`, `cancelled`),
+  `progress`, `frames_done`, `frames_total`, `fps`, `result_clip_id`, `error`
+- `DELETE /api/v1/renders/{id}` → 204; cancels a queued or running job
+- `GET /api/v1/status`: `render_engines`, `flow_modules`, `interp_method`, `nvof_grid`; per channel `flow`
+
+RIFE needs the image built with `--build-arg ORT_VERSION=1.23.2 --build-arg
+RUNTIME_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (ONNX Runtime's CUDA provider needs cuDNN 9 and
+cuBLAS; the model comes from vs-mlrt's `rife_v4.26` export). Measured on an RTX A4000, a 3 s 1080p25 clip
+at 25 % (301 pictures): NVOF 8 s, DIS quality 29 s, RIFE 32 s.
 
 ## Multiview
 
