@@ -5378,7 +5378,9 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     result.camera = kLibraryCamera;
     result.inNs = origin;
     result.outNs = origin + static_cast<std::uint64_t>(total - 1) * periodNs;
-    result.speed = 1;
+    // Plays at its render speed by default (real time, so every rendered frame shows once): the smooth slow motion it
+    // was made for. 100 % plays the action as it happened.
+    result.speed = job.speed;
     result.motion = "repeat";
     result.audio = "mute";
     result.library = true;

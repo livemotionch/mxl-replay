@@ -221,8 +221,10 @@ The next 2 grains' stored pictures are decoded ahead (1.8.5): a worker per chann
 
 ## Render ahead (slow motion)
 
-A clip can be rendered ahead of time at a slow speed into a new library clip that plays at 100 %
-(tags `rendered,<engine>`, motion `repeat`). The render uses a better interpolation than live playout can
+A clip can be rendered ahead of time at a slow speed into a new library clip (tags `rendered,<engine>`, motion
+`repeat`, `time_scale` and clip speed = the render speed: it plays its smooth slow motion by default, and as the
+speeds stay real time, 100 % plays the action as it happened). It exists from the start of the render and can be
+played while it renders (beyond the render head the source shows, blended). The render uses a better interpolation than live playout can
 afford: `rife` (Practical-RIFE 4.26 through ONNX Runtime on the GPU, the `mxl-replay-rife` helper), `nvof`
 or `dis` (the preset, default `quality`), both bidirectional. One job runs at a time; the others wait.
 
