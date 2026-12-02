@@ -565,9 +565,9 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         bool const hasFlow = fields.string("flow", flowText);
         bool flowOk = true;
         auto const flowModule = hasFlow ? parseFlowModule(flowText, &flowOk) : FlowModuleKind::DisCuda;
-        if (!flowOk)
+        if (!flowOk || (hasFlow && flowModule == FlowModuleKind::Nvof && !engine.config().offerNvof))
         {
-            fields.invalid("flow", "dis-cuda or nvof");
+            fields.invalid("flow", engine.config().offerNvof ? "dis-cuda or nvof" : "dis-cuda (nvof only with REPLAY_RENDER_ENGINES=all)");
         }
         bool motionOk = true;
         bool audioOk = true;

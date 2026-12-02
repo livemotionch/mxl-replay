@@ -111,6 +111,8 @@ struct Config
     bool bidirectional = true;
     // REPLAY_RIFE_MODEL: the RIFE ONNX model for clip renders (empty: the image's, when there is one).
     std::string rifeModel;
+    // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
+    bool offerNvof = false;
     AudioMode slowmoAudio = AudioMode::Mute;
     // REPLAY_AUDIO_CHANNELS: audio channels per camera and per channel, recorded, played and sent (1–16).
     int audioChannels = 2;

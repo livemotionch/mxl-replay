@@ -109,6 +109,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_INTERP_METHOD` | `bidir`: forward and backward flow splatted to the output's moment with occlusion handling; `legacy`: one forward flow read at the output position (1.8.7) |
 | `REPLAY_NVOF_GRID`, `REPLAY_NVOF_PERF` | NVOF output grid `1`, `2`, `4` (default: the finest the GPU offers) and perf level `slow` (default), `medium`, `fast` |
+| `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |

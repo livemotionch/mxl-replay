@@ -4910,7 +4910,7 @@ std::string Engine::statusJson() const
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
         << ",\"interp_method\":" << jsonString(config_.bidirectional ? "bidir" : "legacy") << ",\"flow_modules\":[\"dis-cuda\""
-        << (gpuPictures(config_) && nvofAvailable() ? ",\"nvof\"" : "") << "],\"nvof_grid\":" << nvofGridSize() << ",\"render_engines\":[" << [&] {
+        << (gpuPictures(config_) && config_.offerNvof && nvofAvailable() ? ",\"nvof\"" : "") << "],\"nvof_grid\":" << nvofGridSize() << ",\"render_engines\":[" << [&] {
                std::string list;
                for (auto const& engine : renderEngines())
                {
@@ -5068,11 +5068,16 @@ std::vector<std::string> Engine::renderEngines() const
     {
         engines.emplace_back("rife");
     }
-    if (nvofAvailable())
+    // NVOF and DIS renders are kept for comparison only (REPLAY_RENDER_ENGINES=all): next to RIFE their pictures
+    // were not worth the render on the A4000 test (DIS soft and wrong at edges, NVOF no better).
+    if (config_.offerNvof)
     {
-        engines.emplace_back("nvof");
+        if (nvofAvailable())
+        {
+            engines.emplace_back("nvof");
+        }
+        engines.emplace_back("dis");
     }
-    engines.emplace_back("dis");
     return engines;
 }
 
