@@ -198,7 +198,8 @@ std::string clipJson(ClipRef const& clip, Config const& cfg)
         << ",\"out_ns\":" << clip.outNs << ",\"in_tc\":\"" << timecode(cfg, clip.inNs) << "\",\"out_tc\":\"" << timecode(cfg, clip.outNs)
         << "\",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\"" << jsonEscape(clip.audio) << "\",\"colour\":\""
         << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\"" << endActionName(clip.end)
-        << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\"}";
+        << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\",\"time_scale\":" << clip.timeScale
+        << ",\"real_duration_ns\":" << static_cast<std::uint64_t>(static_cast<double>(clip.outNs - clip.inNs) * clip.timeScale) << "}";
     return out.str();
 }
 
@@ -993,6 +994,42 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return channelCommand(engine, channel, suffixAfter(path, "/"), body);
     }
+    if (path == "/api/v1/exports" && method == "GET")
+    {
+        return json(200, engine.exportsJson());
+    }
+    if (path.rfind("/api/v1/exports/", 0) == 0)
+    {
+        auto rest = path.substr(std::string("/api/v1/exports/").size());
+        bool const file = rest.size() > 5 && rest.compare(rest.size() - 5, 5, "/file") == 0;
+        auto const id = file ? rest.substr(0, rest.size() - 5) : rest;
+        if (file && method == "GET")
+        {
+            std::string filePath;
+            std::string name;
+            if (!engine.exportFile(id, filePath, name))
+            {
+                return error(404, "unknown or unfinished export");
+            }
+            HttpResponse response;
+            response.contentType = name.size() > 4 && name.compare(name.size() - 4, 4, ".mov") == 0 ? "video/quicktime" : "video/mp4";
+            response.filePath = filePath;
+            response.cacheControl = "no-store";
+            response.headers.emplace_back("Content-Disposition", "attachment; filename=\"" + name + "\"");
+            return response;
+        }
+        if (!file && method == "DELETE")
+        {
+            if (!engine.deleteExport(id))
+            {
+                return error(404, "unknown export");
+            }
+            HttpResponse response;
+            response.status = 204;
+            return response;
+        }
+        return error(404, "not found");
+    }
     if (path == "/api/v1/renders" && method == "GET")
     {
         return json(200, engine.rendersJson());
@@ -1196,6 +1233,19 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                 return error(problem == "unknown clip" ? 404 : 400, problem);
             }
             return json(200, "{\"consolidated\":true}");
+        }
+        if (action == "exports" && method == "POST")
+        {
+            // To the export archive: {format: mp4 | prores}.
+            std::string format = "mp4";
+            fields.string("format", format);
+            std::string problem;
+            auto const job = engine.startExport(id, format, problem);
+            if (job.empty())
+            {
+                return error(problem.rfind("not found", 0) == 0 ? 404 : 400, problem);
+            }
+            return json(202, engine.exportJson(job));
         }
         if (action == "render" && method == "POST")
         {

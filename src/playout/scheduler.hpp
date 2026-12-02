@@ -42,6 +42,10 @@ struct Scheduler
     std::int64_t framePeriodNs = 20000000;
     bool playing = false;
     int camera = 1;
+    // Stored frames per frame of real time: 1, or more for a clip rendered ahead in slow motion (a clip rendered at
+    // 25 % holds 4 stored frames per real frame; `speed` stays the real-time speed the operator sets: 100 % plays it
+    // as it happened, 25 % shows every rendered frame).
+    double rate = 1.0;
 
     void setTargetSpeed(double speed, int ramp);
     // One output grain. Returns the instantaneous speed applied to this grain.

@@ -332,6 +332,18 @@ public:
     // The engines this replay can render with (rife when the helper, its model and a GPU are there).
     [[nodiscard]] std::vector<std::string> renderEngines() const;
     void stopRenders();
+
+    // The export archive (SPECIFICATION.md §7.5): clips written to files on this server (MP4 or ProRes MOV) for
+    // download; kept in <storage>/exports with a JSON sidecar each, so they outlive a restart. One export at a time.
+    std::string startExport(std::string const& clipId, std::string const& format, std::string& error);
+    [[nodiscard]] std::string exportsJson() const;
+    // One export as exportsJson lists it; "null" when unknown.
+    [[nodiscard]] std::string exportJson(std::string const& id) const;
+    // A finished export's file and the name it downloads as; false when unknown or not finished.
+    bool exportFile(std::string const& id, std::string& path, std::string& downloadName) const;
+    // Cancels a running or queued export, or deletes a finished one with its file.
+    bool deleteExport(std::string const& id);
+    void stopExports();
     std::string exportClip(std::string const& id, std::string& error);
     bool consolidate(std::string const& id, std::string& error);
 
@@ -648,6 +660,20 @@ private:
     // One upload at a time: each starts after the library's newest frame.
     std::mutex uploadMutex_;
     std::atomic<bool> uploadsStopped_{false};
+
+    struct ExportJob;
+    [[nodiscard]] static std::string exportJobJson(ExportJob const& job);
+    void exportLoop();
+    bool runExport(ExportJob& job, std::string& error);
+    void loadExportArchive();
+    [[nodiscard]] std::string exportDir() const { return config_.storageDir + "/exports"; }
+    mutable std::mutex exportMutex_;
+    std::condition_variable exportCv_;
+    std::vector<std::shared_ptr<ExportJob>> exportJobs_;
+    std::thread exportThread_;
+    bool exportStop_ = false;
+    bool exportArchiveLoaded_ = false;
+    std::uint64_t exportSerial_ = 1;
 
     struct RenderJob;
     [[nodiscard]] static std::string renderJobJson(RenderJob const& job);

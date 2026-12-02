@@ -2151,3 +2151,23 @@ TEST_CASE("the recorder's route state never overwrites an IS-05 activation that 
     engine.reset();
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("a clip rendered ahead steps through its frames at real-time speeds")
+{
+    // Rendered at 25 %: 4 stored frames per real frame. 100 % plays it as it happened, 25 % every rendered frame.
+    replay::Scheduler s;
+    s.framePeriodNs = 20'000'000;
+    s.rate = 4.0;
+    s.playing = true;
+    s.setTargetSpeed(1.0, 0);
+    s.step();
+    CHECK(s.positionNs == 80'000'000);
+    s.setTargetSpeed(0.25, 0);
+    s.step();
+    CHECK(s.positionNs == 100'000'000);
+    s.scrubFrames(1);
+    CHECK(s.positionNs == 180'000'000);
+    s.rate = 1.0;
+    s.scrubFrames(-1);
+    CHECK(s.positionNs == 160'000'000);
+}

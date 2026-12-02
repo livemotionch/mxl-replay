@@ -32,14 +32,15 @@ double Scheduler::step()
         --rampLeft;
     }
     speed = applied;
-    auto const delta = static_cast<std::int64_t>(std::llround(applied * static_cast<double>(framePeriodNs)));
+    auto const delta = static_cast<std::int64_t>(std::llround(applied * rate * static_cast<double>(framePeriodNs)));
     positionNs += delta;
     return applied;
 }
 
 void Scheduler::scrubFrames(int frames)
 {
-    positionNs += static_cast<std::int64_t>(frames) * framePeriodNs;
+    // A frame of real time: `rate` stored frames of a rendered clip.
+    positionNs += static_cast<std::int64_t>(std::llround(static_cast<double>(frames) * rate * static_cast<double>(framePeriodNs)));
 }
 
 void Scheduler::scrubSeconds(double seconds)

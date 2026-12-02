@@ -1,4 +1,8 @@
 #include "ops/httpserver.hpp"
+#include <sys/time.h>
+#include <filesystem>
+#include <fstream>
+#include <fcntl.h>
 
 #include "config/config.hpp"
 #include "util/json.hpp"
@@ -97,6 +101,19 @@ std::string responseText(HttpResponse const& response)
            "\r\nContent-Length: " + std::to_string(response.body.size()) +
            (response.cacheControl.empty() ? std::string{} : "\r\nCache-Control: " + response.cacheControl) + extra + "\r\nConnection: close\r\n\r\n" +
            response.body;
+}
+
+// The status line and headers of a response whose body is `length` bytes sent after it.
+std::string responseHead(HttpResponse const& response, std::uint64_t length)
+{
+    std::string extra;
+    for (auto const& [name, value] : response.headers)
+    {
+        extra += "\r\n" + name + ": " + value;
+    }
+    return "HTTP/1.1 " + std::to_string(response.status) + " " + statusText(response.status) + "\r\nContent-Type: " + response.contentType +
+           "\r\nContent-Length: " + std::to_string(length) +
+           (response.cacheControl.empty() ? std::string{} : "\r\nCache-Control: " + response.cacheControl) + extra + "\r\nConnection: close\r\n\r\n";
 }
 
 HttpResponse errorResponse(int status, std::string const& message)
@@ -226,6 +243,50 @@ struct HttpServer::Impl
             sendAll(fd, message.data(), message.size());
             ::close(fd);
             ::unlink(request.bodyPath.c_str());
+            done->store(true);
+        }),
+            done});
+    }
+
+    // A download: the file streamed on a worker (the socket blocking there, with a send timeout so a client that
+    // stops reading frees the thread).
+    void startFileWorker(int fd, HttpResponse response)
+    {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::lock_guard lock{workerMu};
+        workers.push_back(Worker{std::thread([fd, response = std::move(response), done] {
+            int const flags = ::fcntl(fd, F_GETFL, 0);
+            if (flags >= 0)
+            {
+                ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+            }
+            timeval timeout{30, 0};
+            ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            std::ifstream in(response.filePath, std::ios::binary);
+            std::error_code ec;
+            auto const size = std::filesystem::file_size(response.filePath, ec);
+            if (!in || ec)
+            {
+                auto const message = responseText(errorResponse(404, "the file is gone"));
+                sendAll(fd, message.data(), message.size());
+            }
+            else
+            {
+                auto const head = responseHead(response, size);
+                bool ok = sendAll(fd, head.data(), head.size());
+                std::vector<char> chunk(1 << 20);
+                while (ok && in)
+                {
+                    in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                    auto const got = in.gcount();
+                    ok = got > 0 ? sendAll(fd, chunk.data(), static_cast<std::size_t>(got)) : ok;
+                    if (got <= 0)
+                    {
+                        break;
+                    }
+                }
+            }
+            ::close(fd);
             done->store(true);
         }),
             done});
@@ -552,6 +613,13 @@ struct HttpServer::Impl
                     {
                         upgraded.push_back(job.fd);
                     }
+                    continue;
+                }
+                if (!response.filePath.empty())
+                {
+                    // Owned by the worker from here: taken out of conns, not closed here.
+                    startFileWorker(job.fd, std::move(response));
+                    handedOff.push_back(job.fd);
                     continue;
                 }
                 auto const message = responseText(response);

@@ -2254,6 +2254,27 @@ bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t
     return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
 }
 
+bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, int width,
+    int height)
+{
+    if (jpeg == nullptr || size == 0 || width < 2 || height < 2 || !prepareNv())
+    {
+        return false;
+    }
+    auto& state = nv();
+    state.slotKey[0].clear();
+    if (!decodeToSlot(jpeg, size, state.slots[0]))
+    {
+        return false;
+    }
+    auto const& planes = state.slots[0];
+    dim3 const block(16, 8);
+    dim3 const grid((static_cast<unsigned>(width / 2) + 15) / 16, (static_cast<unsigned>(height / 2) + 7) / 8);
+    nv12ScaleKernel<<<grid, block, 0, state.stream>>>(planes.y, planes.cb, planes.cr, planes.pitchY, planes.pitchC, planes.width, planes.height, luma,
+        lumaPitch, chroma, chromaPitch, width, height);
+    return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
+}
+
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows)
 {
     auto const stream = copyStream();

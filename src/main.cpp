@@ -472,6 +472,7 @@ int main(int argc, char** argv)
         }
         engine.stopUploads();
         engine.stopRenders();
+        engine.stopExports();
         server.stop();
         if (publisher)
         {

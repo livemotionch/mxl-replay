@@ -31,6 +31,9 @@ struct HttpResponse
     // More header lines (the widget routes' CSP, CORS).
     std::vector<std::pair<std::string, std::string>> headers;
     bool websocket = false;
+    // A file sent as the body (a download): streamed from disk on a thread of its own, so a large one does not hold
+    // the server; `body` is ignored. Content-Length is the file's size.
+    std::string filePath;
 };
 
 using HttpHandler = std::function<HttpResponse(HttpRequest const&)>;

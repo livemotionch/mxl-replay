@@ -75,6 +75,7 @@ void Catalog::open(std::string const& path)
     addColumns("playlist_entries", {{"transition", "TEXT NOT NULL DEFAULT 'cut'"}, {"transition_frames", "INTEGER NOT NULL DEFAULT 0"},
                                        {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"},
                                        {"skip", "INTEGER NOT NULL DEFAULT 0"}});
+    addColumns("clips", {{"time_scale", "REAL NOT NULL DEFAULT 1"}});
 }
 
 void Catalog::close()
@@ -90,11 +91,11 @@ void Catalog::upsertClip(ClipRef const& clip)
 {
     sqlite3_stmt* stmt = nullptr;
     char const* sql =
-        "INSERT INTO clips (id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "INSERT INTO clips (id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(id) DO UPDATE SET name=excluded.name, camera=excluded.camera, in_ns=excluded.in_ns, out_ns=excluded.out_ns,"
         "speed=excluded.speed, motion=excluded.motion, audio=excluded.audio, colour=excluded.colour, tags=excluded.tags,"
-        "end_action=excluded.end_action, group_id=excluded.group_id, library=excluded.library";
+        "end_action=excluded.end_action, group_id=excluded.group_id, library=excluded.library, time_scale=excluded.time_scale";
     sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, clip.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, clip.name.c_str(), -1, SQLITE_TRANSIENT);
@@ -109,6 +110,7 @@ void Catalog::upsertClip(ClipRef const& clip)
     sqlite3_bind_text(stmt, 11, endActionName(clip.end), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 12, clip.groupId.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 13, clip.library ? 1 : 0);
+    sqlite3_bind_double(stmt, 14, clip.timeScale > 0 ? clip.timeScale : 1.0);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }
@@ -124,7 +126,7 @@ void Catalog::deleteClip(std::string const& id)
 
 namespace
 {
-constexpr char const* kClipColumns = "SELECT id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library FROM clips";
+constexpr char const* kClipColumns = "SELECT id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale FROM clips";
 
 // One row of kClipColumns.
 ClipRef readClip(sqlite3_stmt* stmt)
@@ -145,6 +147,11 @@ ClipRef readClip(sqlite3_stmt* stmt)
     auto const group = sqlite3_column_text(stmt, 11);
     clip.groupId = group != nullptr ? reinterpret_cast<char const*>(group) : "";
     clip.library = sqlite3_column_int(stmt, 12) != 0;
+    clip.timeScale = sqlite3_column_double(stmt, 13);
+    if (!(clip.timeScale > 0))
+    {
+        clip.timeScale = 1.0;
+    }
     return clip;
 }
 } // namespace

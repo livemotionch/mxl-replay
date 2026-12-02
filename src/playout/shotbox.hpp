@@ -43,6 +43,9 @@ struct ClipRef
     EndAction end = EndAction::Freeze;
     std::string groupId;
     bool library = false;
+    // The clip's time per stored frame, as a part of a real frame: 1, or the speed it was rendered at (a clip rendered
+    // ahead at 25 % has 0.25). Playout steps through it 1 / time_scale times as fast, so speeds stay real time.
+    double timeScale = 1.0;
 };
 
 // The transition into a playlist entry from the one before (SPECIFICATION.md §7, 1.6.0).

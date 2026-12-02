@@ -11,6 +11,7 @@
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
+#include "ops/exporter.hpp"
 #include "playout/multiview.hpp"
 #include "record/hfr.hpp"
 #include "util/json.hpp"
@@ -23,6 +24,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -416,6 +418,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
 Engine::~Engine()
 {
     stopRenders();
+    stopExports();
 }
 
 void Engine::setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer)
@@ -2182,6 +2185,7 @@ void Engine::goLive(ChannelRuntime& runtime)
     runtime.idle = false;
     runtime.mix.active = false;
     runtime.scheduler.playing = false;
+    runtime.scheduler.rate = 1.0;
     if (runtime.scheduler.camera == kLibraryCamera)
     {
         runtime.scheduler.camera = 1;
@@ -3059,6 +3063,8 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
     runtime.inNs = clip.inNs;
     runtime.outNs = clip.outNs;
     runtime.scheduler.camera = clip.camera;
+    // A clip rendered ahead in slow motion is stepped through faster: the operator's speeds stay real time.
+    runtime.scheduler.rate = clip.timeScale > 0 && clip.timeScale < 1 ? 1.0 / clip.timeScale : 1.0;
     runtime.scheduler.positionNs = static_cast<std::int64_t>(clip.inNs);
     runtime.scheduler.setTargetSpeed(entry != nullptr ? entry->speed : clip.speed, 0);
     runtime.scheduler.playing = false;
@@ -3070,7 +3076,8 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
     auto const periodSrc = sourcePeriod(clip.camera);
     auto const* ring = ringOf(clip.camera);
     for (auto const positionNs : {static_cast<std::int64_t>(clip.inNs),
-             static_cast<std::int64_t>(clip.inNs) + static_cast<std::int64_t>(std::llround(runtime.scheduler.targetSpeed * static_cast<double>(runtime.scheduler.framePeriodNs)))})
+             static_cast<std::int64_t>(clip.inNs) +
+                 static_cast<std::int64_t>(std::llround(runtime.scheduler.targetSpeed * runtime.scheduler.rate * static_cast<double>(runtime.scheduler.framePeriodNs)))})
     {
         auto const pick = pickSource(std::max<std::int64_t>(0, positionNs), 0, runtime.scheduler.framePeriodNs, hfrFactor(clip.camera), config_.hfrSnap,
             MotionMode::Repeat);
@@ -3955,7 +3962,8 @@ std::string Engine::exportConfigJson() const
         out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
             << ",\"out_ns\":" << clip.outNs << ",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\""
             << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\""
-            << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\"}";
+            << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId)
+            << "\",\"time_scale\":" << clip.timeScale << "}";
     }
     out << "],\"playlists\":[";
     first = true;
@@ -4531,7 +4539,7 @@ Catalog::Playlist const& Engine::currentPlaylist(int channel)
         for (auto const& entry : runtime.plan.entries)
         {
             auto const clip = entryClip(catalog_, entry);
-            runtime.planLengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed));
+            runtime.planLengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed / (clip.timeScale > 0 ? clip.timeScale : 1.0)));
             runtime.planMaxTransition = std::max(runtime.planMaxTransition, transitionPlan(entry).length());
         }
         runtime.planAuxLength = runtime.plan.aux.source.empty() ? 0 : auxLength(runtime.plan.aux.source);
@@ -4845,7 +4853,7 @@ std::int64_t Engine::countdowns(ChannelRuntime const& channel, Catalog::Playlist
     for (auto const& entry : list.entries)
     {
         auto const clip = entryClip(catalog_, entry);
-        lengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed));
+        lengths.push_back(clip.id.empty() ? -1 : remainingNs(static_cast<std::int64_t>(clip.inNs), clip.outNs, entry.speed / (clip.timeScale > 0 ? clip.timeScale : 1.0)));
     }
     return countdowns(channel, list, lengths, clipLeft);
 }
@@ -4857,7 +4865,7 @@ std::int64_t Engine::countdowns(ChannelRuntime const& channel, Catalog::Playlist
     bool const onClip = !channel.liveMode && !channel.clipId.empty() && channel.hasOut;
     if (onClip)
     {
-        clipLeft = channel.shot.state == ShotState::Ended || channel.black ? 0 : remainingNs(channel.scheduler.positionNs, channel.outNs, channel.scheduler.targetSpeed);
+        clipLeft = channel.shot.state == ShotState::Ended || channel.black ? 0 : remainingNs(channel.scheduler.positionNs, channel.outNs, channel.scheduler.targetSpeed * channel.scheduler.rate);
     }
     if (onClip && !list.id.empty())
     {
@@ -4959,7 +4967,7 @@ std::string Engine::statusJson() const
             << ",\"playing\":" << (channel.scheduler.playing ? "true" : "false") << ",\"speed\":" << channel.scheduler.speed
             << ",\"target_speed\":" << channel.scheduler.targetSpeed
             << ",\"position_ns\":" << channel.scheduler.positionNs << ",\"camera\":" << channel.scheduler.camera
-            << ",\"motion\":" << jsonString(motionName(cfg.motion)) << ",\"flow\":" << jsonString(flowModuleName(cfg.flow)) << ",\"audio\":" << jsonString(audioModeName(cfg.audio))
+            << ",\"motion\":" << jsonString(motionName(cfg.motion)) << ",\"flow\":" << jsonString(flowModuleName(cfg.flow)) << ",\"rate\":" << channel.scheduler.rate << ",\"audio\":" << jsonString(audioModeName(cfg.audio))
             << ",\"shot\":" << jsonString(shotStateName(channel.shot.state)) << ",\"clip\":" << jsonString(channel.clipId)
             << ",\"in_ns\":" << channel.inNs << ",\"out_ns\":" << channel.outNs << ",\"lock\":" << (cfg.lockToFirst ? "true" : "false")
             << ",\"has_in\":" << (channel.hasIn ? "true" : "false") << ",\"has_out\":" << (channel.hasOut ? "true" : "false")
@@ -5581,9 +5589,393 @@ std::string Engine::storeRendered(RenderJob const& job, std::vector<std::vector<
     clip.audio = "mute";
     clip.library = true;
     clip.tags = "rendered," + job.engine;
+    // Stored frames 1 / speed per real frame: plays as it happened at 100 %, every rendered frame at the render speed.
+    clip.timeScale = job.speed;
     clip.end = EndAction::Freeze;
     catalog_.upsertClip(clip);
     ++catalogVersion_;
     return clip.id;
+}
+// ---------------------------------------------------------------------------------------------- export archive
+
+struct Engine::ExportJob
+{
+    std::string id;
+    std::string clipId;
+    std::string clipName;
+    ExportFormat format = ExportFormat::Mp4;
+    std::string state = "queued";
+    std::string encoder;
+    int framesDone = 0;
+    int framesTotal = 0;
+    double durationSeconds = 0;
+    std::uint64_t bytes = 0;
+    std::string file;
+    std::string error;
+    std::uint64_t createdNs = 0;
+    std::chrono::steady_clock::time_point started{};
+    double seconds = 0;
+    std::atomic<bool> cancelled{false};
+};
+
+namespace
+{
+// A file name from a clip name: letters, digits and a few marks kept, the rest as '_'.
+std::string downloadBase(std::string const& name)
+{
+    std::string out;
+    for (unsigned char c : name)
+    {
+        // ASCII only: the name goes into a Content-Disposition header. Runs of other characters become one '_'.
+        char const keep = (c < 0x80 && (std::isalnum(c) != 0 || c == '-' || c == '.')) ? static_cast<char>(c) : '_';
+        if (keep != '_' || out.empty() || out.back() != '_')
+        {
+            out += keep;
+        }
+    }
+    while (!out.empty() && (out.back() == '_' || out.back() == '-' || out.back() == '.'))
+    {
+        out.pop_back();
+    }
+    return out.empty() ? std::string("clip") : out.substr(0, 120);
+}
+} // namespace
+
+std::string Engine::exportJobJson(ExportJob const& job)
+{
+    double const progress = job.framesTotal > 0 ? static_cast<double>(job.framesDone) / job.framesTotal : 0.0;
+    double const seconds = job.state == "running" ? std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count() : job.seconds;
+    std::ostringstream out;
+    out << "{\"id\":" << jsonString(job.id) << ",\"clip_id\":" << jsonString(job.clipId) << ",\"clip_name\":" << jsonString(job.clipName)
+        << ",\"format\":" << jsonString(exportFormatName(job.format)) << ",\"encoder\":" << jsonString(job.encoder) << ",\"state\":" << jsonString(job.state)
+        << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone << ",\"frames_total\":" << job.framesTotal
+        << ",\"duration_seconds\":" << job.durationSeconds << ",\"bytes\":" << job.bytes << ",\"file_name\":"
+        << (job.state == "done" ? jsonString(downloadBase(job.clipName) + "." + exportExtension(job.format)) : std::string("null"))
+        << ",\"download\":" << (job.state == "done" ? jsonString("/api/v1/exports/" + job.id + "/file") : std::string("null"))
+        << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << '}';
+    return out.str();
+}
+
+void Engine::loadExportArchive()
+{
+    // Under exportMutex_. The finished exports of earlier runs, from their sidecars, newest first.
+    if (exportArchiveLoaded_)
+    {
+        return;
+    }
+    exportArchiveLoaded_ = true;
+    std::error_code ec;
+    std::vector<std::shared_ptr<ExportJob>> found;
+    for (auto const& entry : std::filesystem::directory_iterator(exportDir(), ec))
+    {
+        if (entry.path().extension() != ".json")
+        {
+            continue;
+        }
+        std::ifstream in(entry.path());
+        std::string const text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Json doc;
+        if (!parseJson(text, doc) || doc.kind != Json::Kind::Object)
+        {
+            continue;
+        }
+        auto job = std::make_shared<ExportJob>();
+        auto str = [&](char const* key) {
+            auto const* v = doc.get(key);
+            return v != nullptr ? v->text : std::string{};
+        };
+        auto num = [&](char const* key) {
+            auto const* v = doc.get(key);
+            return v != nullptr ? jsonDouble(*v).value_or(0.0) : 0.0;
+        };
+        job->id = str("id");
+        job->clipId = str("clip_id");
+        job->clipName = str("clip_name");
+        job->format = parseExportFormat(str("format"));
+        job->encoder = str("encoder");
+        job->framesTotal = static_cast<int>(num("frames"));
+        job->framesDone = job->framesTotal;
+        job->durationSeconds = num("duration_seconds");
+        job->seconds = num("seconds");
+        job->createdNs = static_cast<std::uint64_t>(num("created_ns"));
+        job->file = exportDir() + "/" + job->id + "." + exportExtension(job->format);
+        job->bytes = std::filesystem::file_size(job->file, ec);
+        if (job->id.empty() || ec)
+        {
+            continue;
+        }
+        job->state = "done";
+        exportSerial_ = std::max<std::uint64_t>(exportSerial_, std::strtoull(job->id.c_str() + std::min<std::size_t>(7, job->id.size()), nullptr, 10) + 1);
+        found.push_back(job);
+    }
+    std::sort(found.begin(), found.end(), [](auto const& a, auto const& b) { return a->createdNs > b->createdNs; });
+    exportJobs_.insert(exportJobs_.end(), found.begin(), found.end());
+}
+
+std::string Engine::startExport(std::string const& clipId, std::string const& format, std::string& error)
+{
+    bool ok = false;
+    auto const kind = parseExportFormat(format, &ok);
+    if (!ok)
+    {
+        error = "format must be mp4 or prores";
+        return {};
+    }
+    auto job = std::make_shared<ExportJob>();
+    {
+        std::lock_guard lock{mutex_};
+        auto const clip = catalog_.clip(clipId);
+        if (clip.id.empty())
+        {
+            error = "not found: clip " + clipId;
+            return {};
+        }
+        job->clipName = clip.name;
+    }
+    job->clipId = clipId;
+    job->format = kind;
+    job->createdNs = taiNowNs();
+    {
+        std::lock_guard lock{exportMutex_};
+        loadExportArchive();
+        job->id = "export-" + std::to_string(exportSerial_++);
+        exportJobs_.insert(exportJobs_.begin(), job);
+        if (!exportThread_.joinable())
+        {
+            exportStop_ = false;
+            exportThread_ = std::thread([this] { exportLoop(); });
+        }
+    }
+    exportCv_.notify_all();
+    logInfo("export_queued", {{"id", job->id}, {"clip", clipId}, {"format", format}});
+    return job->id;
+}
+
+std::string Engine::exportsJson() const
+{
+    std::lock_guard lock{exportMutex_};
+    const_cast<Engine*>(this)->loadExportArchive();
+    std::string out = "[";
+    for (auto const& job : exportJobs_)
+    {
+        out += (out.size() > 1 ? "," : "") + exportJobJson(*job);
+    }
+    return out + "]";
+}
+
+std::string Engine::exportJson(std::string const& id) const
+{
+    std::lock_guard lock{exportMutex_};
+    for (auto const& job : exportJobs_)
+    {
+        if (job->id == id)
+        {
+            return exportJobJson(*job);
+        }
+    }
+    return "null";
+}
+
+bool Engine::exportFile(std::string const& id, std::string& path, std::string& downloadName) const
+{
+    std::lock_guard lock{exportMutex_};
+    const_cast<Engine*>(this)->loadExportArchive();
+    for (auto const& job : exportJobs_)
+    {
+        if (job->id == id && job->state == "done")
+        {
+            path = job->file;
+            downloadName = downloadBase(job->clipName) + "." + exportExtension(job->format);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Engine::deleteExport(std::string const& id)
+{
+    std::lock_guard lock{exportMutex_};
+    loadExportArchive();
+    auto const it = std::find_if(exportJobs_.begin(), exportJobs_.end(), [&](auto const& job) { return job->id == id; });
+    if (it == exportJobs_.end())
+    {
+        return false;
+    }
+    (*it)->cancelled.store(true);
+    if ((*it)->state == "done" || (*it)->state == "failed")
+    {
+        std::error_code ec;
+        std::filesystem::remove((*it)->file, ec);
+        std::filesystem::remove(exportDir() + "/" + id + ".json", ec);
+    }
+    exportJobs_.erase(it);
+    return true;
+}
+
+void Engine::stopExports()
+{
+    {
+        std::lock_guard lock{exportMutex_};
+        exportStop_ = true;
+        for (auto const& job : exportJobs_)
+        {
+            job->cancelled.store(true);
+        }
+    }
+    exportCv_.notify_all();
+    if (exportThread_.joinable())
+    {
+        exportThread_.join();
+    }
+}
+
+void Engine::exportLoop()
+{
+    gpuPrepareThread(GpuPriority::Flow);
+    while (true)
+    {
+        std::shared_ptr<ExportJob> job;
+        {
+            std::unique_lock lock{exportMutex_};
+            exportCv_.wait(lock, [&] {
+                return exportStop_ || std::any_of(exportJobs_.begin(), exportJobs_.end(), [](auto const& j) { return j->state == "queued"; });
+            });
+            if (exportStop_)
+            {
+                return;
+            }
+            for (auto it = exportJobs_.rbegin(); it != exportJobs_.rend(); ++it)
+            {
+                if ((*it)->state == "queued")
+                {
+                    job = *it;
+                    break;
+                }
+            }
+            job->state = "running";
+            job->started = std::chrono::steady_clock::now();
+        }
+        std::string error;
+        bool const ok = runExport(*job, error);
+        std::lock_guard lock{exportMutex_};
+        job->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - job->started).count();
+        job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+        job->error = ok ? std::string{} : error;
+        if (ok)
+        {
+            std::error_code ec;
+            job->bytes = std::filesystem::file_size(job->file, ec);
+            std::ofstream sidecar(exportDir() + "/" + job->id + ".json");
+            sidecar << "{\"id\":" << jsonString(job->id) << ",\"clip_id\":" << jsonString(job->clipId) << ",\"clip_name\":" << jsonString(job->clipName)
+                    << ",\"format\":" << jsonString(exportFormatName(job->format)) << ",\"encoder\":" << jsonString(job->encoder)
+                    << ",\"frames\":" << job->framesTotal << ",\"duration_seconds\":" << job->durationSeconds << ",\"seconds\":" << job->seconds
+                    << ",\"created_ns\":" << job->createdNs << "}\n";
+            logInfo("export_done", {{"id", job->id}, {"encoder", job->encoder}, {"frames", std::to_string(job->framesTotal)},
+                                       {"seconds", std::to_string(job->seconds)}, {"bytes", std::to_string(job->bytes)}});
+        }
+        else
+        {
+            logWarn("export_failed", {{"id", job->id}, {"error", error}});
+        }
+    }
+}
+
+bool Engine::runExport(ExportJob& job, std::string& error)
+{
+    ClipRef clip;
+    std::uint64_t period = 0;
+    FrameRing const* ring = nullptr;
+    {
+        std::lock_guard lock{mutex_};
+        clip = catalog_.clip(job.clipId);
+        if (clip.id.empty())
+        {
+            error = "the clip is gone";
+            return false;
+        }
+        period = sourcePeriod(clip.camera);
+        ring = ringOf(clip.camera);
+    }
+    if (ring == nullptr || period == 0 || clip.outNs < clip.inNs)
+    {
+        error = "the clip's camera is not configured";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(exportDir(), ec);
+    auto const frames = static_cast<int>((clip.outNs - clip.inNs) / period) + 1;
+    {
+        std::lock_guard lock{exportMutex_};
+        job.framesTotal = frames;
+        job.durationSeconds = frames * static_cast<double>(period) / 1e9;
+        job.file = exportDir() + "/" + job.id + "." + exportExtension(job.format);
+    }
+    ClipExporter::Options options;
+    options.format = job.format;
+    options.width = config_.format.width;
+    options.height = config_.format.height;
+    // The clip's own frame rate (a camera's grid; HFR cameras export at their native rate).
+    options.fpsNum = static_cast<int>(std::lround(1e9 / static_cast<double>(period) * 1000));
+    options.fpsDen = 1000;
+    if (period * static_cast<std::uint64_t>(config_.format.rateNum) == 1'000'000'000ull * static_cast<std::uint64_t>(config_.format.rateDen))
+    {
+        options.fpsNum = config_.format.rateNum;
+        options.fpsDen = config_.format.rateDen;
+    }
+    options.audioChannels = config_.audioChannels;
+    options.allowGpu = config_.previewEncoder != "x264" && gpuPictures(config_);
+    ClipExporter exporter;
+    if (!exporter.open(job.file, options, error))
+    {
+        return false;
+    }
+    {
+        std::lock_guard lock{exportMutex_};
+        job.encoder = exporter.encoder();
+    }
+    std::vector<std::uint8_t> last;
+    int n = 0;
+    for (std::uint64_t tai = clip.inNs; tai <= clip.outNs; tai += period, ++n)
+    {
+        if (job.cancelled.load())
+        {
+            exporter.abort();
+            error = "cancelled";
+            return false;
+        }
+        auto stored = ring->findNearest(tai);
+        // A missing frame repeats the one before (the file keeps its timing).
+        auto const& picture = stored && !stored->jpeg.empty() ? stored->jpeg : last;
+        if (picture.empty())
+        {
+            exporter.abort();
+            error = "the clip's first frame is not in the buffer any more";
+            return false;
+        }
+        auto const audio = fitStoredAudio(stored ? stored->audio : std::vector<float>{});
+        if (!exporter.frame(picture, audio, error))
+        {
+            exporter.abort();
+            return false;
+        }
+        if (stored && !stored->jpeg.empty())
+        {
+            last = std::move(stored->jpeg);
+        }
+        if ((n & 7) == 0)
+        {
+            std::lock_guard lock{exportMutex_};
+            job.framesDone = n;
+        }
+    }
+    if (!exporter.finish(error))
+    {
+        exporter.abort();
+        return false;
+    }
+    std::lock_guard lock{exportMutex_};
+    job.framesDone = frames;
+    return true;
 }
 } // namespace replay

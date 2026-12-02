@@ -116,6 +116,10 @@ bool gpuCanvasDrawLast(std::uint8_t* canvas, int pitch, int height, int x, int y
 // memory of dstWidth × dstHeight (even): an operator multiview for NVENC. Returns when done; false without a device.
 bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch,
     int dstWidth, int dstHeight);
+// A stored JPEG decoded on the GPU and converted into NV12 planes in device memory of width × height (scaled when
+// the picture has another size): a clip export's frame for NVENC. Returns when done; false without a device.
+bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, int width,
+    int height);
 // `rows` rows of `bytes` from `src` to `dst`, each in host or device memory. Returns when copied.
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
 // The CUDA context this process works in (the runtime's primary context), made current on the
