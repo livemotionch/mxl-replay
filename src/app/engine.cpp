@@ -5604,6 +5604,8 @@ struct Engine::ExportJob
     std::string clipId;
     std::string clipName;
     ExportFormat format = ExportFormat::Mp4;
+    // 0: the stored frames as they are; else the real-time speed it is played at.
+    double speed = 0;
     std::string state = "queued";
     std::string encoder;
     int framesDone = 0;
@@ -5639,6 +5641,16 @@ std::string downloadBase(std::string const& name)
     }
     return out.empty() ? std::string("clip") : out.substr(0, 120);
 }
+// The name a file downloads as: the clip's, its speed when played at one, the format's extension.
+std::string exportFileName(std::string const& clipName, double speed, ExportFormat format)
+{
+    auto name = downloadBase(clipName);
+    if (speed > 0)
+    {
+        name += "_" + std::to_string(static_cast<int>(std::lround(speed * 100))) + "pct";
+    }
+    return name + "." + exportExtension(format);
+}
 } // namespace
 
 std::string Engine::exportJobJson(ExportJob const& job)
@@ -5647,10 +5659,11 @@ std::string Engine::exportJobJson(ExportJob const& job)
     double const seconds = job.state == "running" ? std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count() : job.seconds;
     std::ostringstream out;
     out << "{\"id\":" << jsonString(job.id) << ",\"clip_id\":" << jsonString(job.clipId) << ",\"clip_name\":" << jsonString(job.clipName)
-        << ",\"format\":" << jsonString(exportFormatName(job.format)) << ",\"encoder\":" << jsonString(job.encoder) << ",\"state\":" << jsonString(job.state)
+        << ",\"format\":" << jsonString(exportFormatName(job.format)) << ",\"speed\":" << (job.speed > 0 ? std::to_string(job.speed) : std::string("null"))
+        << ",\"encoder\":" << jsonString(job.encoder) << ",\"state\":" << jsonString(job.state)
         << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone << ",\"frames_total\":" << job.framesTotal
         << ",\"duration_seconds\":" << job.durationSeconds << ",\"bytes\":" << job.bytes << ",\"file_name\":"
-        << (job.state == "done" ? jsonString(downloadBase(job.clipName) + "." + exportExtension(job.format)) : std::string("null"))
+        << (job.state == "done" ? jsonString(exportFileName(job.clipName, job.speed, job.format)) : std::string("null"))
         << ",\"download\":" << (job.state == "done" ? jsonString("/api/v1/exports/" + job.id + "/file") : std::string("null"))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
         << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << '}';
@@ -5693,6 +5706,7 @@ void Engine::loadExportArchive()
         job->clipId = str("clip_id");
         job->clipName = str("clip_name");
         job->format = parseExportFormat(str("format"));
+        job->speed = num("speed");
         job->encoder = str("encoder");
         job->framesTotal = static_cast<int>(num("frames"));
         job->framesDone = job->framesTotal;
@@ -5713,13 +5727,18 @@ void Engine::loadExportArchive()
     exportJobs_.insert(exportJobs_.end(), found.begin(), found.end());
 }
 
-std::string Engine::startExport(std::string const& clipId, std::string const& format, std::string& error)
+std::string Engine::startExport(std::string const& clipId, std::string const& format, double speed, std::string& error)
 {
     bool ok = false;
     auto const kind = parseExportFormat(format, &ok);
     if (!ok)
     {
         error = "format must be mp4 or prores";
+        return {};
+    }
+    if (speed != 0 && !(speed >= 0.01 && speed <= 2.0))
+    {
+        error = "speed must be 0.01 to 2";
         return {};
     }
     auto job = std::make_shared<ExportJob>();
@@ -5735,6 +5754,7 @@ std::string Engine::startExport(std::string const& clipId, std::string const& fo
     }
     job->clipId = clipId;
     job->format = kind;
+    job->speed = speed;
     job->createdNs = taiNowNs();
     {
         std::lock_guard lock{exportMutex_};
@@ -5786,7 +5806,7 @@ bool Engine::exportFile(std::string const& id, std::string& path, std::string& d
         if (job->id == id && job->state == "done")
         {
             path = job->file;
-            downloadName = downloadBase(job->clipName) + "." + exportExtension(job->format);
+            downloadName = exportFileName(job->clipName, job->speed, job->format);
             return true;
         }
     }
@@ -5868,7 +5888,7 @@ void Engine::exportLoop()
             job->bytes = std::filesystem::file_size(job->file, ec);
             std::ofstream sidecar(exportDir() + "/" + job->id + ".json");
             sidecar << "{\"id\":" << jsonString(job->id) << ",\"clip_id\":" << jsonString(job->clipId) << ",\"clip_name\":" << jsonString(job->clipName)
-                    << ",\"format\":" << jsonString(exportFormatName(job->format)) << ",\"encoder\":" << jsonString(job->encoder)
+                    << ",\"format\":" << jsonString(exportFormatName(job->format)) << ",\"speed\":" << job->speed << ",\"encoder\":" << jsonString(job->encoder)
                     << ",\"frames\":" << job->framesTotal << ",\"duration_seconds\":" << job->durationSeconds << ",\"seconds\":" << job->seconds
                     << ",\"created_ns\":" << job->createdNs << "}\n";
             logInfo("export_done", {{"id", job->id}, {"encoder", job->encoder}, {"frames", std::to_string(job->framesTotal)},
@@ -5904,7 +5924,14 @@ bool Engine::runExport(ExportJob& job, std::string& error)
     }
     std::error_code ec;
     std::filesystem::create_directories(exportDir(), ec);
-    auto const frames = static_cast<int>((clip.outNs - clip.inNs) / period) + 1;
+    // Played at a speed: stored frames stepped speed × rate per output frame (a rendered clip's rate is
+    // 1 / time_scale), as playout steps; else every stored frame once.
+    double const rate = clip.timeScale > 0 && clip.timeScale < 1 ? 1.0 / clip.timeScale : 1.0;
+    double const step = job.speed > 0 ? job.speed * rate : 1.0;
+    auto const span = static_cast<double>(clip.outNs - clip.inNs) / static_cast<double>(period);
+    auto const frames = static_cast<int>(std::floor(span / step + 1e-9)) + 1;
+    // The clip's own audio only where the output is real time (100 % of a normal clip, stored frames as they are).
+    bool const keepAudio = std::fabs(step - 1.0) < 1e-6 && (job.speed > 0 || clip.timeScale >= 1);
     {
         std::lock_guard lock{exportMutex_};
         job.framesTotal = frames;
@@ -5934,9 +5961,11 @@ bool Engine::runExport(ExportJob& job, std::string& error)
         std::lock_guard lock{exportMutex_};
         job.encoder = exporter.encoder();
     }
+    auto const samplesPerFrame = static_cast<std::size_t>(std::llround(48000.0 * static_cast<double>(period) / 1e9));
+    std::vector<float> const silence(samplesPerFrame * static_cast<std::size_t>(std::max(1, config_.audioChannels)), 0.f);
+    bool const gpu = gpuPictures(config_);
     std::vector<std::uint8_t> last;
-    int n = 0;
-    for (std::uint64_t tai = clip.inNs; tai <= clip.outNs; tai += period, ++n)
+    for (int n = 0; n < frames; ++n)
     {
         if (job.cancelled.load())
         {
@@ -5944,16 +5973,64 @@ bool Engine::runExport(ExportJob& job, std::string& error)
             error = "cancelled";
             return false;
         }
-        auto stored = ring->findNearest(tai);
-        // A missing frame repeats the one before (the file keeps its timing).
-        auto const& picture = stored && !stored->jpeg.empty() ? stored->jpeg : last;
+        // The moment in stored frames and the pair around it.
+        double const k = n * step;
+        auto const whole = static_cast<std::uint64_t>(std::floor(k + 1e-9));
+        double const phase = k - static_cast<double>(whole);
+        auto stored = ring->findNearest(clip.inNs + whole * period);
+        std::vector<std::uint8_t> picture = stored && !stored->jpeg.empty() ? stored->jpeg : last;
         if (picture.empty())
         {
             exporter.abort();
             error = "the clip's first frame is not in the buffer any more";
             return false;
         }
-        auto const audio = fitStoredAudio(stored ? stored->audio : std::vector<float>{});
+        if (phase > 0.02 && phase < 0.98)
+        {
+            // Between two stored frames: blended, as playout's blend shows it.
+            auto next = ring->findNearest(clip.inNs + (whole + 1) * period);
+            if (next && !next->jpeg.empty() && next->taiNs != (stored ? stored->taiNs : 0))
+            {
+                std::vector<std::uint8_t> mixed;
+                GpuPicture rendered;
+                auto const keyA = "export:" + std::to_string(clip.camera) + ":" + std::to_string(clip.inNs + whole * period);
+                auto const keyB = "export:" + std::to_string(clip.camera) + ":" + std::to_string(clip.inNs + (whole + 1) * period);
+                if (gpu && gpuRenderFromJpeg(picture.data(), picture.size(), keyA, next->jpeg.data(), next->jpeg.size(), keyB, static_cast<float>(phase),
+                               nullptr, config_.format.width, config_.format.height, rendered))
+                {
+                    mixed = gpuEncodeLast(config_.jpegQuality);
+                }
+                if (mixed.empty())
+                {
+                    Frame10 a;
+                    Frame10 b;
+                    if (decodePicture422(picture.data(), picture.size(), a) && decodePicture422(next->jpeg.data(), next->jpeg.size(), b) &&
+                        a.width == b.width && a.height == b.height)
+                    {
+                        blendInto(a, b, phase);
+                        mixed = encodePicture422(a, picturesOf(config_));
+                    }
+                }
+                if (!mixed.empty())
+                {
+                    picture = std::move(mixed);
+                }
+            }
+        }
+        else if (phase >= 0.98)
+        {
+            auto next = ring->findNearest(clip.inNs + (whole + 1) * period);
+            if (next && !next->jpeg.empty())
+            {
+                picture = next->jpeg;
+            }
+        }
+        auto audio = keepAudio ? fitStoredAudio(stored ? stored->audio : std::vector<float>{}) : silence;
+        if (audio.empty())
+        {
+            // A frame without audio (a rendered clip stores none): silence, so the file always has its audio track.
+            audio = silence;
+        }
         if (!exporter.frame(picture, audio, error))
         {
             exporter.abort();

@@ -335,7 +335,10 @@ public:
 
     // The export archive (SPECIFICATION.md §7.5): clips written to files on this server (MP4 or ProRes MOV) for
     // download; kept in <storage>/exports with a JSON sidecar each, so they outlive a restart. One export at a time.
-    std::string startExport(std::string const& clipId, std::string const& format, std::string& error);
+    // `speed`: 0 writes the stored frames as they are (a rendered clip in its slow motion); > 0 plays the clip at that
+    // real-time speed as playout does (stored frames stepped speed × the clip's rate per output frame, blended in
+    // between; silent unless that is 100 % of a normal clip).
+    std::string startExport(std::string const& clipId, std::string const& format, double speed, std::string& error);
     [[nodiscard]] std::string exportsJson() const;
     // One export as exportsJson lists it; "null" when unknown.
     [[nodiscard]] std::string exportJson(std::string const& id) const;

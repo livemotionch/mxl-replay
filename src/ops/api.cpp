@@ -1237,10 +1237,23 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (action == "exports" && method == "POST")
         {
             // To the export archive: {format: mp4 | prores}.
+            // apply_speed: played at the clip's speed (or `speed`) as playout does; else the stored frames as they are.
             std::string format = "mp4";
             fields.string("format", format);
+            bool applySpeed = false;
+            fields.boolean("apply_speed", applySpeed);
+            double speed = 0;
+            bool const hasSpeed = fields.number("speed", speed);
+            if (applySpeed && !hasSpeed)
+            {
+                speed = engine.clip(id).speed;
+            }
+            if (!applySpeed && !hasSpeed)
+            {
+                speed = 0;
+            }
             std::string problem;
-            auto const job = engine.startExport(id, format, problem);
+            auto const job = engine.startExport(id, format, speed, problem);
             if (job.empty())
             {
                 return error(problem.rfind("not found", 0) == 0 ? 404 : 400, problem);
