@@ -984,8 +984,22 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         finishClip(channel);
     }
     readAhead(channel);
-    int const camera = runtime.scheduler.camera;
-    auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+    int camera = runtime.scheduler.camera;
+    auto position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+    // A clip still being rendered ahead plays while it renders: beyond the frames rendered so far (a grain needs the
+    // frame after its own too) the source shows, blended, at the moment the rendered frame will show.
+    if (camera == kLibraryCamera && !runtime.clipId.empty())
+    {
+        if (auto const link = renderLinks_.find(runtime.clipId); link != renderLinks_.end())
+        {
+            auto const& l = link->second;
+            if (position >= l.origin && (!l.any || position + static_cast<std::uint64_t>(period) > l.headNs))
+            {
+                camera = l.sourceCamera;
+                position = l.sourceInNs + static_cast<std::uint64_t>(std::llround(static_cast<double>(position - l.origin) * l.speed));
+            }
+        }
+    }
     // What the multiview follows (docs/plans/multiview.md §2): the grain's position, and live the stored frame it shows.
     std::uint64_t followNs = position;
     // Live: the recorder stores frame M-2 just as grain M starts. Wait briefly for it instead of
@@ -5352,23 +5366,91 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         }
         picks.push_back(pick);
     }
-    std::vector<std::vector<std::uint8_t>> pictures(picks.size());
+    // The result clip exists from here on and grows as its pictures are rendered, in order, into the library: it can be
+    // played while it renders (beyond the render head playout shows the source, blended, at the same moment). The
+    // library only appends, so uploads wait for the render (they take the same lock).
+    auto const periodNs = static_cast<std::uint64_t>(period);
+    std::unique_lock serial{uploadMutex_};
+    auto const origin = (library_->newestNs() / periodNs + 1) * periodNs;
+    constexpr std::uint64_t kOpenEnd = std::numeric_limits<std::uint64_t>::max();
+    library_->protect(origin, kOpenEnd);
+    ClipRef result;
+    result.camera = kLibraryCamera;
+    result.inNs = origin;
+    result.outNs = origin + static_cast<std::uint64_t>(total - 1) * periodNs;
+    result.speed = 1;
+    result.motion = "repeat";
+    result.audio = "mute";
+    result.library = true;
+    result.tags = "rendered," + job.engine;
+    result.end = EndAction::Freeze;
+    // Stored frames 1 / speed per real frame: plays as it happened at 100 %, every rendered frame at the render speed.
+    result.timeScale = job.speed;
+    {
+        std::lock_guard lock{mutex_};
+        result.id = "render-clip-" + std::to_string(clipSerial_++);
+        auto const percent = static_cast<int>(std::lround(job.speed * 100));
+        result.name = job.clipName + " · " + std::to_string(percent) + " % " + engineLabel(job.engine);
+        catalog_.upsertClip(result);
+        ++catalogVersion_;
+        renderLinks_[result.id] = RenderLink{clip.camera, clip.inNs, job.speed, origin, 0, false};
+    }
+    {
+        std::lock_guard lock{renderMutex_};
+        job.resultClipId = result.id;
+    }
+    std::size_t pushed = 0;
     auto progress = [&](int done) {
         std::lock_guard lock{renderMutex_};
         job.framesDone = done;
     };
+    // The next picture into the library, and the render head forward.
+    auto push = [&](std::vector<std::uint8_t> picture) {
+        StoredFrame frame;
+        frame.taiNs = origin + pushed * periodNs;
+        frame.jpeg = std::move(picture);
+        if (!library_->push(std::move(frame)))
+        {
+            return false;
+        }
+        ++pushed;
+        {
+            std::lock_guard lock{mutex_};
+            auto& link = renderLinks_[result.id];
+            link.headNs = origin + (pushed - 1) * periodNs;
+            link.any = true;
+        }
+        progress(static_cast<int>(pushed));
+        return true;
+    };
+    // A failed or cancelled render leaves nothing: the clip and its frames go.
+    auto fail = [&](std::string why) {
+        error = std::move(why);
+        {
+            std::lock_guard lock{mutex_};
+            renderLinks_.erase(result.id);
+            catalog_.deleteClip(result.id);
+            ++catalogVersion_;
+        }
+        {
+            std::lock_guard lock{renderMutex_};
+            job.resultClipId.clear();
+        }
+        library_->unprotect(origin, kOpenEnd);
+        library_->discardFrom(origin);
+        return false;
+    };
     auto const quality = config_.jpegQuality;
     if (job.engine == "rife")
     {
-        // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them.
+        // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them in order.
         auto const dir = config_.storageDir + "/render-tmp/" + job.id;
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         if (ec)
         {
-            error = "cannot create " + dir;
-            return false;
+            return fail("cannot create " + dir);
         }
         struct Cleanup
         {
@@ -5385,7 +5467,9 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             std::ofstream out(sourcePath(tai), std::ios::binary);
             out.write(reinterpret_cast<char const*>(frame.jpeg.data()), static_cast<std::streamsize>(frame.jpeg.size()));
         }
-        std::vector<std::size_t> interpolated;
+        // For each pick: its place among the in-betweens (-1: a stored frame as it is).
+        std::vector<int> order(picks.size(), -1);
+        int interpolated = 0;
         {
             std::ofstream manifest(dir + "/manifest.txt");
             for (std::size_t i = 0; i < picks.size(); ++i)
@@ -5393,17 +5477,46 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                 if (picks[i].phase > 0.f)
                 {
                     manifest << sourcePath(picks[i].a) << ' ' << sourcePath(picks[i].b) << ' ' << picks[i].phase << ' ' << dir << "/o" << i << ".pic\n";
-                    interpolated.push_back(i);
+                    order[i] = interpolated++;
                 }
             }
         }
-        if (!interpolated.empty())
+        // Everything ready (stored frames, and in-betweens the helper finished: `done` of them) into the library, in order.
+        auto pushReady = [&](int done) {
+            while (pushed < picks.size())
+            {
+                auto const i = pushed;
+                if (order[i] < 0)
+                {
+                    if (!push(frames[picks[i].a].jpeg))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (order[i] >= done)
+                {
+                    return true;
+                }
+                std::ifstream in(dir + "/o" + std::to_string(i) + ".pic", std::ios::binary);
+                std::vector<std::uint8_t> picture((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (picture.empty() || !push(std::move(picture)))
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!pushReady(0))
+        {
+            return fail("the rendered clip could not be stored");
+        }
+        if (interpolated > 0)
         {
             int pipeFd[2];
             if (::pipe(pipeFd) != 0)
             {
-                error = "pipe failed";
-                return false;
+                return fail("pipe failed");
             }
             auto const model = rifeModelPath(config_);
             auto const manifestPath = dir + "/manifest.txt";
@@ -5422,18 +5535,18 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             if (pid < 0)
             {
                 ::close(pipeFd[0]);
-                error = "fork failed";
-                return false;
+                return fail("fork failed");
             }
             {
                 std::lock_guard lock{renderMutex_};
                 job.child = pid;
             }
-            // "progress <done> <total>" lines.
+            // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
+            // frames up to the next one), so the clip plays up to there.
             std::string buffer;
             char chunk[256];
             ssize_t got = 0;
-            int const exact = static_cast<int>(picks.size() - interpolated.size());
+            bool stored = true;
             while ((got = ::read(pipeFd[0], chunk, sizeof(chunk))) > 0)
             {
                 buffer.append(chunk, static_cast<std::size_t>(got));
@@ -5444,9 +5557,9 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                     buffer.erase(0, nl + 1);
                     std::string word;
                     int done = 0;
-                    if (line >> word >> done && word == "progress")
+                    if (line >> word >> done && word == "progress" && stored)
                     {
-                        progress(exact + done);
+                        stored = pushReady(done);
                     }
                 }
             }
@@ -5459,30 +5572,15 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             }
             if (job.cancelled.load())
             {
-                error = "cancelled";
-                return false;
+                return fail("cancelled");
             }
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
             {
-                error = "the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)";
-                return false;
+                return fail("the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)");
             }
-        }
-        for (std::size_t i = 0; i < picks.size(); ++i)
-        {
-            if (picks[i].phase > 0.f)
+            if (!stored || !pushReady(interpolated))
             {
-                std::ifstream in(dir + "/o" + std::to_string(i) + ".pic", std::ios::binary);
-                pictures[i].assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-                if (pictures[i].empty())
-                {
-                    error = "the RIFE helper wrote no picture " + std::to_string(i);
-                    return false;
-                }
-            }
-            else
-            {
-                pictures[i] = frames[picks[i].a].jpeg;
+                return fail("the rendered clip could not be stored");
             }
         }
     }
@@ -5501,14 +5599,14 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         {
             if (job.cancelled.load())
             {
-                error = "cancelled";
-                return false;
+                return fail("cancelled");
             }
             auto const& pick = picks[i];
             auto const& a = frames[pick.a];
+            std::vector<std::uint8_t> picture;
             if (pick.phase <= 0.f)
             {
-                pictures[i] = a.jpeg;
+                picture = a.jpeg;
             }
             else
             {
@@ -5525,76 +5623,36 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                 GpuPicture rendered;
                 if (!flow || !gpuRenderFromJpeg(a.jpeg.data(), a.jpeg.size(), keyA, b.jpeg.data(), b.jpeg.size(), keyB, pick.phase, flow.get(), width, height, rendered))
                 {
-                    error = "the GPU could not interpolate picture " + std::to_string(i);
-                    return false;
+                    return fail("the GPU could not interpolate picture " + std::to_string(i));
                 }
-                pictures[i] = gpuEncodeLast(quality);
-                if (pictures[i].empty())
+                picture = gpuEncodeLast(quality);
+                if (picture.empty())
                 {
-                    pictures[i] = encodePictureV210(rendered.v210.data(), width, height, rowBytes, picturesOf(config_));
+                    picture = encodePictureV210(rendered.v210.data(), width, height, rowBytes, picturesOf(config_));
                 }
-                if (pictures[i].empty())
+                if (picture.empty())
                 {
-                    error = "the GPU could not encode picture " + std::to_string(i);
-                    return false;
+                    return fail("the GPU could not encode picture " + std::to_string(i));
                 }
             }
-            progress(static_cast<int>(i + 1));
+            if (!push(std::move(picture)))
+            {
+                return fail("the rendered clip could not be stored (picture " + std::to_string(i) + ")");
+            }
         }
+    }
+    if (pushed != picks.size())
+    {
+        return fail("the rendered clip is incomplete");
+    }
+    library_->protect(result.inNs, result.outNs);
+    library_->unprotect(origin, kOpenEnd);
+    {
+        std::lock_guard lock{mutex_};
+        renderLinks_.erase(result.id);
     }
     progress(total);
-    auto const id = storeRendered(job, pictures, error);
-    if (id.empty())
-    {
-        return false;
-    }
-    std::lock_guard lock{renderMutex_};
-    job.resultClipId = id;
     return true;
-}
-
-std::string Engine::storeRendered(RenderJob const& job, std::vector<std::vector<std::uint8_t>> const& pictures, std::string& error)
-{
-    // As an upload: on the library's frame grid after its newest frame, protected, then a library clip.
-    std::lock_guard serial{uploadMutex_};
-    auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
-    auto const origin = (library_->newestNs() / period + 1) * period;
-    constexpr std::uint64_t kOpenEnd = std::numeric_limits<std::uint64_t>::max();
-    library_->protect(origin, kOpenEnd);
-    for (std::size_t n = 0; n < pictures.size(); ++n)
-    {
-        StoredFrame frame;
-        frame.taiNs = origin + n * period;
-        frame.jpeg = pictures[n];
-        if (!library_->push(std::move(frame)))
-        {
-            library_->unprotect(origin, kOpenEnd);
-            library_->discardFrom(origin);
-            error = "the rendered clip could not be stored (frame " + std::to_string(n) + ")";
-            return {};
-        }
-    }
-    ClipRef clip;
-    clip.camera = kLibraryCamera;
-    clip.inNs = origin;
-    clip.outNs = origin + (pictures.size() - 1) * period;
-    library_->protect(clip.inNs, clip.outNs);
-    library_->unprotect(origin, kOpenEnd);
-    std::lock_guard lock{mutex_};
-    clip.id = "render-clip-" + std::to_string(clipSerial_++);
-    auto const percent = static_cast<int>(std::lround(job.speed * 100));
-    clip.name = job.clipName + " · " + std::to_string(percent) + " % " + engineLabel(job.engine);
-    clip.speed = 1;
-    clip.motion = "repeat";
-    clip.audio = "mute";
-    clip.library = true;
-    clip.tags = "rendered," + job.engine;
-    // Stored frames 1 / speed per real frame: plays as it happened at 100 %, every rendered frame at the render speed.
-    clip.timeScale = job.speed;
-    clip.end = EndAction::Freeze;
-    catalog_.upsertClip(clip);
-    ++catalogVersion_;
-    return clip.id;
 }
 // ---------------------------------------------------------------------------------------------- export archive
 

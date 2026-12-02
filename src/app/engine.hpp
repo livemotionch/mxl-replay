@@ -683,8 +683,18 @@ private:
     void renderLoop();
     // Renders the job's pictures and stores them as a library clip; false and `error` on failure.
     bool runRender(RenderJob& job, std::string& error);
-    // The finished pictures (stored codec) as a new library clip; its id.
-    std::string storeRendered(RenderJob const& job, std::vector<std::vector<std::uint8_t>> const& pictures, std::string& error);
+    // A clip being rendered ahead (by id): where its source is, so playout shows the source beyond the render head.
+    // Guarded by mutex_.
+    struct RenderLink
+    {
+        int sourceCamera = 1;
+        std::uint64_t sourceInNs = 0;
+        double speed = 1;
+        std::uint64_t origin = 0;
+        std::uint64_t headNs = 0;
+        bool any = false;
+    };
+    std::map<std::string, RenderLink> renderLinks_;
     mutable std::mutex renderMutex_;
     std::condition_variable renderCv_;
     std::vector<std::shared_ptr<RenderJob>> renderJobs_;
