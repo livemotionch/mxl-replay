@@ -830,9 +830,11 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         response.headers.emplace_back("Content-Security-Policy", "frame-ancestors " + engine.config().widgetFrameAncestors);
         return response;
     }
-    // Never both (SPECIFICATION.md §8.6): with the WebRTC mosaic no camera or channel JPEG is made.
+    // Never both (SPECIFICATION.md §8.6): with the WebRTC mosaic no live camera or channel JPEG is made. A camera's
+    // stored frame at a position (?tai_ns=, the synced pick) is not in the mosaic and still answers.
     if (engine.config().previewMode == "webrtc" && suffixAfter(path, "/") == "preview.jpg" &&
-        (path.rfind("/api/v1/cameras/", 0) == 0 || path.rfind("/api/v1/channels/", 0) == 0))
+        (path.rfind("/api/v1/channels/", 0) == 0 ||
+         (path.rfind("/api/v1/cameras/", 0) == 0 && queryValue(request.query, "tai_ns").empty())))
     {
         return error(404, "the previews are WebRTC (REPLAY_PREVIEW_MODE=webrtc), see /api/v1/preview/map");
     }

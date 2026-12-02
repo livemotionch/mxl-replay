@@ -730,7 +730,8 @@ document. There are no secret settings.
 - `webrtc`: **one mosaic** of every channel output and every camera input (phase 1),
   composed on the GPU (on the CPU without one) and encoded **once** as H.264 with NVENC;
   libx264 only when NVENC cannot be opened, which is logged (`preview_nvenc_unavailable`).
-  The camera and channel JPEG pictures answer 404; clip thumbnails stay. No audio.
+  The live camera and channel JPEG pictures answer 404; clip thumbnails and the camera
+  picture at a position (`?tai_ns=`) stay. No audio.
   - Layout: channels at 640×360, three a row, then cameras at 480×270, four a row; the
     canvas is as wide as its widest row and is scaled down to fit 1920×1080 when taller.
     Every edge is even. `GET /api/v1/preview/map` gives the mode, canvas size, frame rate,
@@ -746,9 +747,9 @@ document. There are no secret settings.
     (CSS `object-view-box` crops only in Chrome and Edge).
   - The operators' multiviews (§8.9) are not in the mosaic: each operator with
     `OP<n>_MULTIVIEW` publishes its own stream `<prefix>/multiview-<n>` (below); their JPEG
-    preview answers in both modes. The camera picture at a position (`?tai_ns=`) is a camera JPEG and answers
-    404 here: the LSM camera row and a multiview page without `OP<n>_MULTIVIEW` show the
-    mosaic's live camera tiles.
+    preview answers in both modes. The camera picture at a position (`?tai_ns=`, the synced pick) is a stored
+    frame, not in the mosaic: it answers in both modes, so the LSM camera row stays synced;
+    the live camera tiles come from the mosaic.
 - **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the

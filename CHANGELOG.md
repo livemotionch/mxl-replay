@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `REPLAY_PREVIEW_MODE=webrtc` keeps the camera picture at a position (`GET /api/v1/cameras/{c}/preview.jpg?tai_ns=`, the synced pick): it is a stored frame the mosaic does not carry, so a camera row synced to a channel works with the WebRTC mosaic too. The live camera and channel JPEGs still answer 404 in that mode.
 - The operator screen at `/operator?operator=<n>` (SPECIFICATION.md §8.2a): a separate Vue 3 + TypeScript app in `operator-ui/` for one LSM position, full screen without navigation. The operator's channels on top with a small playback strip under each, every camera below synced to the channel under control, the clip bin at the bottom and the playlist in the sidebar. It uses operators (§8.9) when the server has them. Embedded like the main UI (`operator-ui/dist/index.html`, built in the image and in CI); `npm run dev` in `operator-ui/` proxies to a running replay (`REPLAY_URL`, `REPLAY_AUTH`).
 - Operator screen: a speed fader (mouse only; 0–100 %, 0–200 % as a browser setting) with *Save to clip/entry*; speed presets on every clip and playlist entry and *All speeds* for a playlist; mix or cut between entries in frames; OUT after IN makes the clip and cues it; IN/OUT of a loaded clip or entry (within 10 s of it) stored in the clip as soon as they are marked, *Make a copy* to change one entry only; the timeline zooms to the loaded clip (docs/concepts/clip-speed-and-entry-editing.md).
 - `POST /api/v1/playlists/{id}/cue` and `…/play` take an optional `index` to start at that entry.

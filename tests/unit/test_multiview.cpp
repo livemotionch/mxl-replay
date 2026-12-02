@@ -277,6 +277,20 @@ TEST_CASE("live follow: the cameras show the frame the channel shows, not NO FRA
     }
 }
 
+TEST_CASE("camera preview at a position: answers with the WebRTC mosaic, the live JPEGs do not")
+{
+    // Only the engine: the mosaic itself is not started (Bench never calls run).
+    Bench bench("mxl-replay-multiview-preview-webrtc", 1, 1, {{"REPLAY_PREVIEW_MODE", "webrtc"}});
+    for (int i = 0; i < 10; ++i)
+    {
+        bench.record(1, static_cast<std::uint64_t>(i) * kHouse);
+    }
+    auto& engine = *bench.engine;
+    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(5 * kHouse)).status == 200);
+    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg").status == 404);
+    CHECK(call(engine, "GET", "/api/v1/channels/1/preview.jpg").status == 404);
+}
+
 TEST_CASE("camera preview at a position: the synced frame or 404")
 {
     Bench bench("mxl-replay-multiview-preview", 1, 1);
