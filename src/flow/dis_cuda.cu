@@ -1273,6 +1273,39 @@ __global__ void mosaicTileKernel(std::uint8_t const* y, std::uint8_t const* cb, 
     pair[1] = static_cast<std::uint8_t>(boxMean(cr, pitchC, cx0, cx1, cy0, cy1) + 0.5f);
 }
 
+// Area-averaged scale of 4:2:2 planes into NV12 with separate luma and chroma planes (an NVENC frame's planes need
+// not be contiguous, unlike the mosaic canvas).
+__global__ void nv12ScaleKernel(std::uint8_t const* y, std::uint8_t const* cb, std::uint8_t const* cr, int pitchY, int pitchC, int srcW, int srcH,
+    std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, int tw, int th)
+{
+    int const bx = blockIdx.x * blockDim.x + threadIdx.x;
+    int const by = blockIdx.y * blockDim.y + threadIdx.y;
+    if (2 * bx >= tw || 2 * by >= th)
+    {
+        return;
+    }
+    for (int dy = 0; dy < 2; ++dy)
+    {
+        int const py = 2 * by + dy;
+        int const y0 = py * srcH / th;
+        int const y1 = max(y0 + 1, (py + 1) * srcH / th);
+        for (int dx = 0; dx < 2; ++dx)
+        {
+            int const px = 2 * bx + dx;
+            int const x0 = px * srcW / tw;
+            int const x1 = max(x0 + 1, (px + 1) * srcW / tw);
+            luma[py * lumaPitch + px] = static_cast<std::uint8_t>(boxMean(y, pitchY, x0, x1, y0, y1) + 0.5f);
+        }
+    }
+    int const cx0 = 2 * bx * srcW / tw / 2;
+    int const cx1 = max(cx0 + 1, (2 * bx + 2) * srcW / tw / 2);
+    int const cy0 = 2 * by * srcH / th;
+    int const cy1 = max(cy0 + 1, (2 * by + 2) * srcH / th);
+    std::uint8_t* pair = chroma + by * chromaPitch + 2 * bx;
+    pair[0] = static_cast<std::uint8_t>(boxMean(cb, pitchC, cx0, cx1, cy0, cy1) + 0.5f);
+    pair[1] = static_cast<std::uint8_t>(boxMean(cr, pitchC, cx0, cx1, cy0, cy1) + 0.5f);
+}
+
 // The stream of this thread's canvas copies (the encoder thread has no nvJPEG state); the default
 // priority, the lowest (as flows).
 cudaStream_t copyStream()
@@ -2185,6 +2218,40 @@ bool gpuCanvasDrawLast(std::uint8_t* canvas, int pitch, int height, int x, int y
     mosaicTileKernel<<<grid, block, 0, state.stream>>>(planes.y, planes.cb, planes.cr, planes.pitchY, planes.pitchC, planes.width, planes.height, canvas,
         pitch, height, x, y, w, h);
     return cudaGetLastError() == cudaSuccess;
+}
+
+bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch,
+    int dstWidth, int dstHeight)
+{
+    if (v210 == nullptr || width < 2 || height < 2 || dstWidth < 2 || dstHeight < 2 || !prepareNv())
+    {
+        return false;
+    }
+    auto& state = nv();
+    // slots[2] is free on this thread (the encoder's: it renders nothing).
+    if (!ensureSlot(state.slots[2], width, height))
+    {
+        return false;
+    }
+    auto const rowBytes = static_cast<int>(v210RowBytes(width));
+    std::size_t const bytes = static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(height);
+    auto* device = static_cast<std::uint8_t*>(state.packed.ensure(bytes, false));
+    auto* staging = static_cast<std::uint8_t*>(state.pinned.ensure(bytes, true));
+    if (device == nullptr || staging == nullptr)
+    {
+        return false;
+    }
+    // Through page-locked staging: the picture is a shared buffer that is not locked itself.
+    std::memcpy(staging, v210, bytes);
+    cudaMemcpyAsync(device, staging, bytes, cudaMemcpyHostToDevice, state.stream);
+    unpackV210Kernel<<<v210Grid(width, height), 128, 0, state.stream>>>(device, rowBytes, width, height, state.slots[2].y, state.slots[2].cb,
+        state.slots[2].cr, state.slots[2].pitchY, state.slots[2].pitchC);
+    dim3 const block(16, 8);
+    dim3 const grid((static_cast<unsigned>(dstWidth / 2) + 15) / 16, (static_cast<unsigned>(dstHeight / 2) + 7) / 8);
+    nv12ScaleKernel<<<grid, block, 0, state.stream>>>(state.slots[2].y, state.slots[2].cb, state.slots[2].cr, state.slots[2].pitchY,
+        state.slots[2].pitchC, width, height, luma, lumaPitch, chroma, chromaPitch, dstWidth, dstHeight);
+    // NVENC reads the frame on its own stream: done here.
+    return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
 }
 
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows)

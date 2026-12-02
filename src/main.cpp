@@ -155,6 +155,7 @@ int main(int argc, char** argv)
             mosaic = std::make_unique<replay::PreviewMosaic>(replay::mosaicLayout(cfg), replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
             replay::PreviewPublisher::Options options;
             options.bitrate = std::int64_t{cfg.previewBitrateKbps} * 1000;
+            options.encoder = cfg.previewEncoder;
             publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             engine.setPreviewMosaic(mosaic.get());
             publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
@@ -256,13 +257,16 @@ int main(int argc, char** argv)
             auto const& cfg = engine.config();
             MultiviewStream made;
             made.op = stream.op;
-            made.source = std::make_unique<replay::MultiviewPreviewSource>(*found, stream.width, stream.height);
+            // On the GPU (scaled there, NVENC) unless the encoder is x264 or there is no device.
+            bool const onGpu = cfg.previewEncoder != "x264" && replay::cudaFlowAvailable();
+            made.source = std::make_unique<replay::MultiviewPreviewSource>(*found, stream.width, stream.height, onGpu);
             replay::PreviewPublisher::Options options;
             options.driven = true;
             options.threadName = "rp-mvpub-" + std::to_string(stream.op);
             options.nice = 10;
             options.threads = 4;
             options.bitrate = std::int64_t{cfg.previewMultiviewBitrateKbps} * 1000;
+            options.encoder = cfg.previewEncoder;
             made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, stream.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             (*found)->onComposed([publisher = made.publisher.get()](std::uint64_t tai) { publisher->picture(tai); });
             replay::Labels const labels{{"operator", std::to_string(stream.op)}};

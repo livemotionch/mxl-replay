@@ -199,6 +199,11 @@ struct PreviewPublisher::Impl
 
     bool openEncoder()
     {
+        if (!nvencFailed && options.encoder == "x264")
+        {
+            nvencFailed = true;
+            logInfo("preview_nvenc_off", {{"url", url}, {"reason", "REPLAY_PREVIEW_ENCODER=x264"}});
+        }
         if (!nvencFailed)
         {
             std::string reason = avcodec_find_encoder_by_name("h264_nvenc") == nullptr ? "h264_nvenc is not in this FFmpeg build"
@@ -219,7 +224,15 @@ struct PreviewPublisher::Impl
                 av_buffer_unref(&device);
             }
             nvencFailed = true;
-            logWarn("preview_nvenc_unavailable", {{"reason", reason}, {"fallback", "x264"}});
+            // Asked for NVENC explicitly: a warning; auto: an info line (a host without a GPU is normal).
+            if (options.encoder == "nvenc")
+            {
+                logWarn("preview_nvenc_unavailable", {{"url", url}, {"reason", reason}, {"fallback", "x264"}});
+            }
+            else
+            {
+                logInfo("preview_nvenc_unavailable", {{"url", url}, {"reason", reason}, {"fallback", "x264"}});
+            }
         }
         AVCodec const* x264 = avcodec_find_encoder_by_name("libx264");
         if (x264 == nullptr)

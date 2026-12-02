@@ -32,6 +32,9 @@ public:
         int threads = 0;
         // CBR target and maximum, bits per second (PREVIEW_BITRATE_KBPS, PREVIEW_MULTIVIEW_BITRATE_KBPS).
         std::int64_t bitrate = 5'000'000;
+        // REPLAY_PREVIEW_ENCODER: auto (NVENC when the picture is on the GPU, else x264), nvenc (as auto, but a
+        // fallback to x264 is a warning), x264 (never NVENC).
+        std::string encoder = "auto";
     };
     // `fpsNum / fpsDen`: pictures per second. `url`: rtsp://host:port/path. The source outlives the publisher.
     PreviewPublisher(PreviewSource const& source, std::string url, int fpsNum, int fpsDen, Options options);

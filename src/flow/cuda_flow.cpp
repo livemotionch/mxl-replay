@@ -97,6 +97,11 @@ bool gpuCopyRows(void*, std::size_t, void const*, std::size_t, std::size_t, std:
     return false;
 }
 
+bool gpuV210ToNv12(std::uint8_t const*, int, int, std::uint8_t*, int, std::uint8_t*, int, int, int)
+{
+    return false;
+}
+
 void* gpuContext()
 {
     return nullptr;

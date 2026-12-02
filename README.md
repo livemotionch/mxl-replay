@@ -109,6 +109,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_INTERP_PRESET` | `balanced` |
 | `REPLAY_INTERP_METHOD` | `bidir`: forward and backward flow splatted to the output's moment with occlusion handling; `legacy`: one forward flow read at the output position (1.8.7) |
 | `REPLAY_NVOF_GRID`, `REPLAY_NVOF_PERF` | NVOF output grid `1`, `2`, `4` (default: the finest the GPU offers) and perf level `slow` (default), `medium`, `fast` |
+| `REPLAY_PREVIEW_ENCODER` | `auto` (default): the WebRTC preview streams (mosaic, operator multiviews) on NVENC where a GPU is, else x264; the multiview is scaled and converted on the GPU for it; `nvenc`: the same, a fallback to x264 is a warning; `x264`: CPU only. Measured on an RTX A4000 at 1080p50: the operator multiview stream on x264 took about one CPU core, on NVENC about a quarter |
 | `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |

@@ -1,5 +1,7 @@
 #include "app/composer.hpp"
 
+#include "flow/cuda_flow.hpp"
+
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
@@ -319,22 +321,35 @@ void MultiviewComposer::run(std::atomic<bool> const& stop)
     }
 }
 
-MultiviewPreviewSource::MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height)
+MultiviewPreviewSource::MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height, bool device)
     : composer_(std::move(composer))
     , width_(width)
     , height_(height)
     , sourceWidth_(composer_->layout().width)
     , sourceHeight_(composer_->layout().height)
+    , device_(device)
 {
-    scaled_.allocate(width_, height_);
+    if (!device_)
+    {
+        scaled_.allocate(width_, height_);
+    }
 }
 
 bool MultiviewPreviewSource::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const
 {
     auto const picture = composer_->latest();
-    if (deviceTarget || !picture || picture->size() < v210Size(sourceWidth_, sourceHeight_))
+    if (!picture || picture->size() < v210Size(sourceWidth_, sourceHeight_))
     {
         return false;
+    }
+    if (deviceTarget)
+    {
+        // Upload, unpack, scale and convert on the GPU straight into the encoder's frame (NVENC).
+        return device_ && gpuV210ToNv12(picture->data(), sourceWidth_, sourceHeight_, luma, lumaPitch, chroma, chromaPitch, width_, height_);
+    }
+    if (scaled_.empty())
+    {
+        scaled_.allocate(width_, height_);
     }
     // The picture handed out is never written into again: read without a lock.
     scaleV210Into(scaled_, TileRect{0, 0, width_, height_}, picture->data(), sourceWidth_, sourceHeight_);

@@ -291,7 +291,7 @@ std::vector<std::string> configKeys()
 {
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
-        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RENDER_ENGINES", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
+        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RENDER_ENGINES", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
@@ -825,6 +825,11 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.mediamtxIcePort = parseInt("MEDIAMTX_ICE_UDP_PORT", take(values, "MEDIAMTX_ICE_UDP_PORT", "8489"), 1, 65535);
     cfg.previewBitrateKbps = parseInt("PREVIEW_BITRATE_KBPS", take(values, "PREVIEW_BITRATE_KBPS", "5000"), 500, 50000);
     cfg.previewMultiviewBitrateKbps = parseInt("PREVIEW_MULTIVIEW_BITRATE_KBPS", take(values, "PREVIEW_MULTIVIEW_BITRATE_KBPS", "10000"), 500, 50000);
+    cfg.previewEncoder = lower(take(values, "REPLAY_PREVIEW_ENCODER", "auto"));
+    if (cfg.previewEncoder != "auto" && cfg.previewEncoder != "nvenc" && cfg.previewEncoder != "x264")
+    {
+        throw ConfigError("REPLAY_PREVIEW_ENCODER must be auto, nvenc or x264");
+    }
     cfg.previewMultiviewMaxHeight = parseInt("PREVIEW_MULTIVIEW_MAX_HEIGHT", take(values, "PREVIEW_MULTIVIEW_MAX_HEIGHT", "1080"), 360, 2160);
     if (cfg.previewMultiviewMaxHeight % 2 != 0)
     {
@@ -994,6 +999,7 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_INTERP_PRESET=" << presetName(config.preset) << "\n";
     out << "REPLAY_INTERP_METHOD=" << (config.bidirectional ? "bidir" : "legacy") << "\n";
     out << "REPLAY_RENDER_ENGINES=" << (config.offerNvof ? "all" : "rife") << "\n";
+    out << "REPLAY_PREVIEW_ENCODER=" << config.previewEncoder << "\n";
     if (!config.rifeModel.empty())
     {
         out << "REPLAY_RIFE_MODEL=" << config.rifeModel << "\n";

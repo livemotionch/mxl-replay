@@ -183,10 +183,11 @@ private:
 class MultiviewPreviewSource final : public PreviewSource
 {
 public:
-    MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height);
+    // `device`: scale and convert on the GPU into the encoder's device frame (NVENC); false: on the CPU (x264).
+    MultiviewPreviewSource(std::shared_ptr<MultiviewComposer const> composer, int width, int height, bool device = false);
     [[nodiscard]] int width() const override { return width_; }
     [[nodiscard]] int height() const override { return height_; }
-    [[nodiscard]] bool onDevice() const override { return false; }
+    [[nodiscard]] bool onDevice() const override { return device_; }
     bool copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const override;
 
 private:
@@ -195,6 +196,7 @@ private:
     int height_;
     int sourceWidth_;
     int sourceHeight_;
+    bool device_;
     // The scaled picture (the encoder's thread only).
     mutable Frame10 scaled_;
 };

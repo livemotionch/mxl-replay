@@ -162,6 +162,9 @@ struct Config
     // into previewMultiviewMaxHeight lines (16:9 box, aspect kept, never larger than the house raster).
     int previewBitrateKbps = 5000;
     int previewMultiviewBitrateKbps = 10000;
+    // REPLAY_PREVIEW_ENCODER: the H.264 encoder of the WebRTC preview streams (mosaic and operator multiviews):
+    // auto (NVENC where a GPU is, else x264), nvenc (NVENC, x264 with a warning when it cannot open), x264.
+    std::string previewEncoder = "auto";
     int previewMultiviewMaxHeight = 1080;
     // The built-in MediaMTX: RTSP ingest on 127.0.0.1, WHEP, HLS and ICE (UDP and TCP).
     int mediamtxRtspPort = 8854;
