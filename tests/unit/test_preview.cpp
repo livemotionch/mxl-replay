@@ -4,6 +4,7 @@
 #include "app/engine.hpp"
 #include "config/config.hpp"
 #include "media/mosaic.hpp"
+#include "media/timebase.hpp"
 #include "media/v210.hpp"
 #include "mxl/io.hpp"
 #include "ops/api.hpp"
@@ -716,4 +717,48 @@ TEST_CASE("mosaic: a tile drawn later (on the mosaic's thread) is the tile drawn
         }
     }
     CHECK(same);
+}
+
+TEST_CASE("a live channel on the CPU shows the camera's grain as it arrived, not its stored picture decoded again")
+{
+    auto engine = engineIn("mxl-replay-live-raw");
+    auto const width = engine->config().format.width;
+    auto const height = engine->config().format.height;
+    auto const period = static_cast<std::uint64_t>(framePeriodNs(engine->config().format.rateNum, engine->config().format.rateDen));
+    auto const delay = static_cast<std::uint64_t>(engine->config().liveDelayFrames);
+    std::mt19937 random(3);
+    Frame10 frame;
+    frame.allocate(width, height);
+    auto grain = [&](std::uint64_t index) {
+        // Noise: the stored JPEG decoded again would not be these bytes.
+        for (auto& v : frame.y)
+        {
+            v = static_cast<std::uint16_t>(64 + random() % 876);
+        }
+        std::vector<std::uint8_t> v210(v210Size(width, height));
+        packV210(frame, v210.data(), 0);
+        engine->ingestV210(1, 1, index * period, v210.data(), v210.size());
+        return v210;
+    };
+    auto rawCount = [&] {
+        auto const body = get(*engine, "/metrics").body;
+        std::string const key = "mxl_replay_live_raw_pictures_total{channel=\"1\"} ";
+        auto const at = body.find(key);
+        return at == std::string::npos ? -1 : std::stoi(body.substr(at + key.size()));
+    };
+    // Not live: no grains are kept, the channel decodes the stored picture.
+    engine->setAngle(1, 1);
+    for (int channel = 1; channel <= engine->config().channels; ++channel)
+    {
+        engine->setPosition(channel, 50 * period); // out of live (channels start live)
+    }
+    (void)grain(100);
+    engine->live(1);
+    (void)engine->render(1, (100 + delay) * period);
+    CHECK(rawCount() == 0);
+    // Live on camera 1: the grain itself.
+    auto const sent = grain(101);
+    auto const shown = engine->render(1, (101 + delay) * period);
+    CHECK(rawCount() == 1);
+    CHECK(shown.v210 == sent);
 }

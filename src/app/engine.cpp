@@ -391,6 +391,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
             metrics_.inc("decode_ahead_frames_total", {{"channel", std::to_string(index)}, {"result", result}}, 0);
         }
         metrics_.inc("interpolation_fallbacks_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("live_raw_pictures_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "cut"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "mix"}}, 0);
@@ -737,9 +738,28 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
         // (under the lock every camera waited for the others' encodes). HFR phases are
         // interleaved under the lock.
         bool single = false;
+        bool wantRaw = false;
         {
             std::lock_guard lock{mutex_};
             single = camera >= 1 && camera <= static_cast<int>(cameras_.size()) && config_.cameras[static_cast<std::size_t>(camera - 1)].phases <= 1;
+            wantRaw = single && std::any_of(channels_.begin(), channels_.end(), [&](ChannelRuntime const& c) { return c.liveMode && c.scheduler.camera == camera; });
+            if (!wantRaw && single && cameras_[static_cast<std::size_t>(camera - 1)].raw[0].v210)
+            {
+                // No channel live on it any more: the grains go.
+                auto& runtime = cameras_[static_cast<std::size_t>(camera - 1)];
+                runtime.raw = {};
+                runtime.rawNext = 0;
+            }
+        }
+        if (wantRaw)
+        {
+            // Copied (the grain's memory is the input's) and kept with the camera before the picture is stored, so a
+            // live channel finds it once the stored frame is there.
+            auto grain = std::make_shared<std::vector<std::uint8_t> const>(packed, packed + v210Size(config_.format.width, config_.format.height));
+            std::lock_guard lock{mutex_};
+            auto& runtime = cameras_[static_cast<std::size_t>(camera - 1)];
+            runtime.raw[runtime.rawNext] = {taiNs, std::move(grain)};
+            runtime.rawNext = (runtime.rawNext + 1) % runtime.raw.size();
         }
         if (!single)
         {
@@ -971,6 +991,33 @@ bool Engine::decodedV210(int camera, std::uint64_t taiNs, bool* found, DecodedPi
         last.v210.clear();
     }
     return ok;
+}
+
+bool Engine::liveRaw(int camera, std::uint64_t storedNs, std::vector<std::uint8_t>& v210) const
+{
+    std::shared_ptr<std::vector<std::uint8_t> const> grain;
+    {
+        std::lock_guard lock{mutex_};
+        if (camera < 1 || camera > static_cast<int>(cameras_.size()) || storedNs == 0)
+        {
+            return false;
+        }
+        for (auto const& raw : cameras_[static_cast<std::size_t>(camera - 1)].raw)
+        {
+            if (raw.v210 && raw.taiNs == storedNs)
+            {
+                grain = raw.v210;
+                break;
+            }
+        }
+    }
+    if (!grain || grain->size() != v210Size(config_.format.width, config_.format.height))
+    {
+        return false;
+    }
+    v210.resize(grain->size());
+    std::memcpy(v210.data(), grain->data(), grain->size());
+    return true;
 }
 
 bool Engine::v210At(int camera, std::uint64_t taiNs, std::vector<std::uint8_t>& v210, bool* found, DecodedPicture& last, bool* repeated,
@@ -1401,6 +1448,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     {
         bool const needB = pick.kind != SourcePick::Kind::Exact && pick.kind != SourcePick::Kind::Repeat && std::fabs(pick.phase) >= 1e-6;
         bool const black = runtime.black;
+        bool const live = runtime.liveMode;
         lock.unlock();
         bool decoded = false;
         bool repeated = false;
@@ -1442,7 +1490,18 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
                 repeated = false;
             }
         }
-        if (!needB && !black)
+        // Live on the CPU: the camera's grain as it arrived, not the stored picture decoded again.
+        if (!needB && !black && live)
+        {
+            if (auto const* ring = ringOf(camera); ring != nullptr && liveRaw(camera, ring->nearestNs(taiA), rendered.v210))
+            {
+                decoded = true;
+                directV210 = true;
+                foundA = true;
+                metrics_.inc("live_raw_pictures_total", {{"channel", std::to_string(channel)}});
+            }
+        }
+        if (!needB && !black && !decoded)
         {
             AheadTaker taker(*runtime.decodeAhead);
             taker.v210 = runtime.pictures->gpu == nullptr ? &runtime.pictures->v210 : nullptr;

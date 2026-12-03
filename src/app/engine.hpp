@@ -466,6 +466,16 @@ private:
         std::uint64_t dropped = 0;
         std::uint64_t phaseMissing = 0;
         bool scaled = false;
+        // While a channel shows this camera live on the CPU: its last grains as they arrived (v210), so the live
+        // channel shows them instead of decoding the stored picture again on its playout thread (on
+        // lm-ob1-replay1 that took ~17 ms a grain, and a live frame is never decoded ahead).
+        struct RawGrain
+        {
+            std::uint64_t taiNs = 0;
+            std::shared_ptr<std::vector<std::uint8_t> const> v210;
+        };
+        std::array<RawGrain, 4> raw{};
+        std::size_t rawNext = 0;
         explicit CameraRuntime(FrameRing buffer);
     };
     // A stored picture the output decoded (1.8.3). An upload at a lower frame rate stores each source frame once
@@ -617,6 +627,8 @@ private:
     // A picture the channel's worker decoded ahead is copied from there (`ahead`, may be null; `which`: its
     // frame A or B). `last` is the picture this lookup gave the grain before; `other` (may be null) another
     // the channel holds decoded (a blend's other frame), used when the stored picture is that one.
+    // A live channel's grain from the camera's raw grains (CameraRuntime::raw): false when that frame is not there.
+    bool liveRaw(int camera, std::uint64_t storedNs, std::vector<std::uint8_t>& v210) const;
     bool v210At(int camera, std::uint64_t taiNs, std::vector<std::uint8_t>& v210, bool* found, DecodedPicture& last, bool* repeated,
         AheadTaker* ahead = nullptr, int which = 0, DecodedPicture* other = nullptr) const;
     // The same lookup, the picture left in `last` (no copy out): `last.v210` holds it when true. A hit on
