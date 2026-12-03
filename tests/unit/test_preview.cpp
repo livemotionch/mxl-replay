@@ -810,6 +810,10 @@ TEST_CASE("operator mosaics: one stream per operator instead of the shared mosai
     CHECK(plan.operatorMosaics[1].path == "mxl-replay/mosaic-op2");
     // Readers that know one mosaic get operator 1's.
     CHECK(plan.path == "mxl-replay/mosaic-op1");
+    // Without the multiview streams the operators' mosaics stay.
+    auto noStreams = on;
+    noStreams["PREVIEW_MULTIVIEW_STREAMS"] = "false";
+    CHECK(previewPlan(configOf(noStreams)).operatorMosaics.size() == 2);
 
     Json map;
     REQUIRE(parseJson(previewMapJson(cfg), map));

@@ -41,6 +41,9 @@ PreviewPlan previewPlan(Config const& cfg)
                 plan.multiview.push_back(std::move(stream));
             }
         }
+    }
+    if (plan.webrtc)
+    {
         if (cfg.previewOperatorMosaic)
         {
             for (auto const& op : cfg.operators.list())
