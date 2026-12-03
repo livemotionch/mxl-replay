@@ -254,7 +254,7 @@ HTTP/1.1, JSON for control, a framed binary body for pictures. Every request car
   catalog (like `FLOWXER_API_TOKEN`).
 - **On a LAN or the same host:** plain HTTP to the worker's port. The worker host's firewall opens that port
   only to the replay hosts (catalog `firewall`).
-- **Across sites:** HTTPS through the worker host's stack entry point at `https://<host>/svc/<worker>/v1/…`.
+- **Across sites (not planned for now, §11):** HTTPS through the worker host's stack entry point at `https://<host>/svc/<worker>/v1/…`.
   The entry point needs a small addition: an instance route that also accepts the function's own bearer
   token (the descriptor already has `api.bearer_setting`) without a user session, for that route only.
   Until then, use a VPN or WireGuard tunnel.
