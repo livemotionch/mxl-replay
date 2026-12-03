@@ -785,6 +785,8 @@ here as before.
   picture at a position (`?tai_ns=`) stay. No audio.
   - Layout: channels at 640×360, three a row, then cameras at 480×270, four a row; the
     canvas is as wide as its widest row and is scaled down to fit 1920×1080 when taller.
+    `PREVIEW_MOSAIC_SCALE` (1, or 2: read at start) multiplies every tile and that bound
+    (channels 1280×720, cameras 960×540, within 3840×2160).
     Every edge is even. `GET /api/v1/preview/map` gives the mode, canvas size, frame rate,
     stream path, the WHEP and HLS URLs and each tile (`id` `ch<n>` / `cam<n>`, `kind`,
     `index`, `label`, `x`, `y`, `w`, `h`).
@@ -1105,6 +1107,7 @@ grain's wait for the recorder).
 | `PREVIEW_WHEP_URL` / `PREVIEW_HLS_URL` | empty (the own MediaMTX) |
 | `MEDIAMTX_RTSP_PORT` / `_WHEP_PORT` / `_HLS_PORT` / `_ICE_UDP_PORT` | 8854 / 8689 / 8688 / 8489 |
 | `PREVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 5000 / 10000 / 1080 |
+| `PREVIEW_MOSAIC_SCALE` | 1 (2: twice the mosaic tiles) |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
 | `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
 | `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |

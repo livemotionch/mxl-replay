@@ -8,12 +8,13 @@
 
 namespace replay
 {
-MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<std::string> const& cameras)
+MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<std::string> const& cameras, int tileScale)
 {
     int const channelRows = static_cast<int>((channels.size() + 2) / 3);
     int const cameraRows = static_cast<int>((cameras.size() + 3) / 4);
     int const nominal = channelRows * 360 + cameraRows * 270;
-    double const scale = nominal > 1080 ? 1080.0 / nominal : 1.0;
+    double const fit = nominal > 1080 ? 1080.0 / nominal : 1.0;
+    double const scale = fit * std::clamp(tileScale, 1, 2);
     auto const even = [scale](int size) { return std::max(2, static_cast<int>(size * scale) & ~1); };
     int const channelW = even(640);
     int const channelH = even(360);

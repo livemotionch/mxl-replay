@@ -170,6 +170,16 @@ TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
     CHECK((layout.tiles[2].x == 0 && layout.tiles[2].y == 360 && layout.tiles[2].w == 480 && layout.tiles[2].h == 270));
     CHECK((layout.tiles[5].id == "cam4" && layout.tiles[5].x == 1440));
 
+    // PREVIEW_MOSAIC_SCALE=2: every tile twice as large, within 3840x2160.
+    auto const big = mosaicLayout(configOf({{"REPLAY_INPUTS", "8"}, {"PREVIEW_MOSAIC_SCALE", "2"}}));
+    CHECK(big.width == 3840);
+    CHECK(big.height == 1800);
+    CHECK((big.tiles[1].x == 1280 && big.tiles[1].w == 1280 && big.tiles[1].h == 720));
+    CHECK((big.tiles[2].id == "cam1" && big.tiles[2].y == 720 && big.tiles[2].w == 960 && big.tiles[2].h == 540));
+    auto const many = mosaicLayout(std::vector<std::string>(4, "LSM"), std::vector<std::string>(16, "Cam"), 2);
+    CHECK(many.height <= 2160);
+    CHECK(many.width <= 3840);
+
     auto const small = mosaicLayout({"PGM"}, {"Cam 1"});
     CHECK(small.width == 640);
     CHECK(small.height == 630);

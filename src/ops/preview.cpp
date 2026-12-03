@@ -90,7 +90,7 @@ MosaicLayout mosaicLayout(Config const& cfg)
     {
         cameras.push_back(camera.label);
     }
-    return mosaicLayout(channels, cameras);
+    return mosaicLayout(channels, cameras, cfg.previewMosaicScale);
 }
 
 int mosaicStep(Config const& cfg)

@@ -31,9 +31,10 @@ struct MosaicLayout
 };
 
 // Channels at 640×360 (three a row), then cameras at 480×270 (four a row); the canvas is as wide as
-// its widest row. A canvas taller than 1080 lines is scaled down to fit 1920×1080. Every edge is even
-// (NV12 has one chroma sample per 2×2 pixels).
-MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<std::string> const& cameras);
+// its widest row. A canvas taller than 1080 lines is scaled down to fit 1920×1080. `scale` (1 or 2,
+// PREVIEW_MOSAIC_SCALE) multiplies every tile and that bound: 2 gives channels at 1280×720 and
+// cameras at 960×540 within 3840×2160. Every edge is even (NV12 has one chroma sample per 2×2 pixels).
+MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<std::string> const& cameras, int scale = 1);
 
 // Point-samples a picture to a w×h NV12 tile: w×h luma bytes, then h/2 rows of w interleaved CbCr bytes.
 void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12);

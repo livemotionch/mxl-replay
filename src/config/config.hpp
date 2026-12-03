@@ -177,6 +177,8 @@ struct Config
     // The H.264 streams' CBR bitrates (kbit/s): the mosaic and each operator's multiview. A multiview stream fits
     // into previewMultiviewMaxHeight lines (16:9 box, aspect kept, never larger than the house raster).
     int previewBitrateKbps = 5000;
+    // PREVIEW_MOSAIC_SCALE: 1 (tiles 640×360 / 480×270, within 1920×1080) or 2 (twice that, within 3840×2160).
+    int previewMosaicScale = 1;
     int previewMultiviewBitrateKbps = 10000;
     // REPLAY_PREVIEW_ENCODER: the H.264 encoder of the WebRTC preview streams (mosaic and operator multiviews):
     // auto (NVENC where a GPU is, else x264), nvenc (NVENC, x264 with a warning when it cannot open), x264.
