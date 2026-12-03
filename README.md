@@ -112,6 +112,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_PREVIEW_ENCODER` | `auto` (default): the WebRTC preview streams (mosaic, operator multiviews) on NVENC where a GPU is, else x264; the multiview is scaled and converted on the GPU for it; `nvenc`: the same, a fallback to x264 is a warning; `x264`: CPU only. Measured on an RTX A4000 at 1080p50: the operator multiview stream on x264 took about one CPU core, on NVENC about a quarter |
 | `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
+| `REPLAY_RIFE_MAX_RATE` | `12`: RIFE in-betweens per second at most for renders on this replay's GPU, so recording, the channels' live interpolation and the multiview keep their GPU time (measured under full load: docs/benchmarks). `0`: no cap (a render server of its own needs none) |
 | `REPLAY_RIFE_PROVIDER` | how the RIFE helper runs the model: `auto` (default: TensorRT FP16 when the image has TensorRT and the GPU is one of its `TENSORRT_SMS`, CUDA otherwise), `tensorrt` or `cuda` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
@@ -249,6 +250,12 @@ first), the GPU converts them to RGB, runs the model and converts back without l
 encode the results. Measured on an RTX A4000 with 1080p pictures, 148 source pictures at 50 % (147
 in-betweens): 27.0 s with the helper of 1.8.7-lm.3 (5.4 per second), 11.2 s with this pipeline on CUDA (13.1),
 5.1 s with TensorRT FP16 (28.9); at 25 % (441 in-betweens) 13.2 s (33.4 per second).
+
+Uncapped, a render takes every free GPU cycle: under full load (12 cameras, LSM A and B with live interpolation,
+the operator multiview) a tenth of the channels' grains took over 20 ms and live interpolation fell back to blending.
+So renders on the replay's own GPU are paced to `REPLAY_RIFE_MAX_RATE` in-betweens per second (default 12; the helper
+also takes `rate <n>` while it runs). With 12, the channels stayed as smooth as without a render and the GPU at
+68–74 %; 10 s of action take 42 s at 50 % and 84 s at 33 % (24 and 18 frames per second; uncapped 24 and 50 s).
 
 ## Multiview
 

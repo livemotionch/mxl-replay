@@ -237,3 +237,19 @@ Each render is the same 10 s clip from camera 3 with RIFE; 30 s windows without 
   35 ms on average, so it made about 13 new pictures a second of its 25 (the browser got 25, with repeats). It got
   slightly worse during renders (over 40 ms for 40–47 % of the pictures instead of 3–15 %).
 - Without load the same renders run at 57–59 frames/s (50 %) and 45–48 (33 %).
+
+### The render cap (`REPLAY_RIFE_MAX_RATE`), same load, VM to itself
+
+The same load on a fresh VM start, the helper capped at N in-betweens per second; 10 s of action from camera 3.
+(Uncapped, this run hurt the channels less than the one above: 5–8 % of grains over 20 ms instead of 9–13 %.)
+
+| Cap | 50 %: render time | 33 %: render time | Grains > 20 ms (A / B) | Interpolation fallbacks | GPU SM mean / max | RIFE helper CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| none | 24.2 s (41 frames/s) | 49.7 s (30) | 5.2–7.8 % | 2–7 | 90–93 % / 100 % | 1.2–1.3 cores |
+| 20 | 25.5 s (39) | 50.6 s (30) | 1.3–2.3 % | 2 | 88–91 % / 99 % | 1.1–1.2 |
+| 12 | 42.0 s (24) | 83.7 s (18) | 0.2 % | 0–3 | 68–74 % / 86 % | 0.6–0.7 |
+| 8 | 62.8 s (16) | 125.3 s (12) | 0.05–0.2 % | 2 | 60–69 % / 76 % | 0.4–0.5 |
+
+Without a render: 0 % of grains over 20 ms, 0 fallbacks, GPU 44–50 %. No recorded frame was dropped and no channel
+resynced in any window. 20 is no real cap on this GPU (the render cannot go much faster under this load anyway); 12
+keeps the channels as they are without a render, so it is the default. 8 costs half again the time for little more.

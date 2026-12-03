@@ -8,7 +8,8 @@
 //
 // Options: --quality 92 (JPEG), --device 0 (GPU), --provider auto|tensorrt|cuda (auto: TensorRT when its libraries
 // are there, CUDA otherwise), --cache <dir> (TensorRT engines; building one takes minutes, loading it seconds),
-// --encoders 2 (threads that encode the results).
+// --encoders 2 (threads that encode the results), --max-rate 0 (at most that many in-betweens per second, so a render
+// on the GPU that also plays out leaves it time; 0: as fast as the GPU goes).
 //
 // A manifest has one picture per line: "<A> <B> <phase> <out>" (paths without spaces; phase in (0, 1)). Progress goes
 // to stdout as "progress <done> <total>" lines (the first <done> pictures are written); errors to stderr.
@@ -16,6 +17,7 @@
 // --serve keeps the model loaded for many renders (the replay keeps one helper running). It reads commands on stdin:
 //   render <manifest>   renders it: "progress" lines, then "done <pictures> <seconds>", "cancelled" or "failed <why>"
 //   cancel              stops the running render (and one sent before it started)
+//   rate <n>            changes --max-rate, also for the running render
 //   quit (or EOF)       exits
 // It writes "ready <provider>" once the model is loaded (and, with --warm, run once at that size).
 //
@@ -77,6 +79,7 @@ struct Options
     std::string provider = "auto";
     std::string cache = "/tmp/mxl-replay-rife-cache";
     int encoders = 2;
+    double maxRate = 0;
 };
 
 std::vector<std::uint8_t> readFile(std::string const& path)
@@ -216,6 +219,7 @@ class Rife
 public:
     explicit Rife(Options const& options)
         : options_(options)
+        , maxRate_(options.maxRate)
         , env_(ORT_LOGGING_LEVEL_ERROR, "mxl-replay-rife")
     {
         check(cudaSetDevice(options_.device), "cudaSetDevice");
@@ -235,6 +239,8 @@ public:
     Rife& operator=(Rife const&) = delete;
 
     [[nodiscard]] std::string const& provider() const { return provider_; }
+    // In-betweens per second at most (0: no cap); takes effect at the next picture.
+    void setMaxRate(double rate) { maxRate_.store(std::max(0.0, rate)); }
 
     // The session and the GPU buffers for pictures of this size, run once (TensorRT builds or loads its engine then).
     void prepare(int width, int height)
@@ -411,9 +417,11 @@ public:
             });
         }
 
-        // The GPU stage, on this thread.
+        // The GPU stage, on this thread, paced to the rate cap: each in-between waits for its slot.
         double gpuMs = 0;
+        double pacedMs = 0;
         std::size_t done = 0;
+        auto slot = Clock::now();
         try
         {
             while (auto item = loaded.pop())
@@ -421,6 +429,19 @@ public:
                 if (stopping())
                 {
                     continue; // drain, so the loader ends
+                }
+                double const rate = maxRate_.load();
+                if (rate > 0)
+                {
+                    auto const now = Clock::now();
+                    // A late slot does not bank time: after a pause the pace starts again from now.
+                    slot = std::max(slot, now);
+                    if (slot > now)
+                    {
+                        std::this_thread::sleep_until(slot);
+                        pacedMs += std::chrono::duration<double, std::milli>(slot - now).count();
+                    }
+                    slot += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / rate));
                 }
                 auto const t = Clock::now();
                 Rendered result{item->index, {}};
@@ -464,7 +485,8 @@ public:
         std::cerr << "rendered " << prefix << " of " << jobs.size() << " pictures in " << result.seconds << " s ("
                   << (result.seconds > 0 ? static_cast<double>(prefix) / result.seconds : 0.0) << " per second; " << provider_
                   << "; per picture: decode " << per(decodeMs, decodes) << " ms (" << decodes << "), gpu " << per(gpuMs, done)
-                  << " ms, encode " << per(encodeMs, prefix) << " ms on " << encoderCount << " threads)\n";
+                  << " ms, encode " << per(encodeMs, prefix) << " ms on " << encoderCount << " threads; waited " << pacedMs / 1000.0
+                  << " s for the rate cap " << maxRate_.load() << ")\n";
         return result;
     }
 
@@ -602,6 +624,7 @@ private:
     }
 
     Options options_;
+    std::atomic<double> maxRate_{0};
     Ort::Env env_;
     std::unique_ptr<Ort::Session> session_;
     std::string provider_ = "none";
@@ -621,7 +644,7 @@ private:
 int usage()
 {
     std::cerr << "usage: mxl-replay-rife --model rife.onnx (--manifest jobs.txt | --serve [--warm WxH]) [--quality 92] [--device 0]\n"
-                 "                      [--provider auto|tensorrt|cuda] [--cache dir] [--encoders 2]\n";
+                 "                      [--provider auto|tensorrt|cuda] [--cache dir] [--encoders 2] [--max-rate 0]\n";
     return 2;
 }
 
@@ -671,6 +694,11 @@ int serve(Options const& options)
             {
                 std::lock_guard lock{mutex};
                 pending.emplace_back(++received, line.substr(7));
+            }
+            else if (line.rfind("rate ", 0) == 0)
+            {
+                rife.setMaxRate(std::atof(line.substr(5).c_str()));
+                std::cerr << "rate cap " << line.substr(5) << " per second\n";
             }
             else if (line == "cancel")
             {
@@ -793,6 +821,10 @@ int main(int argc, char** argv)
         else if (arg == "--cache")
         {
             options.cache = next();
+        }
+        else if (arg == "--max-rate")
+        {
+            options.maxRate = std::max(0.0, std::atof(next().c_str()));
         }
         else if (arg == "--encoders")
         {

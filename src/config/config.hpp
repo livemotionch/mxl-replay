@@ -114,6 +114,10 @@ struct Config
     // REPLAY_RIFE_PROVIDER: how the RIFE helper runs the model: auto (TensorRT FP16 when its libraries are in the
     // image, CUDA otherwise; the default), tensorrt or cuda.
     std::string rifeProvider = "auto";
+    // REPLAY_RIFE_MAX_RATE: RIFE in-betweens per second at most for renders on this replay's GPU, so recording, the
+    // channels' live interpolation and the multiview keep their GPU time (0: no cap; a render server of its own
+    // needs none).
+    double rifeMaxRate = 12;
     // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
     bool offerNvof = false;
     AudioMode slowmoAudio = AudioMode::Mute;

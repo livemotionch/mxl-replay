@@ -5083,7 +5083,7 @@ std::string rifeModelPath(Config const& config)
 std::vector<std::string> rifeHelperArgs(Config const& config)
 {
     return {kRifeHelper, "--serve", "--model", rifeModelPath(config), "--quality", std::to_string(config.jpegQuality), "--provider",
-        config.rifeProvider, "--cache", config.storageDir + "/rife-cache", "--warm",
+        config.rifeProvider, "--max-rate", std::to_string(config.rifeMaxRate), "--cache", config.storageDir + "/rife-cache", "--warm",
         std::to_string(config.format.width) + "x" + std::to_string(config.format.height)};
 }
 
