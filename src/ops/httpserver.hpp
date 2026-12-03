@@ -65,6 +65,12 @@ struct HttpBodyFiles
     // written) or dropped (`status` 0: it stopped arriving).
     std::function<void(HttpRequest const& request, std::uint64_t length)> started;
     std::function<void(HttpRequest const& request, std::uint64_t length, int status, std::string const& reason)> failed;
+    // Requests whose body goes to memory (not matched above), checked from their headers before the body is read:
+    // longer than `maxMemoryBody` bytes (0: no limit) is 413, and `screen` may refuse one (e.g. 401 without a
+    // token). A refused body is read and dropped as a refused body file's (or answered at once on Expect:
+    // 100-continue); `failed` is not called for these. Unset: as before (the replay).
+    std::uint64_t maxMemoryBody = 0;
+    std::function<std::optional<HttpResponse>(HttpRequest const& request)> screen;
 };
 
 [[nodiscard]] int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs);

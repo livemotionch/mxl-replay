@@ -42,7 +42,13 @@ struct WorkerConfig
     int fakeDelayMs = 0;
     // A results stream ends after this long without a new picture; the client asks again.
     std::int64_t resultsIdleMs = 30000;
+    // Tests: called on the runner thread as a job starts, inside the job's exception guard (it may throw).
+    std::function<void(std::string const& key)> beforeRun;
 };
+
+// A request body that is not a source upload (a job spec as JSON) may have this many bytes (413 beyond). An
+// export's spec has about 90 bytes per frame: 64 MiB is over 700 000 frames (about 4 hours at 50p).
+inline constexpr std::uint64_t kMaxJsonBody = 64ull << 20;
 
 // The configuration from the environment (WORKER_*, REPLAY_RIFE_MODEL). Throws StartupError(78) when invalid.
 [[nodiscard]] WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& getenv);
@@ -82,6 +88,19 @@ public:
 private:
     struct Job;
     using Clock = std::chrono::steady_clock;
+    // A request working on a job (Job::users) for its lifetime: the lease is held, and renewed at the end.
+    class JobUse
+    {
+    public:
+        JobUse(Worker& worker, std::shared_ptr<Job> job);
+        ~JobUse();
+        JobUse(JobUse const&) = delete;
+        JobUse& operator=(JobUse const&) = delete;
+
+    private:
+        Worker& worker_;
+        std::shared_ptr<Job> job_;
+    };
 
     [[nodiscard]] std::string clientOf(HttpRequest const& request) const;
     HttpResponse putJob(std::string const& client, std::string const& key, HttpRequest const& request);

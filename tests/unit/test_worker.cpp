@@ -23,6 +23,7 @@ extern "C" {
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <new>
 #include <random>
 #include <string>
 #include <thread>
@@ -132,6 +133,21 @@ struct Fixture
         }
         worker = std::make_unique<Worker>(config);
         worker->start();
+    }
+
+    // The job's scratch directory (`jobs/<key>~<serial>`); a path that does not exist when there is none.
+    std::filesystem::path jobDir(std::string const& key) const
+    {
+        std::error_code ec;
+        for (auto const& entry : std::filesystem::directory_iterator(dir.path / "jobs", ec))
+        {
+            auto const name = entry.path().filename().string();
+            if (name.rfind(key + "~", 0) == 0 && name.find('~', key.size() + 1) == std::string::npos)
+            {
+                return entry.path();
+            }
+        }
+        return dir.path / "jobs" / key;
     }
 
     HttpResponse call(std::string const& method, std::string const& path, std::string body = {}, std::string const& token = "secret-a")
@@ -704,7 +720,7 @@ TEST_CASE("worker: submit, idempotent resubmit, conflict, missing sources, rende
     CHECK(f.call("DELETE", "/v1/jobs/n.render-1").status == 200);
     CHECK(f.call("GET", "/v1/jobs/n.render-1").status == 404);
     f.worker->expireLeases();
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.render-1"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.render-1")));
     // The key is free again.
     CHECK(f.call("PUT", "/v1/jobs/n.render-1", renderBody(other)).status == 201);
 }
@@ -753,11 +769,11 @@ TEST_CASE("worker: cancel stops the render and ends the stream")
     CHECK(f.call("GET", "/v1/jobs/n.render-3").status == 404);
     // The runner stops and the scratch goes.
     auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (std::filesystem::exists(f.dir.path / "jobs" / "n.render-3") && std::chrono::steady_clock::now() < until)
+    while (std::filesystem::exists(f.jobDir("n.render-3")) && std::chrono::steady_clock::now() < until)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.render-3"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.render-3")));
     CHECK(f.worker->status().runningRenders == 0);
 }
 
@@ -780,11 +796,11 @@ TEST_CASE("worker: the lease expires without requests")
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     CHECK(f.call("GET", "/v1/jobs/n.render-4").status == 404);
     auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (std::filesystem::exists(f.dir.path / "jobs" / "n.render-4") && std::chrono::steady_clock::now() < until)
+    while (std::filesystem::exists(f.jobDir("n.render-4")) && std::chrono::steady_clock::now() < until)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.render-4"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.render-4")));
     CHECK(f.call("GET", "/metrics", {}, "").body.find("mxl_replay_worker_leases_expired_total 1") != std::string::npos);
 }
 
@@ -874,11 +890,15 @@ TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its
     auto const helper = tools.path / "fake-rife.sh";
     auto const model = tools.path / "rife.onnx";
     auto const argsLog = tools.path / "args";
+    auto const fdsLog = tools.path / "fds";
     std::ofstream(model) << "model";
     // Copies A to the output, one line at a time, as mxl-replay-rife's protocol: "progress <done> <total>".
     std::ofstream(helper) << "#!/bin/sh\n"
                              "echo \"$@\" > '"
                           << argsLog.string()
+                          << "'\n"
+                             "ls -l /proc/$$/fd | cat > '"
+                          << fdsLog.string()
                           << "'\n"
                              "manifest=$4\n"
                              "total=$(wc -l < \"$manifest\")\n"
@@ -895,6 +915,9 @@ TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its
         c.rifeModel = model.string();
     });
     CHECK(f.worker->status().engines == std::vector<std::string>{"rife"});
+    // Listening, so a socket that leaked into the helper would show. The helper lists its descriptors through a pipe:
+    // a redirect of the shell's own stdout would show the shell's saved copy of it.
+    f.worker->listen();
     auto const spec = renderSpec(5, 1);
     REQUIRE(f.call("PUT", "/v1/jobs/n.rife-1", renderBody(spec)).status == 201);
     f.uploadAll("n.rife-1", spec);
@@ -912,6 +935,31 @@ TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its
     std::getline(args, line);
     CHECK(line.find("--model " + model.string() + " --manifest ") == 0);
     CHECK(line.find("--quality 95") != std::string::npos);
+    // Nothing but its stdout (and its own files) is open in the helper: no socket of the server, no pipe.
+    std::ifstream fds(fdsLog);
+    std::string fdLine;
+    int listed = 0;
+    while (std::getline(fds, fdLine))
+    {
+        // "lrwx------ 1 user group 64 date 1 -> pipe:[…]": the descriptor before " -> ", its target after.
+        auto const arrow = fdLine.find(" -> ");
+        if (arrow == std::string::npos)
+        {
+            continue;
+        }
+        auto const space = fdLine.rfind(' ', arrow - 1);
+        int const fd = std::atoi(fdLine.c_str() + space + 1);
+        auto const target = fdLine.substr(arrow + 4);
+        ++listed;
+        if (fd <= 2)
+        {
+            continue;
+        }
+        CAPTURE(fdLine);
+        CHECK(target.rfind("socket:", 0) != 0);
+        CHECK(target.rfind("pipe:", 0) != 0);
+    }
+    CHECK(listed >= 3);
 
     // A helper that fails: the job fails with its exit status, the stream says so after what was ready.
     ::setenv("FAIL_AT", "2", 1);
@@ -1294,7 +1342,7 @@ TEST_CASE("worker: an export runs through x264, with its file, size and digest")
     CHECK(packets.second > 0);
     // Only the file is left in the job's scratch; no .part.
     std::vector<std::string> left;
-    for (auto const& entry : std::filesystem::directory_iterator(f.dir.path / "jobs" / "n.export-1"))
+    for (auto const& entry : std::filesystem::directory_iterator(f.jobDir("n.export-1")))
     {
         left.push_back(entry.path().filename().string());
     }
@@ -1305,7 +1353,7 @@ TEST_CASE("worker: an export runs through x264, with its file, size and digest")
     CHECK(f.call("DELETE", "/v1/jobs/n.export-1/file").status == 200);
     CHECK(f.call("GET", "/v1/jobs/n.export-1").status == 404);
     f.worker->expireLeases();
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-1"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.export-1")));
 }
 
 TEST_CASE("worker: export sources are checked by kind")
@@ -1368,12 +1416,12 @@ TEST_CASE("worker: an export is cancelled mid-way and its scratch goes")
     CHECK(status.state == "cancelled");
     CHECK(f.call("GET", "/v1/jobs/n.export-4/file").status == 404);
     auto const gone = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::filesystem::exists(f.dir.path / "jobs" / "n.export-4") && std::chrono::steady_clock::now() < gone)
+    while (std::filesystem::exists(f.jobDir("n.export-4")) && std::chrono::steady_clock::now() < gone)
     {
         f.worker->expireLeases();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-4"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.export-4")));
     CHECK(f.worker->status().runningExports == 0);
 }
 
@@ -1403,11 +1451,11 @@ TEST_CASE("worker: a finished export's file outlives its lease, then expires")
     }
     CHECK(f.call("GET", "/v1/jobs/n.export-5").status == 404);
     auto const gone = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (std::filesystem::exists(f.dir.path / "jobs" / "n.export-5") && std::chrono::steady_clock::now() < gone)
+    while (std::filesystem::exists(f.jobDir("n.export-5")) && std::chrono::steady_clock::now() < gone)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-5"));
+    CHECK_FALSE(std::filesystem::exists(f.jobDir("n.export-5")));
     CHECK(f.call("GET", "/metrics", {}, "").body.find("mxl_replay_worker_files_expired_total 1") != std::string::npos);
 
     // An unfinished export still goes with its lease.
@@ -1434,7 +1482,7 @@ TEST_CASE("worker: over HTTP, the export file with Range, Content-Range and Dige
     CHECK(posted.first == 200);
     f.waitFor("n.export-7", "done", 20000);
     auto const status = f.jobStatus("n.export-7");
-    auto const full = fileText(f.dir.path / "jobs" / "n.export-7" / "n.export-7.mp4");
+    auto const full = fileText(f.jobDir("n.export-7") / "n.export-7.mp4");
     REQUIRE(static_cast<std::int64_t>(full.size()) == status.fileBytes);
     auto const digest = sha256(full);
     REQUIRE(base64Encode(digest.data(), digest.size()) == status.fileSha256);
@@ -1474,4 +1522,149 @@ TEST_CASE("worker: over HTTP, the export file with Range, Content-Range and Dige
     CHECK(refused.first.find("Content-Range: bytes */" + std::to_string(full.size())) != std::string::npos);
     CHECK(rawHttp(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\n\r\n").first == 401);
     CHECK(rawHttp(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret-b\r\n\r\n").first == 404);
+}
+
+// ------------------------------------------------------------------------------------------- review fixes
+
+TEST_CASE("protocol: an export spec's frame rate, audio channels and size are bounded")
+{
+    auto parse = [](std::string const& fields) {
+        JobRequest request;
+        std::string error;
+        bool const ok = JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4",)" + fields + R"(,"frames":[{"a":"x"}]}})", request, error);
+        if (!ok)
+        {
+            CHECK_FALSE(error.empty());
+        }
+        return ok;
+    };
+    CHECK(parse(R"("width":64,"height":32,"fps_num":50,"fps_den":1)"));
+    CHECK(parse(R"("width":64,"height":32,"fps_num":60000,"fps_den":1001,"audio_channels":16)"));
+    CHECK(parse(R"("width":64,"height":32,"fps_num":1,"fps_den":1,"audio_channels":1)"));
+    CHECK(parse(R"("width":64,"height":32,"fps_num":1000,"fps_den":1)"));
+    // 48000 · den / num samples a frame: a tiny frame rate asked for gigabytes of silence and aborted the worker.
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":1,"fps_den":2000000000)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":1,"fps_den":2)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":1001,"fps_den":1)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":2000000,"fps_den":2000000)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":0,"fps_den":1)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":50,"fps_den":1,"audio_channels":0)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":50,"fps_den":1,"audio_channels":17)"));
+    CHECK_FALSE(parse(R"("width":32768,"height":32,"fps_num":50,"fps_den":1)"));
+    CHECK_FALSE(parse(R"("width":64,"height":32,"fps_num":50,"fps_den":1,"quality":101)"));
+    ExportSpec spec;
+    spec.fpsNum = 1;
+    spec.fpsDen = 1;
+    CHECK(spec.samplesPerFrame() == 48000);
+}
+
+TEST_CASE("worker: a job that throws fails, the worker goes on")
+{
+    Fixture f([](WorkerConfig& c) {
+        c.beforeRun = [](std::string const& key) {
+            if (key == "n.throws")
+            {
+                throw std::bad_alloc();
+            }
+        };
+    });
+    auto const spec = renderSpec(2);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.throws", renderBody(spec)).status == 201);
+    f.uploadAll("n.throws", spec);
+    f.waitFor("n.throws", "failed");
+    CHECK(f.jobStatus("n.throws").error.find("the job failed") == 0);
+    CHECK(f.worker->status().runningRenders == 0);
+    // The runner is still there.
+    REQUIRE(f.call("PUT", "/v1/jobs/n.after", renderBody(spec)).status == 201);
+    f.uploadAll("n.after", spec);
+    f.waitFor("n.after", "done");
+}
+
+TEST_CASE("worker: a render spec with codec vmx is refused")
+{
+    Fixture f;
+    auto spec = renderSpec(2);
+    spec.codec = "vmx";
+    auto const put = f.call("PUT", "/v1/jobs/n.vmx", renderBody(spec));
+    CHECK(put.status == 400);
+    CHECK(put.body.find("JPEG") != std::string::npos);
+}
+
+TEST_CASE("worker: an open results stream holds a queued job's lease")
+{
+    // No render slot: the job stays queued, as behind other jobs. The lease (300 ms here; WORKER_LEASE_S is 5 s at
+    // least) is far shorter than the stream's idle time.
+    Fixture f([](WorkerConfig& c) {
+        c.leaseMs = 300;
+        c.maxRenders = 0;
+        c.resultsIdleMs = 1500;
+    });
+    auto const spec = renderSpec(2);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.held", renderBody(spec)).status == 201);
+    f.uploadAll("n.held", spec);
+    std::vector<FrameRecord> records;
+    std::thread reader([&] { records = f.results("n.held"); });
+    // Without any other request (status() renews nothing), well past the lease.
+    for (int i = 0; i < 10; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        f.worker->expireLeases();
+        CHECK(f.worker->status().queuedRenders == 1);
+    }
+    reader.join();
+    // The stream idled out (no End record): the job is still there, its lease starting again from the stream's end.
+    CHECK(records.empty());
+    CHECK(f.jobStatus("n.held").state == "queued");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    f.worker->expireLeases();
+    CHECK(f.worker->status().queuedRenders == 0);
+    CHECK(f.call("GET", "/v1/jobs/n.held").status == 404);
+}
+
+TEST_CASE("worker: a removed job's late cleanup leaves a new job with the same key alone")
+{
+    Fixture f([](WorkerConfig& c) { c.fakeDelayMs = 150; });
+    auto const spec = renderSpec(6);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.again", renderBody(spec)).status == 201);
+    f.uploadAll("n.again", spec);
+    f.waitFor("n.again", "running");
+    auto const first = f.jobDir("n.again");
+    REQUIRE(std::filesystem::exists(first));
+    // Deleted while it runs (its runner deletes its scratch when it stops), then submitted again at once.
+    REQUIRE(f.call("DELETE", "/v1/jobs/n.again").status == 200);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.again", renderBody(spec)).status == 201);
+    f.uploadAll("n.again", spec);
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::filesystem::exists(first) && std::chrono::steady_clock::now() < until)
+    {
+        f.worker->expireLeases();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_FALSE(std::filesystem::exists(first));
+    auto const second = f.jobDir("n.again");
+    CHECK(second != first);
+    CHECK(std::filesystem::exists(second));
+    auto const records = f.results("n.again");
+    REQUIRE(records.size() == 7);
+    CHECK(records.back().key == "done");
+}
+
+TEST_CASE("worker: over HTTP, a JSON body without a token or over the cap is refused before it is read")
+{
+    Fixture f;
+    f.worker->listen();
+    int const port = f.worker->port();
+    std::string const body(1 << 20, ' ');
+    auto const unauthorized = rawHttp(port, "PUT /v1/jobs/n.x HTTP/1.1\r\nHost: x\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    CHECK(unauthorized.first == 401);
+    // Too long: answered from the headers (the client waits for 100 Continue and never sends it).
+    auto const tooLong = rawHttp(port, "PUT /v1/jobs/n.x HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret-a\r\nContent-Length: " +
+                                           std::to_string(kMaxJsonBody + 1) + "\r\nExpect: 100-continue\r\n\r\n");
+    CHECK(tooLong.first == 413);
+    // /livez and a valid request as before.
+    CHECK(httpGetStatus("127.0.0.1", port, "/livez", 2000) == 200);
+    auto const spec = renderBody(renderSpec(2));
+    auto const put = rawHttp(port, "PUT /v1/jobs/n.x HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret-a\r\nContent-Length: " + std::to_string(spec.size()) +
+                                       "\r\n\r\n" + spec);
+    CHECK(put.first == 201);
 }

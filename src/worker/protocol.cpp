@@ -292,7 +292,6 @@ bool FrameRecordDecoder::feed(void const* data, std::size_t size, std::vector<Fr
                 error_ = "record key too long (" + std::to_string(need_) + " bytes)";
                 return false;
             }
-            current_.key.reserve(need_);
             stage_ = Stage::Key;
             break;
         }
@@ -321,7 +320,7 @@ bool FrameRecordDecoder::feed(void const* data, std::size_t size, std::vector<Fr
                 error_ = "record picture too large (" + std::to_string(need_) + " bytes)";
                 return false;
             }
-            current_.picture.reserve(need_);
+            // Not reserved from the length: a header alone must not allocate (the vector grows as the bytes arrive).
             stage_ = Stage::Picture;
             break;
         }
@@ -350,7 +349,6 @@ bool FrameRecordDecoder::feed(void const* data, std::size_t size, std::vector<Fr
                 error_ = "record audio too large (" + std::to_string(need_) + " bytes)";
                 return false;
             }
-            current_.audio.reserve(need_);
             stage_ = Stage::Audio;
             break;
         }
@@ -635,14 +633,18 @@ bool ExportSpec::fromJson(Json const& json, ExportSpec& out, std::string& error)
         error = "invalid picture size";
         return false;
     }
-    if (spec.fpsNum <= 0 || spec.fpsDen <= 0)
+    // 1–1000 frames a second, as a fraction of terms up to a million (60000/1001): a frame's audio (48000 · den / num
+    // samples) and the encoder's time base stay small.
+    if (spec.fpsNum <= 0 || spec.fpsDen <= 0 || spec.fpsNum > 1000000 || spec.fpsDen > 1000000 || spec.fpsNum < spec.fpsDen ||
+        static_cast<std::int64_t>(spec.fpsNum) > 1000ll * spec.fpsDen)
     {
-        error = "invalid frame rate";
+        error = "invalid frame rate (fps_num / fps_den must be 1–1000, each term 1–1000000)";
         return false;
     }
-    if (spec.audioChannels < 0 || spec.audioChannels > 64)
+    // As the replay's REPLAY_AUDIO_CHANNELS.
+    if (spec.audioChannels < 1 || spec.audioChannels > 16)
     {
-        error = "\"audio_channels\" must be 0–64";
+        error = "\"audio_channels\" must be 1–16";
         return false;
     }
     auto const* frames = json.get("frames");

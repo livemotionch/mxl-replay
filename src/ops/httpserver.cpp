@@ -425,7 +425,7 @@ struct HttpServer::Impl
             }
             if (!fds.empty() && (fds[0].revents & POLLIN) != 0)
             {
-                int const fd = ::accept(listenFd, nullptr, nullptr);
+                int const fd = ::accept4(listenFd, nullptr, nullptr, SOCK_CLOEXEC);
                 if (fd >= 0)
                 {
                     // A client that stops reading cannot hold the loop for long.
@@ -591,12 +591,30 @@ struct HttpServer::Impl
                         refuse(errorResponse(411, kChunked), kChunked);
                         continue;
                     }
-                    if (bodyLen > 0 && bodyFile)
+                    // A body for memory refused from its headers (too long, or the screen's answer): read and dropped like
+                    // a refused body file, never held.
+                    std::optional<HttpResponse> memoryRefusal;
+                    if (bodyLen > 0 && !bodyFile)
+                    {
+                        if (bodyFiles.maxMemoryBody > 0 && bodyLen > bodyFiles.maxMemoryBody)
+                        {
+                            memoryRefusal = errorResponse(413, "the body is larger than " + std::to_string(bodyFiles.maxMemoryBody) + " bytes");
+                        }
+                        else if (bodyFiles.screen)
+                        {
+                            memoryRefusal = bodyFiles.screen(request);
+                        }
+                    }
+                    if ((bodyLen > 0 && bodyFile) || memoryRefusal)
                     {
                         // To a file in bodyFiles.directory as it arrives, not into memory (1.8.2).
                         auto body = std::make_shared<BodyFile>();
                         body->remaining = bodyLen;
-                        if (bodyFiles.maxActive > 0 && activeBodies() >= bodyFiles.maxActive)
+                        if (memoryRefusal)
+                        {
+                            body->refusal = std::move(memoryRefusal);
+                        }
+                        else if (bodyFiles.maxActive > 0 && activeBodies() >= bodyFiles.maxActive)
                         {
                             body->refusal = errorResponse(409, "an upload is already running; try again when it is stored");
                         }
@@ -606,7 +624,7 @@ struct HttpServer::Impl
                         }
                         auto const expect = request.headers.find("expect");
                         bool const continues = expect != request.headers.end() && lower(expect->second) == "100-continue";
-                        if (body->refusal && bodyFiles.failed)
+                        if (body->refusal && bodyFile && bodyFiles.failed)
                         {
                             bodyFiles.failed(request, bodyLen, body->refusal->status, errorText(*body->refusal));
                         }
@@ -625,7 +643,7 @@ struct HttpServer::Impl
                         if (!body->refusal)
                         {
                             std::string pattern = bodyFiles.directory + "/body-XXXXXX";
-                            body->fd = ::mkstemp(pattern.data());
+                            body->fd = ::mkostemp(pattern.data(), O_CLOEXEC);
                             if (body->fd < 0)
                             {
                                 body->error = std::string("the upload could not be written: ") + std::strerror(errno);
@@ -752,7 +770,7 @@ void HttpServer::start(int port, HttpHandler handler, HttpBodyFiles bodyFiles)
     stop();
     impl_->handler = std::move(handler);
     impl_->bodyFiles = std::move(bodyFiles);
-    impl_->listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
+    impl_->listenFd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (impl_->listenFd < 0)
     {
         throw std::runtime_error("socket failed");
@@ -819,7 +837,7 @@ int HttpServer::port() const
 
 int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs)
 {
-    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
     {
         return 0;

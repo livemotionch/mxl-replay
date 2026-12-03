@@ -10,6 +10,7 @@
 #include "version.hpp"
 #include "worker/exportjob.hpp"
 
+#include <fcntl.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
@@ -371,6 +372,9 @@ struct Worker::Job
     pid_t child = 0;
     bool running = false;
     bool removed = false;
+    // Requests working on the job right now (an open results stream, a source upload being stored): its lease does
+    // not run out meanwhile, and starts again when the last one ends.
+    int users = 0;
 
     [[nodiscard]] std::string sourcePath(std::string const& sourceKey) const
     {
@@ -531,6 +535,17 @@ HttpBodyFiles Worker::bodyFiles()
         return std::nullopt;
     };
     files.stallSeconds = 30;
+    // Every other body is JSON (a job spec): capped, and refused without a valid token before it is read.
+    files.maxMemoryBody = kMaxJsonBody;
+    files.screen = [this](HttpRequest const& request) -> std::optional<HttpResponse> {
+        if (request.path.rfind("/v1/", 0) == 0 && clientOf(request).empty())
+        {
+            auto response = errorJson(401, "unauthorized");
+            response.headers.emplace_back("WWW-Authenticate", "Bearer");
+            return response;
+        }
+        return std::nullopt;
+    };
     return files;
 }
 
@@ -583,6 +598,22 @@ std::shared_ptr<Worker::Job> Worker::findJob(std::string const& client, std::str
 void Worker::renew(Job& job)
 {
     job.leaseUntil = Clock::now() + std::chrono::milliseconds(config_.leaseMs);
+}
+
+Worker::JobUse::JobUse(Worker& worker, std::shared_ptr<Job> job)
+    : worker_(worker)
+    , job_(std::move(job))
+{
+    std::lock_guard lock{worker_.mutex_};
+    ++job_->users;
+    worker_.renew(*job_);
+}
+
+Worker::JobUse::~JobUse()
+{
+    std::lock_guard lock{worker_.mutex_};
+    --job_->users;
+    worker_.renew(*job_);
 }
 
 WorkerStatus Worker::status() const
@@ -824,16 +855,23 @@ HttpResponse Worker::putJob(std::string const& client, std::string const& key, H
         {
             return errorJson(400, "engine " + render.engine + " is not available on this worker");
         }
-        if (render.codec == "vmx" && !vmxAvailable())
-        {
-            return errorJson(400, "codec vmx is not available on this worker");
-        }
+    }
+    if (!isExport && render.codec != "jpeg")
+    {
+        // The RIFE helper (and the fake engine standing in for it) writes JPEG only.
+        return errorJson(400, "codec " + render.codec + " is not supported for renders (the results are JPEG)");
     }
     auto job = std::make_shared<Job>();
     job->key = key;
     job->client = client;
     job->request = spec;
-    job->dir = config_.scratchDir + "/jobs/" + key;
+    {
+        std::lock_guard lock{mutex_};
+        job->serial = ++serial_;
+    }
+    // The key and this job's serial: a job removed earlier with the same key (its scratch deleted later, on the lease
+    // thread or by its runner) never shares this directory.
+    job->dir = config_.scratchDir + "/jobs/" + key + "~" + std::to_string(job->serial);
     if (isExport)
     {
         job->needed = exports.neededSources();
@@ -854,11 +892,11 @@ HttpResponse Worker::putJob(std::string const& client, std::string const& key, H
     std::lock_guard lock{mutex_};
     if (auto const it = jobs_.find(key); it != jobs_.end())
     {
-        // Created meanwhile by a request on another thread (the same key twice at once).
+        // Created meanwhile by a request on another thread (the same key twice at once). This one's directory goes.
+        trash_.push_back(job->dir);
         return it->second->request == spec && it->second->client == client ? jsonResponse(200, statusOf(*it->second).toJson())
                                                                               : errorJson(409, "job " + key + " exists with another spec");
     }
-    job->serial = ++serial_;
     renew(*job);
     if (job->needed.empty())
     {
@@ -893,6 +931,8 @@ HttpResponse Worker::putJob(std::string const& client, std::string const& key, H
 
 HttpResponse Worker::postSources(std::shared_ptr<Job> const& job, HttpRequest const& request)
 {
+    // Storing a large body can take longer than a short lease.
+    JobUse const use{*this, job};
     FrameRecordDecoder decoder;
     std::vector<FrameRecord> records;
     std::size_t received = 0;
@@ -1025,6 +1065,9 @@ HttpResponse Worker::results(std::shared_ptr<Job> const& job, std::string const&
     response.contentType = kFramesContentType;
     response.cacheControl = "no-store";
     response.stream = [this, job, from](HttpResponse::StreamWriter const& write) {
+        // The job's lease does not run out while its stream is open (it may idle for resultsIdleMs, longer than a
+        // short WORKER_LEASE_S, while the job is queued behind others).
+        JobUse const use{*this, job};
         // The first pending item at or after `from`.
         std::size_t pos = 0;
         {
@@ -1223,7 +1266,7 @@ void Worker::expireLeases()
                     filesDue.push_back(job);
                 }
             }
-            else if (job->leaseUntil < now)
+            else if (job->leaseUntil < now && job->users == 0)
             {
                 expired.push_back(job);
             }
@@ -1361,7 +1404,26 @@ void Worker::runJob(std::shared_ptr<Job> const& job)
                                {"kind", kind},
                                {"engine", exporter ? job->request.exports.format : config_.fakeEngine.empty() ? "rife" : "fake-" + config_.fakeEngine}});
     std::string error;
-    bool const ok = exporter ? runExport(job, error) : config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, error);
+    bool ok = false;
+    // Nothing a job does may end the process (an allocation that fails, an encoder that throws): the job fails.
+    try
+    {
+        if (config_.beforeRun)
+        {
+            config_.beforeRun(job->key);
+        }
+        ok = exporter ? runExport(job, error) : config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, error);
+    }
+    catch (std::exception const& ex)
+    {
+        ok = false;
+        error = std::string("the job failed: ") + ex.what();
+    }
+    catch (...)
+    {
+        ok = false;
+        error = "the job failed (unknown exception)";
+    }
     // An export's file: its size and SHA-256 before it is announced done (the replay checks both after the download).
     std::string digest;
     std::uint64_t bytes = 0;
@@ -1537,8 +1599,10 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
             return false;
         }
     }
+    // Close-on-exec, so a helper forked meanwhile for another job does not inherit this pipe (dup2 clears the flag
+    // on the child's stdout).
     int pipeFd[2];
-    if (::pipe(pipeFd) != 0)
+    if (::pipe2(pipeFd, O_CLOEXEC) != 0)
     {
         error = "pipe failed";
         return false;
@@ -1546,6 +1610,7 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
     auto const quality = std::to_string(job->request.render.quality);
     auto const& helper = config_.rifeHelper;
     auto const& model = config_.rifeModel;
+    pid_t const parent = ::getpid();
     pid_t pid = 0;
     {
         // Forked under the lock, so a cancel either comes before (and nothing starts) or finds the pid.
@@ -1562,6 +1627,11 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
         {
             // The helper loses to everything else on this host, and dies with the worker.
             ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+            if (::getppid() != parent)
+            {
+                // The worker died before the prctl.
+                ::_exit(127);
+            }
             ::setpriority(PRIO_PROCESS, 0, 10);
             ::dup2(pipeFd[1], STDOUT_FILENO);
             ::close(pipeFd[0]);
@@ -1570,9 +1640,10 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
                 static_cast<char*>(nullptr));
             ::_exit(127);
         }
+        // The write end only in the child: EOF comes when the helper ends.
+        ::close(pipeFd[1]);
         job->child = pid > 0 ? pid : 0;
     }
-    ::close(pipeFd[1]);
     if (pid < 0)
     {
         ::close(pipeFd[0]);
