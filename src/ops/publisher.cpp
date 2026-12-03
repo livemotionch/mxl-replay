@@ -197,6 +197,40 @@ struct PreviewPublisher::Impl
 #endif
     }
 
+    // h264_nvenc on host NV12 pictures: FFmpeg uploads them in its own CUDA context. For a picture composed on the
+    // CPU (REPLAY_GPU=rife, where this process has no CUDA of its own): NVENC is its own unit on the GPU, so the
+    // encode takes next to nothing from the RIFE renders and no CPU (x264 took several cores for the 4K mosaic).
+    std::string openNvencHost(AVCodecContext* ctx)
+    {
+        ctx->pix_fmt = AV_PIX_FMT_NV12;
+        AVDictionary* options = nullptr;
+        av_dict_set(&options, "preset", "p1", 0);
+        av_dict_set(&options, "tune", "ull", 0);
+        av_dict_set(&options, "rc", "cbr", 0);
+        av_dict_set(&options, "zerolatency", "1", 0);
+        av_dict_set(&options, "delay", "0", 0);
+        av_dict_set(&options, "forced-idr", "1", 0);
+        int const rc = avcodec_open2(ctx, avcodec_find_encoder_by_name("h264_nvenc"), &options);
+        av_dict_free(&options);
+        return rc < 0 ? "h264_nvenc (host pictures): " + lastAvError(rc) : std::string{};
+    }
+
+    // The host picture the CPU path copies into (x264, NVENC on host pictures).
+    bool allocateHostFrame()
+    {
+        frame = av_frame_alloc();
+        frame->format = AV_PIX_FMT_NV12;
+        frame->width = enc->width;
+        frame->height = enc->height;
+        if (av_frame_get_buffer(frame, 0) < 0)
+        {
+            closeEncoder();
+            setState("error", "no memory for a preview picture");
+            return false;
+        }
+        return true;
+    }
+
     bool openEncoder()
     {
         if (!nvencFailed && options.encoder == "x264")
@@ -206,10 +240,20 @@ struct PreviewPublisher::Impl
         }
         if (!nvencFailed)
         {
-            std::string reason = avcodec_find_encoder_by_name("h264_nvenc") == nullptr ? "h264_nvenc is not in this FFmpeg build"
-                                 : !source.onDevice()                                 ? "the picture is in host memory"
-                                                                                      : std::string{};
-            if (reason.empty())
+            std::string reason = avcodec_find_encoder_by_name("h264_nvenc") == nullptr ? "h264_nvenc is not in this FFmpeg build" : std::string{};
+            if (reason.empty() && !source.onDevice())
+            {
+                AVCodecContext* ctx = context(avcodec_find_encoder_by_name("h264_nvenc"));
+                reason = openNvencHost(ctx);
+                if (reason.empty())
+                {
+                    enc = ctx;
+                    nvenc = false;
+                    return allocateHostFrame() && opened("nvenc");
+                }
+                avcodec_free_context(&ctx);
+            }
+            else if (reason.empty())
             {
                 AVCodecContext* ctx = context(avcodec_find_encoder_by_name("h264_nvenc"));
                 reason = openNvenc(ctx);
@@ -256,17 +300,7 @@ struct PreviewPublisher::Impl
         }
         enc = ctx;
         nvenc = false;
-        frame = av_frame_alloc();
-        frame->format = AV_PIX_FMT_NV12;
-        frame->width = ctx->width;
-        frame->height = ctx->height;
-        if (av_frame_get_buffer(frame, 0) < 0)
-        {
-            closeEncoder();
-            setState("error", "no memory for a preview picture");
-            return false;
-        }
-        return opened("x264");
+        return allocateHostFrame() && opened("x264");
     }
 
     bool opened(char const* name)

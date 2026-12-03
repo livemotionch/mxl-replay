@@ -115,8 +115,9 @@ struct Config
     // REPLAY_RIFE_PROVIDER: how the RIFE helper runs the model: auto (TensorRT FP16 when its libraries are in the
     // image, CUDA otherwise; the default), tensorrt or cuda.
     std::string rifeProvider = "auto";
-    // REPLAY_GPU: what uses the GPU: all (the default) or rife (only the RIFE helper's clip renders; recording,
-    // playout, interpolation, multiviews, previews and exports run on the CPU, as without a GPU).
+    // REPLAY_GPU: what uses the GPU: all (the default) or rife (the RIFE helper's clip renders, and NVENC for the
+    // WebRTC previews from pictures composed on the CPU; recording, playout, interpolation, multiviews and exports run
+    // on the CPU, as without a GPU).
     std::string gpuUse = "all";
     // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
     bool offerNvof = false;
