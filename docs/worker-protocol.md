@@ -238,7 +238,6 @@ Digest: sha-256=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
 
 - **Writing the manifest while sources arrive.** The worker waits for every source, which the plan allows.
 - **The GPU's memory** in the status.
-- **The replay side:** `WorkerClient`, `RemoteRenderer`, remote exports, `REPLAY_WORKERS` and the rest. Another
-  agent builds these.
+- **The replay side** is built (IMPLEMENTATION_PLAN.md deviation 68): `src/ops/httpclient`, `src/ops/workerclient`, `src/app/workers` and `src/app/remoterender`, for renders. Remote exports are not.
 - **`Engine::runExport` on the shared `blendPick`/`blendPictures422`**: it still has its own copy of the rule.
 - **The content-hash cache** (phase 4): an export uploads every picture again.

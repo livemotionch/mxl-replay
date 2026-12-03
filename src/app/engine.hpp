@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/workers.hpp"
 #include "config/config.hpp"
 #include "library/tags.hpp"
 #include "flow/dis.hpp"
@@ -321,6 +322,8 @@ public:
         std::string engine;
         double speed = 0.25;
         InterpPreset preset = InterpPreset::Quality;
+        // auto (a worker when one can, else here as REPLAY_LOCAL_JOBS says), local, or a worker's name (rife only).
+        std::string where = "auto";
     };
     // The job's id; empty and `error` set when it cannot start (unknown clip: error starts with "not found").
     std::string startRender(RenderRequest const& request, std::string& error);
@@ -329,8 +332,21 @@ public:
     [[nodiscard]] std::string rendersJson() const;
     // One job as rendersJson lists it; "null" when unknown.
     [[nodiscard]] std::string renderJson(std::string const& id) const;
-    // The engines this replay can render with (rife when the helper, its model and a GPU are there).
+    // The engines this replay can render with (rife when the helper, its model and a GPU are there, or a worker is
+    // configured).
     [[nodiscard]] std::vector<std::string> renderEngines() const;
+    // RIFE can run here: the helper, its model and a GPU.
+    [[nodiscard]] bool localRifePossible() const;
+    // The render and export workers (REPLAY_WORKERS): GET /api/v1/workers, "[]" without any.
+    [[nodiscard]] std::string workersJson() const;
+    // Whether `where` names a job's place: "auto", "local" or a configured worker.
+    [[nodiscard]] bool validWhere(std::string const& where) const;
+    // Polls the workers now (tests; the health thread does it every 5 s).
+    void pollWorkers();
+    // The waits before a worker call is tried again (docs/plans/remote-workers.md §6.3: 1 s, 4 s, 15 s); tests shorten them.
+    void setWorkerRetryBackoff(std::vector<int> milliseconds) { workerBackoffMs_ = std::move(milliseconds); }
+    // The stored frames of a camera's ring (kLibraryCamera: the library) from `fromNs` to `toNs` (tests).
+    [[nodiscard]] std::vector<StoredFrame> storedFrames(int camera, std::uint64_t fromNs, std::uint64_t toNs) const;
     void stopRenders();
 
     // The export archive (SPECIFICATION.md §7.5): clips written to files on this server (MP4 or ProRes MOV) for
@@ -338,7 +354,8 @@ public:
     // `speed`: 0 writes the stored frames as they are (a rendered clip in its slow motion); > 0 plays the clip at that
     // real-time speed as playout does (stored frames stepped speed × the clip's rate per output frame, blended in
     // between; silent unless that is 100 % of a normal clip).
-    std::string startExport(std::string const& clipId, std::string const& format, double speed, std::string& error);
+    // `where`: auto, local or a worker's name; exports run here for now (phase 2 moves them), the name is checked.
+    std::string startExport(std::string const& clipId, std::string const& format, double speed, std::string& error, std::string const& where = "auto");
     [[nodiscard]] std::string exportsJson() const;
     // One export as exportsJson lists it; "null" when unknown.
     [[nodiscard]] std::string exportJson(std::string const& id) const;
@@ -689,6 +706,10 @@ private:
     void renderLoop();
     // Renders the job's pictures and stores them as a library clip; false and `error` on failure.
     bool runRender(RenderJob& job, std::string& error);
+    // Where a queued render runs (routeJob with the workers' health).
+    [[nodiscard]] JobRoute routeRender(RenderJob const& job, std::vector<std::string> const& exclude = {}) const;
+    std::unique_ptr<WorkerPool> workers_;
+    std::vector<int> workerBackoffMs_{1000, 4000, 15000};
     // A clip being rendered ahead (by id): where its source is, so playout shows the source beyond the render head.
     // Guarded by mutex_.
     struct RenderLink

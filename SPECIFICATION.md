@@ -718,7 +718,38 @@ retained segments are indexed: `/livez` answers at once, while `/readyz` and the
 503 until the index is built and, when a registry address is set, until the node is
 visible on the Query API.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
-document. There are no secret settings.
+document. The one secret setting is `REPLAY_WORKER_TOKEN` (below): it can be set (environment, config file,
+import) but is never read back, logged or exported.
+
+**Render and export workers** (`docs/plans/remote-workers.md`, protocol `docs/worker-protocol.md`). With
+`REPLAY_WORKERS` set, RIFE clip renders run on an `mxl-replay-worker`; without it everything runs here as
+before. Exports still run here (phase 2 moves them) but carry the same fields.
+
+- `POST /api/v1/clips/{id}/render` and `POST /api/v1/clips/{id}/exports` take an optional
+  `"where": "auto" | "local" | "<worker name>"` (default `auto`; 400 for an unknown worker name, for a worker with an
+  engine other than `rife`, and for `local` when this server cannot run RIFE).
+  - `auto`: the usable worker (`ok` before `busy`, then the shorter queue, then the order of `REPLAY_WORKERS`);
+    none: here with `REPLAY_LOCAL_JOBS=fallback`, else the job stays `queued`.
+  - `local`: here, also with `REPLAY_LOCAL_JOBS=never`.
+  - a name: that worker; an `unauthorized` or `incompatible` one fails the job, an unreachable one is handled as
+    `auto` finding none.
+- Render and export jobs (`GET /api/v1/renders`, `GET /api/v1/exports`) carry `"where"` (`"local"`, a worker
+  name, or `null` while queued), `"worker"` (the worker's name or `null`) and `"phase"` (`queued`, `sending`,
+  `rendering`, `encoding`, `fetching`, `done`, `failed`, `cancelled`). A local render is `rendering`, a remote one
+  `sending` while sources go up and `rendering` while its results stream; a local export is `encoding`.
+  `fetching` is reserved for remote exports.
+- `GET /api/v1/workers` → `[{"name", "url", "state", "protocol", "version", "gpu", "queue": {"renders",
+  "exports"}, "last_seen_ns", "error"}]`; `state` is `ok`, `busy` (no free render slot), `unreachable` (3 polls in
+  a row without an answer, or none yet), `unauthorized` (401) or `incompatible` (protocol major or no `rife`);
+  `protocol`, `version`, `gpu`, `last_seen_ns` (TAI) and `error` are `null` when unknown. Polled every 5 s. The
+  status carries the same array as `workers` and `"local_jobs": "fallback" | "never"`.
+- A remote render's job key is `<NMOS node id>.<render id>`. The replay picks the frames, makes the result clip and
+  pushes the stored pictures itself; only the in-betweens' sources go up (`REPLAY_WORKER_MAX_MBPS`) and the
+  in-betweens come back, in order, so the clip plays while it renders as before. A network error, a timeout, 502 or
+  503 is retried after 1 s, 4 s and 15 s; 401, 409 and a worker's `failed` are not. A worker that restarted (404)
+  gets the job again from the render head (`start_index`) with only the sources that rest needs. When the retries
+  run out the render continues from the render head on the next usable worker, else here (`fallback`), else it
+  fails and its clip is removed. The on-air policy (`REPLAY_JOBS_ON_AIR`) applies to local work only.
 
 ---
 
@@ -1039,6 +1070,10 @@ grain's wait for the recorder).
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
 | `REPLAY_JOBS_ON_AIR` | `throttle`: local clip renders and exports while a channel plays a clip or a playlist; `run` (as fast as they go), `throttle` (renders paced to `REPLAY_RENDER_MAX_FPS`, exports to real time) or `pause` (they wait). Playing a render's own clip does not hold that render |
 | `REPLAY_RENDER_MAX_FPS` | 4 (output pictures a second of a throttled render; 0: no cap) |
+| `REPLAY_WORKERS` | empty (every job here). `name=http://host:port,…`: render workers (§8.5); a name is 1–64 of `A–Z a–z 0–9 _ -`, not `auto` or `local`; plain HTTP only |
+| `REPLAY_WORKER_TOKEN` | empty; required with `REPLAY_WORKERS`. The bearer token for the workers. Secret: never logged or exported |
+| `REPLAY_LOCAL_JOBS` | `fallback`: a job no worker can take runs here; `never`: it waits for a worker, and a render whose worker is lost fails |
+| `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). Uploads to workers in Mbit/s |
 | `REPLAY_STATE_DIR` | `/config` (catalog, imported settings, IS-05 routes) |
 | `MXL_DOMAIN_SCAN_PATH` / `MXL_OUTPUT_DOMAIN_DIR` / `MXL_OUTPUT_DOMAIN_ID` | `/Volumes/mxl` / `/Volumes/mxl/replay-<seed-short>` / UUIDv5 from `NMOS_SEED` |
 | `MXL_HISTORY_DURATION` / `MXL_CLEANUP_ON_EXIT` | 2000000000 ns / false |
@@ -1085,7 +1120,10 @@ and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
 `multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
 `multiview_compose_skipped_total{operator}` (§8.9); jobs `jobs_held_seconds_total{kind}` (`render`,
-`export`: the time the on-air policy held a local job back). Grafana dashboard in `deploy/grafana/`.
+`export`: the time the on-air policy held a local job back); workers (§8.5) `worker_up{worker}`,
+`worker_jobs_total{worker,kind,result}` (`done`, `failed`, `cancelled`, `unavailable`: the retries ran out),
+`worker_bytes_total{worker,direction}` (`up`, `down`) and `worker_fallbacks_total{kind}` (a job that went to
+another worker or ran here because its worker could not take it). Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for
