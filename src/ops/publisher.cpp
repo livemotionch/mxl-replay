@@ -19,6 +19,7 @@ extern "C" {
 #include <unistd.h>
 
 #include <algorithm>
+#include <limits>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -141,9 +142,13 @@ struct PreviewPublisher::Impl
         ctx->color_trc = AVCOL_TRC_BT709;
         ctx->bit_rate = options.bitrate;
         ctx->rc_max_rate = options.bitrate;
-        ctx->rc_buffer_size = static_cast<int>(options.bitrate * fps.den / fps.num * 2);
-        // One second GOP: a new WHEP viewer has a picture within a second. No B-frames.
-        ctx->gop_size = std::max(1, static_cast<int>(std::lround(av_q2d(fps))));
+        // One second of buffer: a keyframe takes several frames' share. With two frames' worth a 3840x1800 keyframe got
+        // about what a P-frame gets (93 against 81 KB on lm-ob1-replay1), x264 ran out of bits within it and coded the
+        // rest as flat grey rows, once a GOP.
+        ctx->rc_buffer_size = static_cast<int>(std::min<std::int64_t>(options.bitrate, std::numeric_limits<int>::max()));
+        // Two-second GOP: a new WHEP viewer has a picture within two seconds, and a keyframe's bits come round half as
+        // often. No B-frames.
+        ctx->gop_size = std::max(1, static_cast<int>(std::lround(2 * av_q2d(fps))));
         ctx->max_b_frames = 0;
         // SPS and PPS in the RTSP SDP; MediaMTX repeats them for WebRTC readers.
         ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
