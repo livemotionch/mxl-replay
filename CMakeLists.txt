@@ -78,6 +78,7 @@ add_library(replay-core STATIC
     src/ops/exporter.cpp
     src/ops/child.cpp
     src/app/engine.cpp
+    src/app/jobpolicy.cpp
     src/app/composer.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
@@ -170,6 +171,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_operators.cpp
         tests/unit/test_multiview.cpp
         tests/unit/test_composer.cpp
+        tests/unit/test_jobs.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

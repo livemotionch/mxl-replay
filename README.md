@@ -111,6 +111,8 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_NVOF_GRID`, `REPLAY_NVOF_PERF` | NVOF output grid `1`, `2`, `4` (default: the finest the GPU offers) and perf level `slow` (default), `medium`, `fast` |
 | `REPLAY_PREVIEW_ENCODER` | `auto` (default): the WebRTC preview streams (mosaic, operator multiviews) on NVENC where a GPU is, else x264; the multiview is scaled and converted on the GPU for it; `nvenc`: the same, a fallback to x264 is a warning; `x264`: CPU only. Measured on an RTX A4000 at 1080p50: the operator multiview stream on x264 took about one CPU core, on NVENC about a quarter |
 | `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
+| `REPLAY_JOBS_ON_AIR` | `throttle` (default): while a channel plays a clip or a playlist, local renders are paced to `REPLAY_RENDER_MAX_FPS` and exports to real time; `pause`: they wait (the RIFE helper is stopped); `run`: no change. Playing a render's own clip does not hold that render |
+| `REPLAY_RENDER_MAX_FPS` | 4. Output pictures a second of a throttled render (0: no cap) |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
@@ -232,6 +234,14 @@ or `dis` (the preset, default `quality`), both bidirectional. One job runs at a 
 - `GET /api/v1/renders` → jobs, newest first: `state` (`queued`, `running`, `done`, `failed`, `cancelled`),
   `progress`, `frames_done`, `frames_total`, `fps`, `result_clip_id`, `error`
 - `DELETE /api/v1/renders/{id}` → 204; cancels a queued or running job
+
+Renders and exports run below the live work: their threads and the RIFE helper at nice 10 and I/O priority
+best-effort 7. While a channel plays a clip or a playlist, `REPLAY_JOBS_ON_AIR` holds them back (default
+`throttle`: renders at `REPLAY_RENDER_MAX_FPS`, default 4 pictures a second, exports in real time; `pause`: they wait
+until no channel plays). A channel playing the clip that is rendering does not hold its own render. A job held back
+shows `"held": "on_air"` (else `null`) in `GET /api/v1/renders` and `GET /api/v1/exports`, and
+`mxl_replay_jobs_held_seconds_total{kind}` counts the time it waited. A render cut off by a restart leaves nothing: its
+clip is removed when the replay starts again (`render_clip_removed`).
 - `GET /api/v1/status`: `render_engines`, `flow_modules`, `interp_method`, `nvof_grid`; per channel `flow`
 
 RIFE needs the image built with `--build-arg ORT_VERSION=1.23.2 --build-arg

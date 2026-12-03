@@ -18,6 +18,7 @@
 #include "util/logging.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/statvfs.h>
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -382,6 +384,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         (void)channel;
         channels_.push_back(std::move(runtime));
     }
+    metrics_.inc("jobs_held_seconds_total", {{"kind", "render"}}, 0);
+    metrics_.inc("jobs_held_seconds_total", {{"kind", "export"}}, 0);
     if (config_.tslEnable)
     {
         metrics_.inc("tsl_packets_total", {}, 0);
@@ -454,6 +458,8 @@ void Engine::openBuffer()
     std::lock_guard lock{mutex_};
     cameras_ = std::move(cameras);
     library_ = std::move(library);
+    // Renders cut off by the last stop leave nothing behind (docs/plans/remote-workers.md §5.3).
+    removeUnfinishedRenders();
     // Clips keep their frames: protect them again before old segments expire. A clip
     // consolidated out of a camera buffer released its range.
     for (auto const& clip : catalog_.clips())
@@ -2905,6 +2911,8 @@ std::string Engine::copyClip(std::string const& id, std::string const& name)
     clip.name = name.empty() ? clip.name + " (copy)" : name;
     clip.id = "clip-" + std::to_string(clipSerial_++);
     clip.groupId.clear();
+    // A copy is a plain clip, not a render: the restart clean-up never removes it.
+    clip.renderState.clear();
     catalog_.upsertClip(clip);
     ++catalogVersion_;
     // The same frames: one more protected range over them, so deleting either clip keeps the other's.
@@ -5060,6 +5068,10 @@ struct Engine::RenderJob
     std::chrono::steady_clock::time_point finished{};
     std::atomic<bool> cancelled{false};
     pid_t child = 0;
+    // The RIFE helper is stopped (SIGSTOP) by the on-air policy; guarded by renderMutex_.
+    bool childStopped = false;
+    // Held back by the on-air policy ("on_air") or not (empty); guarded by renderMutex_.
+    std::string held;
 };
 
 namespace
@@ -5076,7 +5088,142 @@ std::string engineLabel(std::string const& engine)
 {
     return engine == "rife" ? "RIFE" : engine == "nvof" ? "NVOF" : "DIS";
 }
+
+using JobClock = std::chrono::steady_clock;
+
+double clockSeconds(JobClock::time_point t)
+{
+    return std::chrono::duration<double>(t.time_since_epoch()).count();
+}
+
+// The on-air policy's decision for one job, asked at most every 100 ms (it takes the engine lock). A throttle
+// without a rate (REPLAY_RENDER_MAX_FPS=0) holds nothing.
+class HoldWatch
+{
+public:
+    HoldWatch(std::function<JobHold()> query, double throttleFps)
+        : query_(std::move(query))
+        , fps_(throttleFps)
+    {
+    }
+    JobHold at(JobClock::time_point now)
+    {
+        if (!asked_ || now - askedAt_ >= std::chrono::milliseconds(100))
+        {
+            asked_ = true;
+            askedAt_ = now;
+            hold_ = query_();
+            if (hold_ == JobHold::Throttle && !(fps_ > 0))
+            {
+                hold_ = JobHold::None;
+            }
+        }
+        return hold_;
+    }
+    [[nodiscard]] double fps() const { return fps_; }
+
+private:
+    std::function<JobHold()> query_;
+    double fps_ = 0;
+    bool asked_ = false;
+    JobClock::time_point askedAt_{};
+    JobHold hold_ = JobHold::None;
+};
+
+// Before each unit (a picture) of a job running on its own thread: waits as the on-air policy says. Pause waits
+// while a channel plays; throttle waits out the pacer. `setHeld` shows the hold in the job, `addHeld` counts the time
+// waited. False: the job was cancelled meanwhile.
+bool waitOnAir(HoldWatch& watch, JobPacer& pacer, std::atomic<bool> const& cancelled, std::function<void(bool)> const& setHeld,
+    std::function<void(double)> const& addHeld)
+{
+    bool paced = false;
+    JobClock::time_point until{};
+    while (true)
+    {
+        if (cancelled.load())
+        {
+            return false;
+        }
+        auto const now = JobClock::now();
+        auto const hold = watch.at(now);
+        setHeld(hold != JobHold::None);
+        if (hold == JobHold::None)
+        {
+            pacer.reset();
+            return true;
+        }
+        if (hold == JobHold::Throttle)
+        {
+            if (!paced)
+            {
+                paced = true;
+                until = now + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(now))));
+            }
+            if (now >= until)
+            {
+                return true;
+            }
+        }
+        else
+        {
+            // Paused: the pace starts again when it runs.
+            pacer.reset();
+            paced = false;
+        }
+        auto step = std::chrono::duration_cast<JobClock::duration>(std::chrono::milliseconds(100));
+        if (hold == JobHold::Throttle)
+        {
+            step = std::min(step, until - now);
+        }
+        std::this_thread::sleep_for(step);
+        addHeld(std::chrono::duration<double>(JobClock::now() - now).count());
+    }
+}
 } // namespace
+
+JobHold Engine::jobHold(std::string const& ownClipId) const
+{
+    if (config_.jobsOnAir == JobsOnAir::Run)
+    {
+        return JobHold::None;
+    }
+    std::vector<ChannelActivity> channels;
+    {
+        std::lock_guard lock{mutex_};
+        channels.reserve(channels_.size());
+        for (auto const& channel : channels_)
+        {
+            channels.push_back(ChannelActivity{channel.liveMode, channel.scheduler.playing, channel.black, channel.clipId, channel.playlistId});
+        }
+    }
+    return onAirHold(config_.jobsOnAir, channels, ownClipId);
+}
+
+void Engine::removeUnfinishedRenders()
+{
+    // Under mutex_, with the library open. A render holds the library's tail from its clip's IN while it runs, so
+    // the frames from there on are its own; they are discarded unless another library clip reaches there (kept then).
+    auto const removed = catalog_.removeUnfinishedRenders();
+    if (removed.empty())
+    {
+        return;
+    }
+    ++catalogVersion_;
+    auto const clips = catalog_.clips();
+    for (auto const& clip : removed)
+    {
+        bool const shared = std::any_of(clips.begin(), clips.end(), [&](ClipRef const& other) {
+            return other.camera == kLibraryCamera && other.outNs >= clip.inNs;
+        });
+        std::size_t discarded = 0;
+        if (!shared && clip.camera == kLibraryCamera && library_)
+        {
+            library_->unprotect(clip.inNs, std::numeric_limits<std::uint64_t>::max());
+            discarded = library_->discardFrom(clip.inNs);
+        }
+        logInfo("render_clip_removed", {{"clip", clip.id}, {"name", clip.name}, {"discarded", std::to_string(discarded)}});
+    }
+}
 
 std::vector<std::string> Engine::renderEngines() const
 {
@@ -5174,7 +5321,10 @@ bool Engine::cancelRender(std::string const& id)
     (*it)->cancelled.store(true);
     if ((*it)->child > 0)
     {
+        // A helper the on-air policy stopped takes the SIGTERM only once it runs again.
+        ::kill((*it)->child, SIGCONT);
         ::kill((*it)->child, SIGTERM);
+        (*it)->childStopped = false;
     }
     renderJobs_.erase(it);
     return true;
@@ -5198,7 +5348,7 @@ std::string Engine::renderJobJson(RenderJob const& job)
         << ",\"state\":" << jsonString(job.state) << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone
         << ",\"frames_total\":" << job.framesTotal << ",\"result_clip_id\":" << (job.resultClipId.empty() ? "null" : jsonString(job.resultClipId))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
-        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << '}';
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held)) << '}';
     return out.str();
 }
 
@@ -5236,7 +5386,9 @@ void Engine::stopRenders()
             job->cancelled.store(true);
             if (job->child > 0)
             {
+                ::kill(job->child, SIGCONT);
                 ::kill(job->child, SIGTERM);
+                job->childStopped = false;
             }
         }
     }
@@ -5250,6 +5402,8 @@ void Engine::stopRenders()
 void Engine::renderLoop()
 {
     gpuPrepareThread(GpuPriority::Flow);
+    // Below the recorder, the playout and the previews (docs/plans/remote-workers.md §9.2); the RIFE helper too.
+    lowerJobPriority("render");
     while (true)
     {
         std::shared_ptr<RenderJob> job;
@@ -5280,6 +5434,7 @@ void Engine::renderLoop()
             std::lock_guard lock{renderMutex_};
             job->finished = std::chrono::steady_clock::now();
             job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+            job->held.clear();
             job->error = ok ? std::string{} : error;
         }
         auto const seconds = std::chrono::duration<double>(job->finished - job->started).count();
@@ -5388,6 +5543,8 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     result.end = EndAction::Freeze;
     // Stored frames 1 / speed per real frame: plays as it happened at 100 %, every rendered frame at the render speed.
     result.timeScale = job.speed;
+    // Until the last picture is stored: a restart in between removes the clip (removeUnfinishedRenders).
+    result.renderState = "rendering";
     {
         std::lock_guard lock{mutex_};
         result.id = "render-clip-" + std::to_string(clipSerial_++);
@@ -5443,6 +5600,14 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         return false;
     };
     auto const quality = config_.jpegQuality;
+    // The on-air policy (docs/plans/remote-workers.md §9.4): a channel playing this render's own clip does not count.
+    HoldWatch holdWatch([this, id = result.id] { return jobHold(id); }, config_.renderMaxFps);
+    JobPacer pacer(config_.renderMaxFps);
+    auto setHeld = [&](bool held) {
+        std::lock_guard lock{renderMutex_};
+        job.held = held ? "on_air" : "";
+    };
+    auto addHeld = [&](double seconds) { metrics_.inc("jobs_held_seconds_total", {{"kind", "render"}}, seconds); };
     if (job.engine == "rife")
     {
         // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them in order.
@@ -5526,6 +5691,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             pid_t const pid = ::fork();
             if (pid == 0)
             {
+                lowerChildPriority();
                 ::dup2(pipeFd[1], STDOUT_FILENO);
                 ::close(pipeFd[0]);
                 ::close(pipeFd[1]);
@@ -5544,13 +5710,67 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                 job.child = pid;
             }
             // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
-            // frames up to the next one), so the clip plays up to there.
+            // frames up to the next one), so the clip plays up to there. The on-air policy stops the helper (SIGSTOP)
+            // while it must wait, and lets it go on (SIGCONT) when it may: paused while a channel plays, or throttled
+            // as long as the pictures stored run ahead of REPLAY_RENDER_MAX_FPS.
+            auto stopChild = [&](bool stop) {
+                std::lock_guard lock{renderMutex_};
+                if (job.child <= 0 || job.childStopped == stop || (stop && job.cancelled.load()))
+                {
+                    return;
+                }
+                ::kill(job.child, stop ? SIGSTOP : SIGCONT);
+                job.childStopped = stop;
+            };
+            auto childStopped = [&] {
+                std::lock_guard lock{renderMutex_};
+                return job.childStopped;
+            };
             std::string buffer;
             char chunk[256];
-            ssize_t got = 0;
             bool stored = true;
-            while ((got = ::read(pipeFd[0], chunk, sizeof(chunk))) > 0)
+            JobClock::time_point resumeAt{};
+            auto lastTick = JobClock::now();
+            while (true)
             {
+                auto const now = JobClock::now();
+                if (childStopped())
+                {
+                    addHeld(std::chrono::duration<double>(now - lastTick).count());
+                }
+                lastTick = now;
+                auto const hold = holdWatch.at(now);
+                if (hold != JobHold::Throttle)
+                {
+                    pacer.reset();
+                    resumeAt = {};
+                }
+                setHeld(hold != JobHold::None);
+                stopChild(hold == JobHold::Pause || (hold == JobHold::Throttle && now < resumeAt));
+                auto timeout = std::chrono::milliseconds(100);
+                if (hold == JobHold::Throttle && now < resumeAt)
+                {
+                    timeout = std::min(timeout, std::chrono::ceil<std::chrono::milliseconds>(resumeAt - now));
+                }
+                pollfd watched{pipeFd[0], POLLIN, 0};
+                int const ready = ::poll(&watched, 1, static_cast<int>(std::max<std::int64_t>(1, timeout.count())));
+                if (ready < 0 && errno != EINTR)
+                {
+                    break;
+                }
+                if (ready <= 0)
+                {
+                    continue;
+                }
+                ssize_t const got = ::read(pipeFd[0], chunk, sizeof(chunk));
+                if (got < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                if (got <= 0)
+                {
+                    break;
+                }
                 buffer.append(chunk, static_cast<std::size_t>(got));
                 std::size_t nl = 0;
                 while ((nl = buffer.find('\n')) != std::string::npos)
@@ -5561,10 +5781,21 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                     int done = 0;
                     if (line >> word >> done && word == "progress" && stored)
                     {
+                        auto const before = pushed;
                         stored = pushReady(done);
+                        if (hold == JobHold::Throttle)
+                        {
+                            // Each picture stored takes its slot of the pace; the helper waits until the last one's.
+                            auto const at = JobClock::now();
+                            for (auto k = before; k < pushed; ++k)
+                            {
+                                resumeAt = at + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(at))));
+                            }
+                        }
                     }
                 }
             }
+            stopChild(false);
             ::close(pipeFd[0]);
             int status = 0;
             ::waitpid(pid, &status, 0);
@@ -5599,7 +5830,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         std::uint64_t flowB = 0;
         for (std::size_t i = 0; i < picks.size(); ++i)
         {
-            if (job.cancelled.load())
+            if (!waitOnAir(holdWatch, pacer, job.cancelled, setHeld, addHeld))
             {
                 return fail("cancelled");
             }
@@ -5652,6 +5883,8 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     {
         std::lock_guard lock{mutex_};
         renderLinks_.erase(result.id);
+        catalog_.setRenderState(result.id, "done");
+        ++catalogVersion_;
     }
     progress(total);
     return true;
@@ -5678,6 +5911,8 @@ struct Engine::ExportJob
     std::chrono::steady_clock::time_point started{};
     double seconds = 0;
     std::atomic<bool> cancelled{false};
+    // Held back by the on-air policy ("on_air") or not (empty); guarded by exportMutex_.
+    std::string held;
 };
 
 namespace
@@ -5726,7 +5961,7 @@ std::string Engine::exportJobJson(ExportJob const& job)
         << (job.state == "done" ? jsonString(exportFileName(job.clipName, job.speed, job.format)) : std::string("null"))
         << ",\"download\":" << (job.state == "done" ? jsonString("/api/v1/exports/" + job.id + "/file") : std::string("null"))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
-        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << '}';
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held)) << '}';
     return out.str();
 }
 
@@ -5913,6 +6148,7 @@ void Engine::stopExports()
 void Engine::exportLoop()
 {
     gpuPrepareThread(GpuPriority::Flow);
+    lowerJobPriority("export");
     while (true)
     {
         std::shared_ptr<ExportJob> job;
@@ -5941,6 +6177,7 @@ void Engine::exportLoop()
         std::lock_guard lock{exportMutex_};
         job->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - job->started).count();
         job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+        job->held.clear();
         job->error = ok ? std::string{} : error;
         if (ok)
         {
@@ -6025,9 +6262,18 @@ bool Engine::runExport(ExportJob& job, std::string& error)
     std::vector<float> const silence(samplesPerFrame * static_cast<std::size_t>(std::max(1, config_.audioChannels)), 0.f);
     bool const gpu = gpuPictures(config_);
     std::vector<std::uint8_t> last;
+    // The on-air policy (docs/plans/remote-workers.md §9.4): throttled to real time, the clip's own frame rate.
+    double const realTime = static_cast<double>(options.fpsNum) / static_cast<double>(std::max(1, options.fpsDen));
+    HoldWatch holdWatch([this] { return jobHold({}); }, realTime);
+    JobPacer pacer(realTime);
+    auto setHeld = [&](bool held) {
+        std::lock_guard lock{exportMutex_};
+        job.held = held ? "on_air" : "";
+    };
+    auto addHeld = [&](double seconds) { metrics_.inc("jobs_held_seconds_total", {{"kind", "export"}}, seconds); };
     for (int n = 0; n < frames; ++n)
     {
-        if (job.cancelled.load())
+        if (!waitOnAir(holdWatch, pacer, job.cancelled, setHeld, addHeld))
         {
             exporter.abort();
             error = "cancelled";

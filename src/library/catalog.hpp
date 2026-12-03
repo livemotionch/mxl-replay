@@ -23,6 +23,10 @@ public:
 
     void upsertClip(ClipRef const& clip);
     void deleteClip(std::string const& id);
+    // A rendered clip's render_state ("rendering", "done"), without touching its other fields.
+    void setRenderState(std::string const& id, std::string const& state);
+    // Deletes the clips whose render did not finish (render_state "rendering") and returns them, oldest first.
+    std::vector<ClipRef> removeUnfinishedRenders();
     [[nodiscard]] std::vector<ClipRef> clips() const;
     [[nodiscard]] ClipRef clip(std::string const& id) const;
 

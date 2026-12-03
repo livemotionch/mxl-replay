@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: agreed design (decisions in §11), not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11). Phase 0 built except §9.3 (IMPLEMENTATION_PLAN.md deviation 66); phases 1–4 not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the

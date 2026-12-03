@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/jobpolicy.hpp"
 #include "control/operators.hpp"
 #include "flow/dis.hpp"
 #include "media/audio.hpp"
@@ -113,6 +114,10 @@ struct Config
     std::string rifeModel;
     // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
     bool offerNvof = false;
+    // REPLAY_JOBS_ON_AIR: local renders and exports while a channel plays a clip or a playlist (run, throttle,
+    // pause; default throttle). REPLAY_RENDER_MAX_FPS: a throttled render's output pictures a second (0: no cap).
+    JobsOnAir jobsOnAir = JobsOnAir::Throttle;
+    double renderMaxFps = 4;
     AudioMode slowmoAudio = AudioMode::Mute;
     // REPLAY_AUDIO_CHANNELS: audio channels per camera and per channel, recorded, played and sent (1–16).
     int audioChannels = 2;

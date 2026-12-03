@@ -46,6 +46,9 @@ struct ClipRef
     // The clip's time per stored frame, as a part of a real frame: 1, or the speed it was rendered at (a clip rendered
     // ahead at 25 % has 0.25). Playout steps through it 1 / time_scale times as fast, so speeds stay real time.
     double timeScale = 1.0;
+    // A clip rendered ahead: "rendering" from its creation until its last picture is stored, then "done". Empty for
+    // every other clip. A clip still "rendering" at start is a render the replay did not finish: it is removed.
+    std::string renderState;
 };
 
 // The transition into a playlist entry from the one before (SPECIFICATION.md §7, 1.6.0).

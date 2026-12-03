@@ -678,6 +678,12 @@ private:
     bool exportArchiveLoaded_ = false;
     std::uint64_t exportSerial_ = 1;
 
+    // The on-air policy's decision for a local job now (docs/plans/remote-workers.md §9.4): the channels under
+    // mutex_, a channel playing `ownClipId` (a render's result clip) not counted.
+    [[nodiscard]] JobHold jobHold(std::string const& ownClipId) const;
+    // Removes the clips of renders that did not finish before a restart, and their library frames (under mutex_).
+    void removeUnfinishedRenders();
+
     struct RenderJob;
     [[nodiscard]] static std::string renderJobJson(RenderJob const& job);
     void renderLoop();

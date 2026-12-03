@@ -1037,6 +1037,8 @@ grain's wait for the recorder).
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2 (audio channels per camera and channel, 1–16; §5.4) |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
+| `REPLAY_JOBS_ON_AIR` | `throttle`: local clip renders and exports while a channel plays a clip or a playlist; `run` (as fast as they go), `throttle` (renders paced to `REPLAY_RENDER_MAX_FPS`, exports to real time) or `pause` (they wait). Playing a render's own clip does not hold that render |
+| `REPLAY_RENDER_MAX_FPS` | 4 (output pictures a second of a throttled render; 0: no cap) |
 | `REPLAY_STATE_DIR` | `/config` (catalog, imported settings, IS-05 routes) |
 | `MXL_DOMAIN_SCAN_PATH` / `MXL_OUTPUT_DOMAIN_DIR` / `MXL_OUTPUT_DOMAIN_ID` | `/Volumes/mxl` / `/Volumes/mxl/replay-<seed-short>` / UUIDv5 from `NMOS_SEED` |
 | `MXL_HISTORY_DURATION` / `MXL_CLEANUP_ON_EXIT` | 2000000000 ns / false |
@@ -1082,7 +1084,8 @@ and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total` and per
 channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
 `multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
-`multiview_compose_skipped_total{operator}` (§8.9). Grafana dashboard in `deploy/grafana/`.
+`multiview_compose_skipped_total{operator}` (§8.9); jobs `jobs_held_seconds_total{kind}` (`render`,
+`export`: the time the on-air policy held a local job back). Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for
