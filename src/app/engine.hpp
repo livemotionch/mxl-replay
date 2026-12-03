@@ -473,6 +473,8 @@ private:
         {
             std::uint64_t taiNs = 0;
             std::shared_ptr<std::vector<std::uint8_t> const> v210;
+            // Its audio, as it is stored with the frame (the input hands a grain's audio over before its picture).
+            std::vector<float> audio;
         };
         std::array<RawGrain, 4> raw{};
         std::size_t rawNext = 0;
@@ -627,8 +629,13 @@ private:
     // A picture the channel's worker decoded ahead is copied from there (`ahead`, may be null; `which`: its
     // frame A or B). `last` is the picture this lookup gave the grain before; `other` (may be null) another
     // the channel holds decoded (a blend's other frame), used when the stored picture is that one.
-    // A live channel's grain from the camera's raw grains (CameraRuntime::raw): false when that frame is not there.
-    bool liveRaw(int camera, std::uint64_t storedNs, std::vector<std::uint8_t>& v210) const;
+    // A live channel's picture from the camera's raw grains (CameraRuntime::raw), the one nearest `taiNs` within half
+    // a frame: false when it is not there.
+    bool liveRaw(int camera, std::uint64_t taiNs, std::vector<std::uint8_t>& v210) const;
+    // With the engine lock. The newest raw grain's time (0: none kept), and the audio of the one nearest `taiNs`
+    // within half a frame (false: none).
+    std::uint64_t newestRawNs(int camera) const;
+    bool liveRawAudio(int camera, std::uint64_t taiNs, std::vector<float>& audio) const;
     bool v210At(int camera, std::uint64_t taiNs, std::vector<std::uint8_t>& v210, bool* found, DecodedPicture& last, bool* repeated,
         AheadTaker* ahead = nullptr, int which = 0, DecodedPicture* other = nullptr) const;
     // The same lookup, the picture left in `last` (no copy out): `last.v210` holds it when true. A hit on
@@ -721,6 +728,8 @@ private:
     Metrics metrics_;
     Catalog catalog_;
     mutable std::recursive_mutex mutex_;
+    // A raw grain kept for a live channel (CameraRuntime::raw); with mutex_.
+    std::condition_variable_any rawArrived_;
     std::vector<CameraRuntime> cameras_;
     std::unique_ptr<FrameRing> library_;
     // One black grain, made once (idle and black channels).

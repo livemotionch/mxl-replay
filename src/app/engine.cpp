@@ -742,7 +742,12 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
         {
             std::lock_guard lock{mutex_};
             single = camera >= 1 && camera <= static_cast<int>(cameras_.size()) && config_.cameras[static_cast<std::size_t>(camera - 1)].phases <= 1;
-            wantRaw = single && std::any_of(channels_.begin(), channels_.end(), [&](ChannelRuntime const& c) { return c.liveMode && c.scheduler.camera == camera; });
+            // Live on it, or live with it as the channel's audio (atmos) camera.
+            for (std::size_t i = 0; i < channels_.size() && single && !wantRaw; ++i)
+            {
+                auto const& c = channels_[i];
+                wantRaw = c.liveMode && (c.scheduler.camera == camera || config_.channelList[i].atmosCamera == camera);
+            }
             if (!wantRaw && single && cameras_[static_cast<std::size_t>(camera - 1)].raw[0].v210)
             {
                 // No channel live on it any more: the grains go.
@@ -758,8 +763,11 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
             auto grain = std::make_shared<std::vector<std::uint8_t> const>(packed, packed + v210Size(config_.format.width, config_.format.height));
             std::lock_guard lock{mutex_};
             auto& runtime = cameras_[static_cast<std::size_t>(camera - 1)];
-            runtime.raw[runtime.rawNext] = {taiNs, std::move(grain)};
+            // The input hands this grain's audio over just before its picture (MxlInputs, one thread per camera): it
+            // is the audio the stored frame gets after the encode below.
+            runtime.raw[runtime.rawNext] = {taiNs, std::move(grain), runtime.audio};
             runtime.rawNext = (runtime.rawNext + 1) % runtime.raw.size();
+            rawArrived_.notify_all();
         }
         if (!single)
         {
@@ -993,30 +1001,85 @@ bool Engine::decodedV210(int camera, std::uint64_t taiNs, bool* found, DecodedPi
     return ok;
 }
 
-bool Engine::liveRaw(int camera, std::uint64_t storedNs, std::vector<std::uint8_t>& v210) const
+namespace
 {
-    std::shared_ptr<std::vector<std::uint8_t> const> grain;
+// The raw grain nearest `taiNs` within half a frame, or null.
+template <typename Grains>
+auto const* nearestRawGrain(Grains const& grains, std::uint64_t taiNs, std::uint64_t periodNs)
+{
+    decltype(&grains[0]) best = nullptr;
+    std::uint64_t bestDistance = periodNs / 2 + 1;
+    for (auto const& grain : grains)
     {
-        std::lock_guard lock{mutex_};
-        if (camera < 1 || camera > static_cast<int>(cameras_.size()) || storedNs == 0)
+        if (!grain.v210)
         {
-            return false;
+            continue;
         }
-        for (auto const& raw : cameras_[static_cast<std::size_t>(camera - 1)].raw)
+        auto const distance = grain.taiNs > taiNs ? grain.taiNs - taiNs : taiNs - grain.taiNs;
+        if (distance < bestDistance)
         {
-            if (raw.v210 && raw.taiNs == storedNs)
-            {
-                grain = raw.v210;
-                break;
-            }
+            best = &grain;
+            bestDistance = distance;
         }
     }
-    if (!grain || grain->size() != v210Size(config_.format.width, config_.format.height))
+    return best;
+}
+} // namespace
+
+std::uint64_t Engine::newestRawNs(int camera) const
+{
+    if (camera < 1 || camera > static_cast<int>(cameras_.size()))
+    {
+        return 0;
+    }
+    std::uint64_t newest = 0;
+    for (auto const& raw : cameras_[static_cast<std::size_t>(camera - 1)].raw)
+    {
+        if (raw.v210)
+        {
+            newest = std::max(newest, raw.taiNs);
+        }
+    }
+    return newest;
+}
+
+bool Engine::liveRawAudio(int camera, std::uint64_t taiNs, std::vector<float>& audio) const
+{
+    if (camera < 1 || camera > static_cast<int>(cameras_.size()))
     {
         return false;
     }
-    v210.resize(grain->size());
-    std::memcpy(v210.data(), grain->data(), grain->size());
+    auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+    auto const* grain = nearestRawGrain(cameras_[static_cast<std::size_t>(camera - 1)].raw, taiNs, period);
+    if (grain == nullptr || grain->audio.empty())
+    {
+        return false;
+    }
+    audio = grain->audio;
+    return true;
+}
+
+bool Engine::liveRaw(int camera, std::uint64_t taiNs, std::vector<std::uint8_t>& v210) const
+{
+    std::shared_ptr<std::vector<std::uint8_t> const> picture;
+    {
+        std::lock_guard lock{mutex_};
+        if (camera < 1 || camera > static_cast<int>(cameras_.size()))
+        {
+            return false;
+        }
+        auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+        if (auto const* grain = nearestRawGrain(cameras_[static_cast<std::size_t>(camera - 1)].raw, taiNs, period))
+        {
+            picture = grain->v210;
+        }
+    }
+    if (!picture || picture->size() != v210Size(config_.format.width, config_.format.height))
+    {
+        return false;
+    }
+    v210.resize(picture->size());
+    std::memcpy(v210.data(), picture->data(), picture->size());
     return true;
 }
 
@@ -1087,21 +1150,47 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     // What the multiview follows (docs/plans/multiview.md §2): the grain's position, and live the stored frame it shows.
     std::uint64_t followNs = position;
+    int const audioCamera = cfg.atmosCamera > 0 ? cfg.atmosCamera : camera;
     // Live: the recorder stores frame M-2 just as grain M starts. Wait briefly for it instead of
     // showing the frame before (and skipping it on the next grain). A camera that is not
     // recording close to live is not waited for.
     if (auto const* ring = ringOf(camera); runtime.liveMode && ring != nullptr)
     {
         auto const slack = 3 * static_cast<std::uint64_t>(period);
-        auto const newest = ring->newestNs();
-        if (newest < position && newest + slack >= position)
+        auto const half = static_cast<std::uint64_t>(period) / 2;
+        auto const waitStart = std::chrono::steady_clock::now();
+        // On the CPU with raw grains kept (picture and audio): wait for the grain as it arrives, not for the stored
+        // frame (that comes after its JPEG is coded, ~10 ms later on the CPU).
+        bool const raw = !gpuPictures(config_) && newestRawNs(camera) != 0 && (audioCamera == camera || newestRawNs(audioCamera) != 0);
+        if (raw)
+        {
+            auto const arrived = [&] {
+                return newestRawNs(camera) + half >= position && (audioCamera == camera || newestRawNs(audioCamera) + half >= position);
+            };
+            if (!arrived() && newestRawNs(camera) + slack >= position)
+            {
+                rawArrived_.wait_for(lock, std::chrono::nanoseconds(half), arrived);
+            }
+        }
+        else if (auto const newest = ring->newestNs(); newest < position && newest + slack >= position)
         {
             lock.unlock();
             ring->waitFor(position, std::chrono::nanoseconds(period / 2));
             lock.lock();
         }
-        // The frame this grain shows (the nearest stored one), when it is near: the other cameras are picked at it.
-        auto const shown = ring->nearestNs(position);
+        metrics_.observe("live_wait_seconds", {{"channel", std::to_string(channel)}, {"source", raw ? "raw" : "stored"}},
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - waitStart).count());
+        // The frame this grain shows (the nearest stored one, or the raw grain), when it is near: the other cameras are
+        // picked at it.
+        auto shown = ring->nearestNs(position);
+        if (raw)
+        {
+            auto const& grains = cameras_[static_cast<std::size_t>(camera - 1)].raw;
+            if (auto const* grain = nearestRawGrain(grains, position, static_cast<std::uint64_t>(period)))
+            {
+                shown = grain->taiNs;
+            }
+        }
         if (shown != 0 && (shown > position ? shown - position : position - shown) <= slack)
         {
             followNs = shown;
@@ -1114,7 +1203,6 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     // out before the picture is rendered (10–20 ms on a busy GPU) and is no longer late by that much.
     int const samples = audioSamplesForFrame(timestampToIndex(config_.format.rateNum, config_.format.rateDen, outputTaiNs), config_.format.rateNum,
         config_.format.rateDen, 48000);
-    int const audioCamera = cfg.atmosCamera > 0 ? cfg.atmosCamera : camera;
     double const speed = std::fabs(runtime.scheduler.speed);
     // A channel that stands still (paused, cued, at a clip's end, black, or at speed 0) is silent: its position
     // does not move, and its frame's samples repeated every grain are a buzz. Slow motion in `mute` is silent too.
@@ -1135,8 +1223,11 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             at = runtime.audioNs + house;
         }
         runtime.audioNs = at;
+        // Live on the CPU: the audio kept with the raw grain (the frame may not be stored yet).
+        std::vector<float> rawAudio;
+        bool const fromRaw = runtime.liveMode && !gpuPictures(config_) && liveRawAudio(audioCamera, at, rawAudio);
         lock.unlock();
-        auto audio = fitStoredAudio(ring->findNearestAudio(at));
+        auto audio = fitStoredAudio(fromRaw ? rawAudio : ring->findNearestAudio(at));
         lock.lock();
         if (!audio.empty())
         {
@@ -1493,7 +1584,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         // Live on the CPU: the camera's grain as it arrived, not the stored picture decoded again.
         if (!needB && !black && live)
         {
-            if (auto const* ring = ringOf(camera); ring != nullptr && liveRaw(camera, ring->nearestNs(taiA), rendered.v210))
+            if (liveRaw(camera, taiA, rendered.v210))
             {
                 decoded = true;
                 directV210 = true;

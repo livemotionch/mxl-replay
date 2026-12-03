@@ -761,4 +761,22 @@ TEST_CASE("a live channel on the CPU shows the camera's grain as it arrived, not
     auto const shown = engine->render(1, (101 + delay) * period);
     CHECK(rawCount() == 1);
     CHECK(shown.v210 == sent);
+    // And its audio, kept with it (the input hands it over before the picture); after the two grains of the fade-in.
+    std::vector<float> pcm;
+    for (std::uint64_t index = 102; index <= 104; ++index)
+    {
+        pcm.assign(960 * 2, 0.f);
+        for (std::size_t i = 0; i < pcm.size(); ++i)
+        {
+            pcm[i] = static_cast<float>((index * 7 + i) % 100) / 200.f;
+        }
+        engine->ingestAudio(1, index * period, pcm, 2);
+        auto const picture = grain(index);
+        auto const out = engine->render(1, (index + delay) * period);
+        CHECK(out.v210 == picture);
+    }
+    auto const last = engine->render(1, (104 + delay) * period);
+    REQUIRE(last.audio.size() == pcm.size());
+    CHECK(last.audio == pcm);
+    CHECK(get(*engine, "/metrics").body.find("mxl_replay_live_wait_seconds_count{channel=\"1\",source=\"raw\"}") != std::string::npos);
 }
