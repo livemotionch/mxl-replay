@@ -22,6 +22,7 @@
 #include <optional>
 #include <cctype>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <poll.h>
@@ -74,6 +75,10 @@ std::string statusText(int status)
         return "Bad Request";
     case 404:
         return "Not Found";
+    case 401:
+        return "Unauthorized";
+    case 405:
+        return "Method Not Allowed";
     case 409:
         return "Conflict";
     case 411:
@@ -84,6 +89,8 @@ std::string statusText(int status)
         return "Insufficient Storage";
     case 500:
         return "Internal Server Error";
+    case 501:
+        return "Not Implemented";
     case 503:
         return "Service Unavailable";
     default:
@@ -137,6 +144,19 @@ std::string errorText(HttpResponse const& response)
         }
     }
     return response.body;
+}
+
+// The status line and headers of a chunked response (HttpResponse::stream).
+std::string streamHead(HttpResponse const& response)
+{
+    std::string extra;
+    for (auto const& [name, value] : response.headers)
+    {
+        extra += "\r\n" + name + ": " + value;
+    }
+    return "HTTP/1.1 " + std::to_string(response.status) + " " + statusText(response.status) + "\r\nContent-Type: " + response.contentType +
+           "\r\nTransfer-Encoding: chunked" + (response.cacheControl.empty() ? std::string{} : "\r\nCache-Control: " + response.cacheControl) + extra +
+           "\r\nConnection: close\r\n\r\n";
 }
 
 // A request body written to a file as it arrives (HttpBodyFiles). Removes the file unless it was handed on.
@@ -239,8 +259,16 @@ struct HttpServer::Impl
         auto done = std::make_shared<std::atomic<bool>>(false);
         std::lock_guard lock{workerMu};
         workers.push_back(Worker{std::thread([this, fd, request = std::move(request), done] {
-            auto const message = responseText(handle(request));
-            sendAll(fd, message.data(), message.size());
+            auto const response = handle(request);
+            if (response.stream)
+            {
+                sendStream(fd, response);
+            }
+            else
+            {
+                auto const message = responseText(response);
+                sendAll(fd, message.data(), message.size());
+            }
             ::close(fd);
             ::unlink(request.bodyPath.c_str());
             done->store(true);
@@ -290,6 +318,46 @@ struct HttpServer::Impl
             done->store(true);
         }),
             done});
+    }
+
+    // A streamed body (HttpResponse::stream) on a worker, chunked, the socket blocking there with a send timeout.
+    void startStreamWorker(int fd, HttpResponse response)
+    {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::lock_guard lock{workerMu};
+        workers.push_back(Worker{std::thread([fd, response = std::move(response), done] {
+            sendStream(fd, response);
+            ::close(fd);
+            done->store(true);
+        }),
+            done});
+    }
+
+    static void sendStream(int fd, HttpResponse const& response)
+    {
+        int const flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0)
+        {
+            ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+        }
+        timeval timeout{30, 0};
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        auto const head = streamHead(response);
+        bool ok = sendAll(fd, head.data(), head.size());
+        response.stream([&](char const* data, std::size_t size) {
+            if (!ok || size == 0)
+            {
+                return ok;
+            }
+            char line[24];
+            int const n = std::snprintf(line, sizeof(line), "%zx\r\n", size);
+            ok = sendAll(fd, line, static_cast<std::size_t>(n)) && sendAll(fd, data, size) && sendAll(fd, "\r\n", 2);
+            return ok;
+        });
+        if (ok)
+        {
+            sendAll(fd, "0\r\n\r\n", 5);
+        }
     }
 
     // Requests with a body file in progress: received or handled.
@@ -613,6 +681,13 @@ struct HttpServer::Impl
                     {
                         upgraded.push_back(job.fd);
                     }
+                    continue;
+                }
+                if (response.stream)
+                {
+                    // Owned by the worker from here, like a download.
+                    startStreamWorker(job.fd, std::move(response));
+                    handedOff.push_back(job.fd);
                     continue;
                 }
                 if (!response.filePath.empty())

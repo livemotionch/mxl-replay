@@ -106,25 +106,6 @@ Frame10 fromFloat(Yuv422 const& frame)
     return out;
 }
 
-// a = a·(1−phase) + b·phase in place, in 1/1024 steps (the compiler vectorises the integer loop;
-// the double version allocated a frame and ran one pixel at a time).
-void blendInto(Frame10& a, Frame10 const& b, double phase)
-{
-    auto const w = static_cast<std::uint32_t>(std::clamp(std::lround(phase * 1024.0), 0L, 1024L));
-    auto const blend = [w](std::vector<std::uint16_t>& left, std::vector<std::uint16_t> const& right) {
-        std::size_t const n = std::min(left.size(), right.size());
-        std::uint16_t* l = left.data();
-        std::uint16_t const* r = right.data();
-        for (std::size_t i = 0; i < n; ++i)
-        {
-            l[i] = static_cast<std::uint16_t>((l[i] * (1024u - w) + r[i] * w) >> 10);
-        }
-    };
-    blend(a.y, b.y);
-    blend(a.cb, b.cb);
-    blend(a.cr, b.cr);
-}
-
 // A UI preview `previewWidth` pixels wide, point-sampled from a v210 grain (no full-size 16-bit frame).
 Frame10 sampleV210(std::uint8_t const* v210, int width, int height, int previewWidth)
 {

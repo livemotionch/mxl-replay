@@ -108,6 +108,7 @@ COPY --from=build /usr/local/cuda/targets/x86_64-linux/lib/libnvjpeg.so* /usr/lo
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /src/build/mxl-replay /usr/local/bin/mxl-replay
+COPY --from=build /src/build/mxl-replay-worker /usr/local/bin/mxl-replay-worker
 COPY --from=build /src/build/mxl-replay-harness /usr/local/bin/mxl-replay-harness
 # The RIFE helper, ONNX Runtime and the model: only when built with ORT_VERSION (empty directories otherwise).
 COPY --from=build /opt/ort/lib/ /usr/local/lib/

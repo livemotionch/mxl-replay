@@ -1,6 +1,7 @@
 #include "media/v210.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace replay
@@ -157,5 +158,24 @@ void blendV210(std::uint8_t const* a, std::uint8_t const* b, std::uint8_t* out, 
         std::uint32_t const r = s0 | (s1 << 10) | (s2 << 20);
         std::memcpy(out + i * 4u, &r, 4);
     }
+}
+
+// a = a·(1−phase) + b·phase in place, in 1/1024 steps (the compiler vectorises the integer loop;
+// the double version allocated a frame and ran one pixel at a time).
+void blendInto(Frame10& a, Frame10 const& b, double phase)
+{
+    auto const w = static_cast<std::uint32_t>(std::clamp(std::lround(phase * 1024.0), 0L, 1024L));
+    auto const blend = [w](std::vector<std::uint16_t>& left, std::vector<std::uint16_t> const& right) {
+        std::size_t const n = std::min(left.size(), right.size());
+        std::uint16_t* l = left.data();
+        std::uint16_t const* r = right.data();
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            l[i] = static_cast<std::uint16_t>((l[i] * (1024u - w) + r[i] * w) >> 10);
+        }
+    };
+    blend(a.y, b.y);
+    blend(a.cb, b.cb);
+    blend(a.cr, b.cr);
 }
 } // namespace replay

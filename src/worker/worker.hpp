@@ -1,0 +1,118 @@
+#pragma once
+
+// mxl-replay-worker: runs RIFE clip renders for replays (docs/plans/remote-workers.md, phase 1;
+// docs/worker-protocol.md). The replay submits a job, uploads the source pictures and pulls the rendered ones; the
+// worker never connects anywhere. Export jobs are validated but not run yet (501, phase 2).
+
+#include "ops/httpserver.hpp"
+#include "ops/metrics.hpp"
+#include "worker/protocol.hpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace replay::worker
+{
+struct WorkerConfig
+{
+    int port = 8160;
+    // token → client name (WORKER_TOKENS=name:token,…).
+    std::map<std::string, std::string> tokens;
+    std::string scratchDir = "/data/worker";
+    int maxRenders = 1;
+    int maxExports = 1;
+    // No request for a job for this long cancels it and deletes its scratch (WORKER_LEASE_S).
+    std::int64_t leaseMs = 60000;
+    int keepFilesHours = 24;
+    std::string rifeHelper = "/usr/local/bin/mxl-replay-rife";
+    std::string rifeModel = "/usr/local/share/mxl-replay/rife.onnx";
+    // "blend": no helper, a CPU blend of A and B at the phase stands in for RIFE (tests, CI).
+    std::string fakeEngine;
+    int fakeDelayMs = 0;
+    // A results stream ends after this long without a new picture; the client asks again.
+    std::int64_t resultsIdleMs = 30000;
+};
+
+// The configuration from the environment (WORKER_*, REPLAY_RIFE_MODEL). Throws StartupError(78) when invalid.
+[[nodiscard]] WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& getenv);
+// "name:token,name:token" → token → name; false and `error` when malformed, a name or token repeats or is empty.
+[[nodiscard]] bool parseWorkerTokens(std::string const& text, std::map<std::string, std::string>& out, std::string& error);
+
+class Worker
+{
+public:
+    explicit Worker(WorkerConfig config);
+    ~Worker();
+    Worker(Worker const&) = delete;
+    Worker& operator=(Worker const&) = delete;
+
+    // Wipes the scratch directory and starts the job threads. Throws StartupError(75) when scratch is not usable.
+    void start();
+    // Also serves HTTP on config.port (0: any free port, see port()). Throws StartupError(75) when it cannot bind.
+    void listen();
+    [[nodiscard]] int port() const;
+    // Cancels every job, ends the streams, stops the server and the threads.
+    void stop();
+
+    // One request (the HTTP server calls this; tests call it directly). A results request answers with
+    // HttpResponse::stream set.
+    [[nodiscard]] HttpResponse handle(HttpRequest const& request);
+    // What HttpServer needs to write source uploads to files (POST /v1/jobs/{key}/sources).
+    [[nodiscard]] HttpBodyFiles bodyFiles();
+
+    [[nodiscard]] WorkerStatus status() const;
+    // Runs the lease check now (the lease thread does every 250 ms).
+    void expireLeases();
+
+private:
+    struct Job;
+    using Clock = std::chrono::steady_clock;
+
+    [[nodiscard]] std::string clientOf(HttpRequest const& request) const;
+    HttpResponse putJob(std::string const& client, std::string const& key, HttpRequest const& request);
+    HttpResponse postSources(std::shared_ptr<Job> const& job, HttpRequest const& request);
+    HttpResponse results(std::shared_ptr<Job> const& job, std::string const& query);
+    HttpResponse deleteJob(std::shared_ptr<Job> const& job);
+    std::shared_ptr<Job> findJob(std::string const& client, std::string const& key);
+
+    JobStatus statusOf(Job const& job) const;
+    void renew(Job& job);
+    void cancelLocked(Job& job, std::string const& why);
+    void removeLocked(std::shared_ptr<Job> const& job);
+    void runnerLoop();
+    std::shared_ptr<Job> nextJobLocked();
+    void runRender(std::shared_ptr<Job> const& job);
+    bool runRife(std::shared_ptr<Job> const& job, std::string& error);
+    bool runBlend(std::shared_ptr<Job> const& job, std::string& error);
+    void leaseLoop();
+    void collectTrash();
+
+    WorkerConfig config_;
+    std::vector<std::string> engines_;
+    std::string gpuName_;
+    std::int64_t gpuMemoryMb_ = 0;
+    Metrics metrics_;
+    HttpServer server_;
+
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    bool stopping_ = false;
+    bool started_ = false;
+    std::map<std::string, std::shared_ptr<Job>> jobs_;
+    std::uint64_t serial_ = 0;
+    std::string lastClient_;
+    int runningRenders_ = 0;
+    // Scratch directories to delete (on the lease thread, not on a request).
+    std::vector<std::string> trash_;
+    std::vector<std::thread> runners_;
+    std::thread leaseThread_;
+};
+} // namespace replay::worker

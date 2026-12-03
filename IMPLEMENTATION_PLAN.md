@@ -29,13 +29,14 @@ src/library       SQLite WAL catalog
 src/domain        MXL root scan, mirror rejection
 src/nmos          UUIDv5 ids; nmos-cpp node when REPLAY_WITH_NMOS=ON
 src/mxl           readers and writers when libmxl is found
+src/worker        render worker: protocol types (shared with the replay's client), mxl-replay-worker
 src/ops           HTTP, WebSocket, Prometheus text, preview plan and widgets, H.264 publisher, MediaMTX child
 src/app           recorder + playout engine, the operators' multiview composer
 web/              Vue 3 UI: one component per tab in web/src/components, shared state in store.js
 operator-ui/      Vue 3 + TypeScript operator screen at /operator (SPECIFICATION.md §8.2a), state in src/lib/store.ts
 ```
 
-`replay-core` is what the unit tests link. `mxl-replay` is the process.
+`replay-media` (utilities, picture codecs, HTTP server, metrics) is what `mxl-replay-worker` links; `replay-core` links it and is what the unit tests link. `mxl-replay` is the process.
 
 ## Deviations
 
@@ -154,6 +155,15 @@ Exit codes: 0, 75 (storage or unexpected failure), 78 (config, including a buffe
     - Restart fix (§5.3): the clips table has `render_state` (`TEXT NOT NULL DEFAULT ''`, added to an older catalog like `time_scale`). `runRender` creates the result clip with `rendering` and sets `done` (`Catalog::setRenderState`, only that column, so an edit during the render stays) after the last picture. `Engine::openBuffer` removes the clips still `rendering` (`Catalog::removeUnfinishedRenders`) before it protects the clips' ranges, and discards their library frames from the clip's IN (`unprotect`, `discardFrom`, as `fail()` does) unless another library clip reaches there; each is logged as `render_clip_removed`. Clips from before the column have an empty state and stay. A copy (`POST /clips/{id}/copy`) of a clip being rendered is a plain clip (empty state).
     - `parseDouble` now refuses NaN (`nan` passed the range check before), for every number key.
     - Not measured yet: the Phase 0 measurement on the Paperspace VM (late grains, `playout_seconds`, `preview_multiview_encode_seconds`, RIFE fps and the helper's CPU with a render and an export while two channels play). The RIFE stop/continue path needs the GPU image and is not covered by the CPU tests; the export's `pause` and `throttle` were checked by hand with the CPU binary (an export of 121 frames at 64×32p50 held for 2 s while a playlist played, then done; throttled to about 48 frames/s).
+67. **The render worker, phase 1** (`docs/plans/remote-workers.md`, the wire protocol as built in `docs/worker-protocol.md`). `mxl-replay-worker` (`src/worker/`) runs RIFE renders for replays. It links only `replay-media`, a new static library with the utilities, the picture codecs, the HTTP server and the metrics. `replay-core` links it too; nothing moved out of the replay except `blendInto`, which went from `engine.cpp` to `media/v210.{hpp,cpp}` so the worker's fake engine uses the same CPU blend. The protocol types (`src/worker/protocol.{hpp,cpp}`) depend only on `util/json` so the replay's client can share them. Where it differs from the plan:
+    - **Results are streamed with chunked transfer.** `HttpServer` had no streaming, so `HttpResponse::stream` was added: a producer on a thread of its own, sent chunked. It also works for body-file handlers. Each result is one record. An `End` record (kind 3, key = final state) closes a stream whose job ended. A stream without one ended after 30 s without a picture, and the client asks again.
+    - **The manifest is written once every source is there** (the plan's simpler choice), so a job waits in `waiting` until then.
+    - **`have_sources` is a count**, with `sources_total`, `results_total`, `start_index` and `next_index` added to the job status. `running` is added to the worker status, and `fake_engine` says when the fake engine is on.
+    - **Export jobs are validated and answer 501**, and `GET …/file` answers 501 (phase 2). `formats` is empty until then. The audio of an export is drafted as source records keyed `audio/<n>`.
+    - **`/livez` and `/metrics` need no token.** Every `/v1/…` request does. Another client's job answers 404.
+    - **`WORKER_TOKENS` is required** (exit 78 without it). `WORKER_SCRATCH_DIR` must be absolute and not `/`, because it is wiped at start. `WORKER_LEASE_S` is 5–86400.
+    - **The fake engine (`WORKER_FAKE_ENGINE=blend`) offers itself as `rife`**, so a replay drives it unchanged. `WORKER_FAKE_DELAY_MS` paces it for tests.
+    - **The helper runs at nice 10 with `PR_SET_PDEATHSIG`**, so it dies with the worker. `gpu.memory_mb` is 0: the worker does not link CUDA and reads the model name from the driver's procfs.
 
 ## Tests
 
