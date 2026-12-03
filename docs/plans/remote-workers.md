@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: proposal, not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11), not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the
@@ -384,8 +384,8 @@ Each phase can ship on its own. Unit tests run without a GPU or libmxl (AGENTS.m
     checks deployment and the UI's job states.
   - Paperspace: the worker as a second container on the same VM with a real RIFE render. Compare the fps and
     the bytes per picture (JPEG and VMX) against local, and check that plays-while-rendering looks the same.
-    True isolation needs a second GPU machine: a second Paperspace VM if available. Otherwise measure only the
-    protocol overhead in phase 1, and isolation in phase 2.
+    True isolation is measured on a second GPU machine (§11) once it is available; until then phase 1
+    measures only the protocol overhead.
 
 **Phase 2: remote exports.**
 
@@ -402,22 +402,22 @@ Each phase can ship on its own. Unit tests run without a GPU or libmxl (AGENTS.m
 **Phase 3: stack and UI.**
 
 - Contents: the "Where" choice, badges and the worker health strip in `ui-services/replay`, the same-host
-  picker (`x-instance-of`), Review warnings, the entry point's bearer route for cross-site workers, and docs
-  (`docs/replay.md`, the installer).
-- Tests: the UI dev harness with the mock workers, then mxl-test with a worker instance; a cross-site check
-  from mxl-test's replay to a worker on Paperspace through the entry point.
+  picker (`x-instance-of`), Review warnings, and docs (`docs/replay.md`, the installer).
+- Tests: the UI dev harness with the mock workers, then mxl-test with a worker instance.
 
 **Phase 4: scale and polish (as needed).**
 
 - Contents: several workers per replay with scheduling and the deferred-append of §5.4, the content-hash
-  cache, a persisted queue resumed after a replay restart, DIS and NVOF on workers, and an MPS experiment.
+  cache, a persisted queue resumed after a replay restart, DIS and NVOF on workers, an MPS experiment, and
+  (only if a cloud worker is ever wanted, §11) the entry point's bearer route for cross-site workers.
 
-## 11. Open questions for the user
+## 11. Decisions
 
-1. **The default for `REPLAY_LOCAL_JOBS`.** `fallback` keeps renders working when the worker is down, but then
-   they load the live box. `never` protects the outputs but leaves renders waiting. I propose `fallback` by
-   default and `never` recommended for shows that have a worker.
-2. **The test hardware for real isolation.** A second Paperspace GPU VM, or a second GPU in one machine. Phase 1
-   can be built and tested without it.
-3. **The cross-site worker in the cloud.** Is it needed soon? If so, the entry point's bearer route moves
-   into phase 1.
+1. **`REPLAY_LOCAL_JOBS` defaults to `fallback`.** Renders keep working when the worker is down. `never` is
+   recommended for shows that have a worker.
+2. **Real isolation is tested on separate hardware**: a second GPU machine. Phase 1 is built and tested without
+   it (fake engine, worker container on the same VM); the isolation measurements come when that hardware is
+   there.
+3. **No cloud worker for now.** Exports need too much bandwidth over an uplink. Workers run on the same LAN or
+   the same host. The entry point's bearer route for cross-site workers moves from phase 3 to phase 4, and
+   phase 3 has no cross-site check.
