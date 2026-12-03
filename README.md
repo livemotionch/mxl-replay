@@ -240,10 +240,11 @@ or `dis` (the preset, default `quality`), both bidirectional. One job runs at a 
   `progress`, `frames_done`, `frames_total`, `fps`, `result_clip_id`, `error`
 - `DELETE /api/v1/renders/{id}` → 204; cancels a queued or running job
 
-With `REPLAY_WORKERS`, RIFE renders run on a render worker (`mxl-replay-worker`, docs/worker-protocol.md):
+With `REPLAY_WORKERS`, RIFE renders and clip exports run on a render worker (`mxl-replay-worker`,
+docs/worker-protocol.md):
 
 - `POST /api/v1/clips/{id}/render` and `…/exports` take `"where": "auto" | "local" | "<worker name>"` (default `auto`;
-  an unknown name is 400). Exports still run here.
+  an unknown name is 400).
 - Jobs show `where` (`"local"`, the worker's name, or `null` while queued), `worker` (name or `null`) and `phase`
   (`queued`, `sending`, `rendering`, `encoding`, `fetching`, `done`, `failed`, `cancelled`).
 - `GET /api/v1/workers` → `[{name, url, state, protocol, version, gpu, queue: {renders, exports}, last_seen_ns, error}]`,

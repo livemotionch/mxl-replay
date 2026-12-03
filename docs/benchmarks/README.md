@@ -266,3 +266,75 @@ two threads.
 - Not measured yet: the pipeline's CPU use (its decode and encode run on the CPU, unlike the nvJPEG path's 0.12
   core), the equivalence against the old helper, and the on-air `pause`/`resume` of deviation 72. To do on the
   GPU VM.
+
+## Lab run 2026-12-03: render and export workers on the GPU
+
+Paperspace A4000 (16 GB), 8 vCPU (Xeon Gold 5315Y, AVX-512), driver 580.196.07; branch `t3/workers-gpu-verify` (the
+workers, 66–72, and the `--serve` helper), image built with the unchanged `docker/Dockerfile`
+(`ORT_VERSION=1.23.2`, `RUNTIME_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04`, TensorRT 10.16). One replay
+(`1080p25`, one synthetic camera, 2 channels, no NMOS) and one `mxl-replay-worker` container with real RIFE on the
+**same VM and GPU**: these numbers show the protocol's overhead, not isolation. **The VM was shared**: the stack's own
+replay (2 channels with live interpolation, the preview, its RIFE helper), another session's builds and unit tests ran
+at the same time, so the GPU was 30–45 % busy before any job of ours and the load average was 8–25 (given per row).
+The source: 4 s of 1080p25 H.264 with audio (100 frames, uploaded), stored as JPEG q92 (≈242 KB a picture).
+
+**The RIFE helper alone** (`mxl-replay-rife --serve --provider auto --cache … --warm 1920x1080`): `ready tensorrt`
+after 123 s on an empty cache (117 s building the FP16 engine), 0.8 s with the engine cached. 150 in-betweens in
+10.6 s (14.1 a second; GPU 31–42 % busy with the stack, load 5–9), the same with a 3 s `pause` in the middle (one
+picture in flight finished after the pause, none during it), a `cancel` while paused ended the render at once.
+`quality 80` gave q≈80 tables (and stays for later renders); `--manifest` one-shot: 40 pictures, exit 0.
+
+**Renders at 1080p, `rife`, both engines cached** (the result clip's in-betweens; the helper's CPU from `/proc`):
+
+| Speed | Where | In-betweens | Seconds | In-betweens/s | Output pictures/s | Helper CPU | GPU busy (mean) | Load |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.1 | worker | 891 | 26.9 / 27.1 | 33.1 / 32.9 | 36.8 / 36.6 | 1.23 / 1.19 cores | 85 / 88 % | 14.8 / 14.6 |
+| 0.1 | here | 891 | 25.9 / 25.6 | 34.4 / 34.8 | 38.2 / 38.7 | 1.13 / 1.27 cores | 83 / 84 % | 14.0 / 13.5 |
+| 0.25 | worker | 297 | 10.8 | 27.5 | 36.7 | – | 90–100 % | 10–11 |
+
+- The worker is about 5 % slower than here on the same box: the upload of the sources, the results stream and the
+  JPEG of every result travelling once more. A render's traffic: 24.2 MB up (each of the 100 sources once,
+  ≈242 KB) and 72.9 MB down (246 KB an in-between) for a 0.25 render; at ~33 in-betweens/s that is ≈8 MB/s down.
+- **First render on a new worker or replay** builds the TensorRT engine for the size: 190 s on the worker and
+  140 s on the replay here (the GPU 100 % busy meanwhile, with the stack's live work on it: build the engine before
+  a show, e.g. one short render). The job shows `rendering` with 1 picture meanwhile.
+- **Plays while it renders:** the 0.25 result played on channel 1 from its first picture; the head (frames done) stayed
+  ahead of the played frame all the way (46/0, 138/52, 274/154, 397/256).
+- **Remote against local:** the stored frames of the result are bit-identical, the in-betweens 56.6 dB mean PSNR
+  (53.3 min): the worker and the replay each build their own TensorRT FP16 engine. A worker `SIGKILL`ed at 278 of 991
+  pictures and started again: retries 1 s, 4 s, 15 s, resubmitted with `start_index` 250, done; the result clip's
+  ProRes export is byte-identical to that of an undisturbed render. The worker removed at 300 of 991:
+  `render_worker_lost` at head 285, the rest rendered here (`runLocalRife(head)`), 991 pictures, the first 317
+  identical to the undisturbed render and the rest 57.7 dB. With `REPLAY_LOCAL_JOBS=never` and the worker down the
+  render stayed `queued` (no helper started here) and ran on the worker when it came back.
+
+**Exports** (the source clip, 100 frames with audio, and a rendered clip of 991 frames without; `job fps` as the
+export reports it, wall from the request to `done`, including the download):
+
+| Clip | Format | Where | Frames/s | Notes |
+| --- | --- | --- | --- | --- |
+| 991 frames | MP4 (NVENC) | worker | 148 / 153 | load 9–10, GPU 10–16 % |
+| 991 frames | MP4 (NVENC) | here | 180 / 208 | |
+| 991 frames | ProRes 422 HQ | worker | 48 / 41 | load 9–18 |
+| 991 frames | ProRes 422 HQ | here | 66 / 66 | load 13–21 |
+| 100 frames, audio | MP4 (NVENC) | worker / here | 58 / 79 | |
+| 100 frames, audio | ProRes | worker / here | 27 / 38 | |
+| 100 frames at 0.3 (331, GPU blend) | MP4 / ProRes | worker | 66 / 28 (wall) | here 61 / 38 |
+
+- **Every remote export was byte-identical to the local one** (MP4 with NVENC too, the 0.3 exports with the GPU blend,
+  audio included); the frame counts and the SHA-256 of the download matched, the sidecar named the worker, no `.part`
+  was left and the worker's scratch was empty afterwards.
+- On one box the worker is slower for exports (ProRes about 30 %): both encode on the same 8 vCPU, and the remote
+  export moves every source up (≈245 KB a frame, 971 MB for four exports of 991 frames) and the file down (1.87 GB for
+  the same four, which is the files exactly). On separate hardware the encode moves off the replay's CPU, which is the
+  point.
+
+**Phase 0 with the real helper** (`REPLAY_WORKERS` unset; a local 0.1 render while channel 2 plays a looped playlist):
+
+| Check | Result |
+| --- | --- |
+| `REPLAY_JOBS_ON_AIR=pause` | `held: on_air` at once; 4 pictures in flight finished, then none in 4 s; the helper idle on the GPU (`nvidia-smi pmon`: `-`); went on after stop, 991/991; `jobs_held_seconds_total` 13.4 s |
+| `throttle`, `REPLAY_RENDER_MAX_FPS=4` | 3.91 output pictures/s over 12 s while the channel played, 31.7/s after stop |
+| Cancel while held | ended at once (`render_failed cancelled`); the next render on the same kept helper 397/397 |
+| Upload while held | 409 after 5.1 s |
+| The helper | nice 10, I/O best-effort 7; holds no socket of the replay's (none of its listening sockets, with NMOS on too); gone 2 s after `kill -9` of the replay; with `REPLAY_WORKERS` not started at the replay's start, and started with the first local render (a fallback) |

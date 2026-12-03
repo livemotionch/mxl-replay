@@ -1262,7 +1262,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 speed = 0;
             }
-            // where: auto | local | a worker's name (docs/plans/remote-workers.md §3). Exports run here for now.
+            // where: auto | local | a worker's name (docs/plans/remote-workers.md §3; on a worker since phase 2).
             std::string where = "auto";
             fields.string("where", where);
             if (!fields.error().empty())
