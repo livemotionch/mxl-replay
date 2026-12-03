@@ -206,3 +206,40 @@ The whole process ran without MXL. Every camera recorded real 1080p50 pictures a
 
 - Slow motion on the CPU now keeps up with 8 channels on 4 cameras and takes about a quarter less CPU. Before, 4 channels fell behind, and the 8-channel run that kept up had 17.6 ms renders, close to the limit.
 - Playout at 1× is unchanged. It takes the same path, and the few resyncs at 12 cameras and 8 channels occur before and after.
+
+## Lab run 2026-12-03: RIFE colour conversion on the GPU
+
+`mxl-replay-rife` (RIFE v4.26, vs-mlrt `rife_v2` ONNX, ONNX Runtime 1.23.2 with the CUDA execution provider) on the
+Paperspace RTX A4000 (driver 580.196.07, 8 vCPU Xeon Gold 5315Y), in the replay's runtime image. Sources: 60
+consecutive 1080p JPEGs written by the replay's encoder (4:2:2, quality 92, ~270 kB). The manifest renders 177
+in-betweens, 3 per pair (phases 0.25, 0.5, 0.75), as a 25 % render does. Old is the CPU path, the same code as
+before (`--cpu`), and the helper from the `1.8.7-lm.3-slowmo` image as a check. New is the GPU path: nvJPEG
+decode, CUDA kernels for 4:2:2 ↔ RGB float, ORT input and output in device memory (`IoBinding`, on the helper's
+stream), nvJPEG encode. CPU is the process's user + system time (bash `time`). The fixed cost of a run (ORT
+session, cuDNN algorithm search) came from a one-picture run and is subtracted for the per-picture figures. A
+replay with its preview ran on the VM at the same time, about 0.8 of a core and 7 % of the GPU.
+
+| Path | Pictures/s (2 runs) | CPU per picture | Helper CPU while rendering |
+| --- | --- | --- | --- |
+| Old helper (image) | 7.08 | 140 ms | 1.0 core |
+| CPU path (`--cpu`) | 7.02, 7.05 | 141 ms | 0.99 cores |
+| GPU path | 13.87, 13.59 | 8.8 ms | 0.12 cores |
+
+- The CPU path ran one thing at a time: two libjpeg decodes, the per-pixel `toRgb` (6.2 M floats per pair), the
+  copy of the output to the host, `fromRgb` and a libjpeg encode, while the GPU waited. That was about half of
+  every picture's time. Now the model is almost all of it, so renders are twice as fast, not a little faster
+  as the plan expected.
+- Either path has a fixed cost per run: about 1 s of CPU, and the first picture takes 0.4–0.6 s (cuDNN's
+  algorithm search).
+- Equivalence, from the same sources, 60 in-betweens:
+  - The kernels alone match the CPU code. Fed the same CPU-decoded planes, `toRgb` differs by at most
+    1.2e-7 (one float ULP). Fed the same model output, `fromRgb` differs by 1 LSB in 0–8 of 4.1 M samples per
+    picture.
+  - The whole path's 8-bit planes before the encode (`--raw`), GPU against CPU: PSNR 64.5 dB (worst picture
+    63.2 dB), 97.7 % of the samples equal, 2.3 % ±1, 0.0003 % more than 3 (the largest 22). The decoders cause
+    this, not the conversion: nvJPEG and libjpeg-turbo decode the same sources 64.1 dB apart in RGB (at most
+    3.3/255), and RIFE carries that into its output. Two runs of the same path differ by at most 1 (85.7 dB).
+  - The stored JPEGs (nvJPEG against libjpeg-turbo encode), decoded: 55.8–57.2 dB, mean 56.8 dB, over 177
+    pictures. Same layout (4:2:2, 2×1 sampling), 272 kB against 276 kB a picture.
+- Fallback: a manifest with VMX pairs and a JPEG pair rendered the VMX pairs on the CPU and the JPEG pair on
+  the GPU, with one log line (`converting on the CPU from … (VMX pictures)`).

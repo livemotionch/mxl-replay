@@ -237,7 +237,9 @@ or `dis` (the preset, default `quality`), both bidirectional. One job runs at a 
 RIFE needs the image built with `--build-arg ORT_VERSION=1.23.2 --build-arg
 RUNTIME_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (ONNX Runtime's CUDA provider needs cuDNN 9 and
 cuBLAS; the model comes from vs-mlrt's `rife_v4.26` export). Measured on an RTX A4000, a 3 s 1080p25 clip
-at 25 % (301 pictures): NVOF 8 s, DIS quality 29 s, RIFE 32 s.
+at 25 % (301 pictures): NVOF 8 s, DIS quality 29 s, RIFE 32 s. Since then the helper keeps JPEG pictures on the
+GPU from decode to encode (nvJPEG, CUDA colour conversion, ONNX Runtime on device memory): about 14 instead of 7
+pictures/s at 1080p and a tenth of a core instead of one (docs/benchmarks). VMX pictures still convert on the CPU.
 
 ## Multiview
 
