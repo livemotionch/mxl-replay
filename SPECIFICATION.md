@@ -747,14 +747,15 @@ here as before.
   nor an export format);
   `protocol`, `version`, `gpu`, `last_seen_ns` (TAI) and `error` are `null` when unknown. Polled every 5 s. The
   status carries the same array as `workers` and `"local_jobs": "fallback" | "never"`.
-- A remote render's job key is `<NMOS node id>.<render id>`. The replay picks the frames, makes the result clip and
+- A remote render's job key is `<NMOS node id>.<boot nonce>.<render id>`; the nonce is random hex made at each start,
+  so a job of this run never meets a job an earlier run left on a worker with the same id. The replay picks the frames, makes the result clip and
   pushes the stored pictures itself; only the in-betweens' sources go up (`REPLAY_WORKER_MAX_MBPS`) and the
   in-betweens come back, in order, so the clip plays while it renders as before. A network error, a timeout, 502 or
   503 is retried after 1 s, 4 s and 15 s; 401, 409 and a worker's `failed` are not. A worker that restarted (404)
   gets the job again from the render head (`start_index`) with only the sources that rest needs. When the retries
   run out the render continues from the render head on the next usable worker, else here (`fallback`), else it
   fails and its clip is removed. The on-air policy (`REPLAY_JOBS_ON_AIR`) applies to local work only.
-- A remote export's job key is `<NMOS node id>.<export id>`. The replay decides each output frame as a local export
+- A remote export's job key is `<NMOS node id>.<boot nonce>.<export id>`. The replay decides each output frame as a local export
   does (the stored frame A, and B with the phase where it blends) and sends each picture once, keyed
   `<camera>:<tai>`, and each frame's audio (`audio/<n>`; empty: silence) when the clip's audio is kept, with
   `REPLAY_JPEG_QUALITY`, `REPLAY_CODEC` and `allow_gpu` as here; the worker blends, encodes and muxes, so the file

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixes to the render and export workers (IMPLEMENTATION_PLAN.md deviation 71):
+  - The worker refuses an export spec whose frame rate is outside 1–1000 frames/s (each term up to 1 000 000) or whose `audio_channels` is outside 1–16; a tiny frame rate made it allocate gigabytes of silence and abort. A job that throws now fails with the message instead of ending the process. A render spec with `codec` other than `jpeg` is 400 (the RIFE helper writes JPEG).
+  - Job keys on a worker are `<node>.<boot nonce>.<job id>`, so `render-1` after a replay restart is not refused (409) by a worker still holding the last run's `render-1`.
+  - A job's lease does not run out while its results stream is open or a source upload is being stored (`WORKER_LEASE_S` under 30 s expired queued jobs).
+  - Sockets, body files and the RIFE helper's pipe are close-on-exec, so the helpers inherit no sockets or other jobs' pipes. The replay's local RIFE helper dies with the replay (`PR_SET_PDEATHSIG` `SIGKILL`), also while stopped by the on-air policy.
+  - A worker job's scratch is `jobs/<key>~<serial>`: the late cleanup of a removed job no longer deletes a new job's files with the same key.
+  - The worker refuses a JSON body over 64 MiB (413) or without a valid token (401) from its headers, without holding it; the frame-record decoder no longer reserves a field's declared length up front.
+  - The replay removes stale `<storage>/exports/*.part` at start, and starts a download over when a 206's `Content-Range` does not continue the part.
+  - An upload that waits more than 5 s for a render held by `REPLAY_JOBS_ON_AIR` answers 409 ("try again") instead of waiting as long as a channel plays.
 - Clip exports on a worker (docs/plans/remote-workers.md, phase 2, the replay's side; IMPLEMENTATION_PLAN.md deviation 70). With `REPLAY_WORKERS` set, `POST /api/v1/clips/{id}/exports` runs where `where` says (`auto` by default) on a worker that lists the format and has export slots, else here as `REPLAY_LOCAL_JOBS` says.
   - The replay picks each output frame as a local export does and sends each picture once and each frame's audio (or silence); the worker blends, encodes and muxes with the same `REPLAY_JPEG_QUALITY`, `REPLAY_CODEC` and encoder choice, so an x264 export on a worker is byte for byte the local one.
   - Jobs show `phase` `sending`, `encoding` (with `frames_done` from the worker) and `fetching`, `where` and `worker`.

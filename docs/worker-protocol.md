@@ -18,7 +18,7 @@ NMOS.
 | `WORKER_SCRATCH_DIR` | `/data/worker` | Sources, results, upload bodies. **Wiped at start.** Must be absolute and not `/`. |
 | `WORKER_MAX_RENDERS` | 1 | Renders at once (1–16) |
 | `WORKER_MAX_EXPORTS` | 1 | Exports at once (0–16). 0 offers no export format. |
-| `WORKER_LEASE_S` | 60 | A job with no request for this long is cancelled and its scratch deleted (5–86400) |
+| `WORKER_LEASE_S` | 60 | A job with no request for this long (and no open results stream or source upload being stored) is cancelled and its scratch deleted (5–86400) |
 | `WORKER_KEEP_FILES_H` | 24 | A finished export's file is kept this long after the job ended, whatever its lease (1–720) |
 | `REPLAY_RIFE_MODEL` | `/usr/local/share/mxl-replay/rife.onnx` | As in the replay. The helper is `/usr/local/bin/mxl-replay-rife`. |
 | `WORKER_FAKE_ENGINE` | empty | `blend`: no helper. A CPU blend of A and B at the phase stands in for RIFE, so CI and GPU-less hosts can run it. |
@@ -38,6 +38,19 @@ Every `/v1/…` request carries `Authorization: Bearer <token>`. A missing or un
 constant time. A job belongs to the client that created it: another client gets 404 for it, and 409 if it tries
 to create the same key. `/livez` and `/metrics` need no token.
 
+A body is checked from its headers before it is read: a source upload (written to a file as it arrives) needs a
+valid token and an existing job of that client (401, 404); any other `/v1/…` body (a job spec) needs a valid token
+(401) and may have at most 64 MiB (`kMaxJsonBody`, 413). A refused body is read and dropped, or not sent at all after
+`Expect: 100-continue`; it is never held in memory.
+
+## Job keys
+
+`[A-Za-z0-9._-]`, 1–200 bytes, not starting with `.` and without `..` (`validJobKey`). The worker does not
+interpret them. The replay uses `<NMOS node id>.<boot nonce>.<job id>`: the node id is stable across restarts, the
+nonce (16 hex digits) is random at each start of the replay, and job ids (`render-1`, `export-3`) start again after a
+restart. So a job of a new run never meets a job an earlier run left on the worker (which would answer 409, another
+spec), while every resubmission within a run uses the same key and stays idempotent.
+
 ## Endpoints
 
 Errors are `{"error": "…"}`.
@@ -45,7 +58,7 @@ Errors are `{"error": "…"}`.
 | Method and path | Answer |
 | --- | --- |
 | `GET /v1/status` | The worker status below |
-| `PUT /v1/jobs/{key}` | Body `{"kind": "render" \| "export", "spec": {…}}`. 201 and the job status when created. 200 and the existing status for the same client and an equal spec. 409 for another spec or client. 400 for an invalid spec, an engine, format or codec the worker lacks, or an invalid key. 503 while stopping. |
+| `PUT /v1/jobs/{key}` | Body `{"kind": "render" \| "export", "spec": {…}}`. 201 and the job status when created. 200 and the existing status for the same client and an equal spec. 409 for another spec or client. 400 for an invalid spec, an engine, format or codec the worker lacks (a render's codec other than `jpeg`), or an invalid key. 413 for a body over 64 MiB. 503 while stopping. |
 | `GET /v1/jobs/{key}` | The job status |
 | `GET /v1/jobs/{key}/missing` | `{"missing": ["<source key>", …]}`: the sources not uploaded yet, in order of need |
 | `POST /v1/jobs/{key}/sources` | A framed body of `Source` records (below). 200 and the job status. Several calls are fine. A source sent twice is stored once. Each record is stored as it is read, so after an error (400: a key the job does not need, an empty picture, an export's picture with audio or audio record with a picture, audio that is not whole float32 sample frames, a malformed or truncated body) the records before it are kept and `missing` shows the rest. The body goes to a file in the scratch directory as it arrives (`HttpBodyFiles`), and the token and the job are checked before it is read. |
@@ -55,8 +68,10 @@ Errors are `{"error": "…"}`.
 | `GET /livez` | `ok` |
 | `GET /metrics` | Prometheus text: `mxl_replay_worker_jobs_submitted_total{kind}`, `…_jobs_total{kind,result}`, `…_pictures_total{engine}`, `…_frames_total{format}` (exports), `…_bytes_total{direction}`, `…_leases_expired_total`, `…_files_expired_total`, `…_unauthorized_total`, and the gauges `…_queue{kind}`, `…_running{kind}`, `…_slots{kind}`, `…_accepting` |
 
-**Leases.** Every request for a job renews its lease (`WORKER_LEASE_S`). A results stream renews it with every
-picture it sends. When the lease runs out, the job is cancelled and removed, and its scratch is deleted. A done
+**Leases.** Every request for a job renews its lease (`WORKER_LEASE_S`). While a results stream for the job is open,
+or a source upload's body is being stored, the lease does not run out, and it starts again when that request ends: a
+stream may wait up to 30 s for a picture (a queued job), longer than a short lease. The arrival of an upload's body
+before its handler runs is not counted; its headers renewed the lease. When the lease runs out, the job is cancelled and removed, and its scratch is deleted. A done
 render the replay does not delete goes the same way. **A done export does not:** its file is kept until
 `file_expires_ns` (`WORKER_KEEP_FILES_H` after the job ended), so a replay that could not download it (no free space,
 a restart) can come back for it. Then the job and the file are deleted. The lease only cancels jobs that are not
@@ -97,8 +112,10 @@ one served last, and that client's oldest job.
   `s-<sha1 of the key>.pic`. `phase` is in (0, 1).
 - `start_index`: only items with `index >= start_index` are rendered, and only their sources are needed. This is
   how a render continues on a new worker from the replay's render head.
-- `quality` (1–100) and `codec` (`jpeg` or `vmx`) default to 92 and `jpeg`. The RIFE helper always writes JPEG at
-  `quality`, as it does in the replay. The fake engine honours `codec`.
+- `quality` (1–100) and `codec` default to 92 and `jpeg`. The spec's syntax allows `codec` `vmx`, but the worker
+  answers 400 for it: the RIFE helper always writes JPEG at `quality`, as it does in the replay, and the replay
+  always sends `jpeg`.
+- `width` and `height`: 2–16384, the width even.
 - Two specs are equal when every field and item is equal. Phases compare as doubles, which is safe because they are
   written in the shortest form that reads back exactly.
 
@@ -112,6 +129,9 @@ one served last, and that client's oldest job.
 
 - `format`, `width`, `height`, `fps_num`, `fps_den`, `audio_channels` and `allow_gpu` are
   `ClipExporter::Options`. `allow_gpu` false never uses NVENC (the replay's `REPLAY_PREVIEW_ENCODER=x264`).
+- Bounds (400 otherwise): `width` and `height` 2–16384 with an even width; `fps_num / fps_den` 1–1000 frames a
+  second with each term 1–1 000 000 (`60000/1001` is fine); `audio_channels` 1–16 (the replay's
+  `REPLAY_AUDIO_CHANNELS`, default 2); `quality` 1–100.
 - `frames`: the output frames in order. `a` alone is that stored picture as it is. With `b` and `phase` (both or
   neither, phase in [0, 1]) the worker applies `blendPick(phase)` (`media/picture.hpp`), the rule of
   `Engine::runExport`: phase ≤ 0.02 is A, phase ≥ 0.98 is B, anything between is A and B blended at the phase. A blend
@@ -151,7 +171,7 @@ audio, else the stored picture of that key.
 ### Job status
 
 ```json
-{"key":"<node>.render-12","kind":"render","state":"running","phase":"rendering","progress":0.25,
+{"key":"<node>.<boot nonce>.render-12","kind":"render","state":"running","phase":"rendering","progress":0.25,
  "have_sources":3,"sources_total":3,"results_ready":2,"results_total":8,"start_index":0,"next_index":2,
  "error":null,"lease_expires_ns":1764000000123456789,"file_bytes":0,"file_sha256":null,"encoder":null,
  "file_expires_ns":0}
@@ -161,7 +181,8 @@ audio, else the stored picture of that key.
   - `waiting`: sources missing.
   - `queued`: every source is there, waiting for a slot.
   - `running`.
-  - `done`, `failed` (with `error`), `cancelled`.
+  - `done`, `failed` (with `error`), `cancelled`. A job whose engine throws (an allocation that fails, an encoder
+    error) is `failed` with the exception's message; the worker goes on.
 - `phase`: `sources`, `queued`, `rendering` or `done`.
 - `results_ready` and `results_total` count the items rendered, from `start_index`. `progress` is their ratio.
   For an export they count the frames encoded and the frames, `phase` is `encoding` while it runs, `start_index`
@@ -189,7 +210,8 @@ u32 kind | u32 key length | key | u64 picture bytes | picture | u32 audio bytes 
 
 Audio is interleaved float32 (`audioToBytes`, `audioFromBytes`). `FrameRecordDecoder` takes the bytes in pieces of
 any size and returns each record when it is complete. It fails on an unknown kind or a field over its limit (key
-1 KiB, picture 256 MiB, audio 64 MiB). `atBoundary()` tells whether a body ended between records.
+1 KiB, picture 256 MiB, audio 64 MiB). It does not reserve a field's length from its header: the buffers grow as the
+bytes arrive, so a header alone allocates nothing. `atBoundary()` tells whether a body ended between records.
 
 ## Results streaming
 
@@ -231,8 +253,12 @@ Digest: sha-256=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
   `Content-Range: bytes */size`. Several ranges or a header it does not understand get the whole file (200).
 - The file never changes once it is there, so a resumed download needs no `If-Range`.
 - Before it is `done`: 409. After `DELETE` or `file_expires_ns`: 404.
-- The worker writes `<scratch>/jobs/<key>/<key>.<mp4|mov>` (as `.part` until `finish()`), computes its SHA-256 and
-  deletes the job's sources before the job turns `done`.
+- The worker writes `<scratch>/jobs/<key>~<n>/<key>.<mp4|mov>` (as `.part` until `finish()`), computes its SHA-256
+  and deletes the job's sources before the job turns `done`. `<n>` is the job's serial on this worker, so a job
+  removed earlier with the same key, whose scratch is deleted later, never shares the directory.
+- The replay downloads to `<storage>/exports/<id>.<ext>.part`. On a 206 it checks that `Content-Range` starts at the
+  part's size; otherwise it drops the part and fetches the file from byte 0. It removes every `.part` there at start
+  (exports are not resumed across a restart).
 
 ## Not built yet
 

@@ -211,7 +211,9 @@ HTTP/1.1, JSON for control, a framed binary body for pictures. Every request car
 | `DELETE /v1/jobs/{key}` | Cancels the job (SIGTERM to the helper) and deletes its scratch and file |
 
 - **The job key** is `<replay node id>.<job id>`, for example `3f2a….render-12`. The node id is the replay's
-  NMOS-seeded UUID, which is stable across restarts. The key is the idempotency key.
+  NMOS-seeded UUID, which is stable across restarts. The key is the idempotency key. *As built* (IMPLEMENTATION_PLAN.md
+  deviation 71) the key also carries a nonce of the replay's run, `<node id>.<boot nonce>.<job id>`: job ids start
+  again after a restart, and a worker still holding the old run's `render-1` answered the new one 409.
 - **Render spec:** `{engine, quality, codec, width, height, items: [{index, a, b, phase}], start_index}`. `a`
   and `b` are source keys and `index` is the in-between's place (`order[i]`).
 - **Export spec:** `{format, width, height, fps_num, fps_den, audio_channels, allow_gpu, frames: [{a, b?,
