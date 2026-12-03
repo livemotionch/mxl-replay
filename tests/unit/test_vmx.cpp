@@ -5,12 +5,15 @@
 #include "media/picture.hpp"
 #include "media/v210.hpp"
 #include "media/vmx.hpp"
+#include "util/sha256.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace replay;
@@ -191,4 +194,117 @@ TEST_CASE("VMX pictures: 10-bit round trip, v210, previews, and a buffer that ho
     auto odd = vmx;
     odd[4] = 63; // width 63: odd
     CHECK_FALSE(decodePicture422(odd.data(), odd.size(), decoded));
+}
+
+TEST_CASE("VMX: a picture coded like another is the same bytes whatever the thread coded before")
+{
+    if (!vmxAvailable())
+    {
+        MESSAGE("VMX is not available on this CPU: skipped");
+        return;
+    }
+    auto const picture = testPicture(64, 32);
+    PictureSettings settings;
+    settings.codec = PictureCodec::Vmx;
+    // The stream encoder's rate control: a small picture is under the profile's target, so each
+    // picture is coded at a higher quality than the last, up to libvmx's maximum (98).
+    // On a thread of its own: this thread's encoder may have coded 64 × 32 pictures in other tests.
+    std::vector<int> qualities;
+    std::vector<std::vector<std::uint8_t>> likes;
+    std::thread([&] {
+        for (int i = 0; i < 16; ++i)
+        {
+            auto const stream = encodePicture422(picture, settings);
+            int quality = 0;
+            int dcShift = -1;
+            CHECK(vmxPictureCoding(stream.data(), stream.size(), quality, dcShift));
+            CHECK(dcShift == 0); // HQ
+            qualities.push_back(quality);
+            // Coded like each stream picture: its quality, and the same bytes as that picture.
+            auto const like = encodeVmx422Like(picture, stream.data(), stream.size(), settings.vmx);
+            CHECK(like == stream);
+            likes.push_back(like);
+        }
+    }).join();
+    REQUIRE(qualities.size() == 16);
+    CHECK(qualities.front() == 80);
+    CHECK(qualities.back() == 98);
+    CHECK(std::is_sorted(qualities.begin(), qualities.end()));
+    // On another thread, whose stream encoder is at another quality: the same bytes again.
+    std::vector<std::vector<std::uint8_t>> fresh;
+    std::thread([&] {
+        for (int i = 0; i < 5; ++i)
+        {
+            (void)encodePicture422(picture, settings);
+        }
+        for (auto const& like : likes)
+        {
+            fresh.push_back(encodeVmx422Like(picture, like.data(), like.size(), settings.vmx));
+        }
+    }).join();
+    CHECK(fresh == likes);
+
+    // A DC shift (SQ) comes from the picture too, and settings.quality when it is not VMX.
+    PictureSettings sq = settings;
+    sq.vmx.profile = parseVmxProfile("sq");
+    sq.vmx.quality = 70;
+    auto const sqPicture = encodePicture422(picture, sq);
+    int quality = 0;
+    int dcShift = 0;
+    REQUIRE(vmxPictureCoding(sqPicture.data(), sqPicture.size(), quality, dcShift));
+    CHECK(dcShift == 3);
+    CHECK(encodeVmx422Like(picture, sqPicture.data(), sqPicture.size(), settings.vmx) == sqPicture);
+    auto const jpeg = encodeJpeg422(picture, 90);
+    CHECK_FALSE(vmxPictureCoding(jpeg.data(), jpeg.size(), quality, dcShift));
+    auto const fixed = encodeVmx422Like(picture, jpeg.data(), jpeg.size(), sq.vmx);
+    REQUIRE(vmxPictureCoding(fixed.data(), fixed.size(), quality, dcShift));
+    CHECK(fixed == sqPicture);
+    // Without VMX and without settings.quality: where a fresh encoder of the profile starts (HQ: 80).
+    auto const start = encodeVmx422Like(picture, jpeg.data(), jpeg.size(), settings.vmx);
+    REQUIRE(vmxPictureCoding(start.data(), start.size(), quality, dcShift));
+    CHECK(quality == 80);
+    CHECK(start == likes.front());
+}
+
+TEST_CASE("VMX: a fixed-quality picture is the same bytes on every CPU and with any libvmx thread count")
+{
+    if (!vmxAvailable())
+    {
+        MESSAGE("VMX is not available on this CPU: skipped");
+        return;
+    }
+    // The SHA-256 the Threadripper 3970X (Zen 2) and the EPYC Genoa (AVX-512) both gave (2026-12-03). libvmx has
+    // one SIMD path (AVX2 + BMI2) and codes its slices independently: a different hash means that changed.
+    Frame10 picture;
+    picture.allocate(1920, 1080);
+    std::uint32_t seed = 3;
+    for (auto* plane : {&picture.y, &picture.cb, &picture.cr})
+    {
+        for (std::size_t i = 0; i < plane->size(); ++i)
+        {
+            seed = seed * 1103515245u + 12345u;
+            (*plane)[i] = static_cast<std::uint16_t>(64 + (i * 7 % 700) + ((seed >> 16) % 64));
+        }
+    }
+    auto hex = [](std::vector<std::uint8_t> const& bytes) {
+        auto const digest = sha256(std::string_view(reinterpret_cast<char const*>(bytes.data()), bytes.size()));
+        std::string out;
+        for (auto const b : digest)
+        {
+            char pair[3];
+            std::snprintf(pair, sizeof pair, "%02x", b);
+            out += pair;
+        }
+        return out;
+    };
+    for (int const threads : {1, 4})
+    {
+        CAPTURE(threads);
+        VmxSettings settings;
+        settings.quality = 90;
+        settings.threads = threads;
+        auto const coded = encodeVmx422Like(picture, nullptr, 0, settings);
+        CHECK(coded.size() == 1098142);
+        CHECK(hex(coded) == "90eb33a8fe2b7449166178786ef68c629c84842fb60a4c186db75f8c903b0271");
+    }
 }

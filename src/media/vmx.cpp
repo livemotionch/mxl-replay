@@ -138,6 +138,8 @@ struct Codec
     int profile = 0;
     int quality = 0;
     int threads = 0;
+    int minQuality = 0;
+    int dcShift = 0;
     std::vector<std::uint16_t> p216;
     std::vector<std::uint8_t> out;
 
@@ -153,15 +155,23 @@ struct Codec
     }
 };
 
-// The instance for this raster on this thread: an encoder and a decoder each, since an encoder's
-// rate control must not see the frames a decode loaded.
-Codec* codecFor(bool encoder, int width, int height, VmxSettings const& settings)
+enum class Slot
+{
+    Encoder, // a stream: with quality 0, libvmx's rate control sets each frame's quality from the last frame's size
+    Fixed,   // encodeVmx422Like: the quality and DC shift are set for every picture, no rate control
+    Decoder,
+};
+
+// The instance for this raster on this thread, one per Slot: an encoder's rate control must not see
+// the frames a decode loaded, nor the pictures coded at a fixed quality.
+Codec* codecFor(Slot which, int width, int height, VmxSettings const& settings)
 {
     thread_local std::unique_ptr<Codec> encoders;
+    thread_local std::unique_ptr<Codec> fixed;
     thread_local std::unique_ptr<Codec> decoders;
-    auto& slot = encoder ? encoders : decoders;
-    int const profile = encoder ? settings.profile : VMX_PROFILE_HQ;
-    int const quality = encoder ? settings.quality : 0;
+    auto& slot = which == Slot::Encoder ? encoders : which == Slot::Fixed ? fixed : decoders;
+    int const profile = which != Slot::Decoder ? settings.profile : VMX_PROFILE_HQ;
+    int const quality = which == Slot::Encoder ? settings.quality : 0;
     int const threads = std::max(1, settings.threads);
     if (slot && slot->width == width && slot->height == height && slot->profile == profile && slot->quality == quality && slot->threads == threads)
     {
@@ -175,6 +185,12 @@ Codec* codecFor(bool encoder, int width, int height, VmxSettings const& settings
         return nullptr;
     }
     VMX_SetThreads(codec->instance, threads);
+    {
+        // The profile's own settings, before a fixed quality changes them.
+        int frameMin = 0;
+        int frameMax = 0;
+        VMX_GetEncodingParameters(codec->instance, &frameMin, &frameMax, &codec->minQuality, &codec->dcShift);
+    }
     if (quality > 0)
     {
         // No rate control: the frame size follows the picture.
@@ -211,13 +227,45 @@ std::vector<std::uint8_t> save(Codec& codec)
     return {codec.out.begin(), codec.out.begin() + static_cast<std::ptrdiff_t>(kHeader) + length};
 }
 
+// Frame10 → P216 in the codec's buffer, encode, save.
+std::vector<std::uint8_t> encodeFrame(Codec& codec, Frame10 const& frame)
+{
+    int const width = frame.width;
+    int const height = frame.height;
+    int const cw = width / 2;
+    auto* y = codec.p216.data();
+    auto* uv = y + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    for (int row = 0; row < height; ++row)
+    {
+        auto const* ys = frame.y.data() + static_cast<std::size_t>(row) * width;
+        auto const* cbs = frame.cb.data() + static_cast<std::size_t>(row) * cw;
+        auto const* crs = frame.cr.data() + static_cast<std::size_t>(row) * cw;
+        auto* yo = y + static_cast<std::size_t>(row) * width;
+        auto* co = uv + static_cast<std::size_t>(row) * width;
+        for (int x = 0; x < width; ++x)
+        {
+            yo[x] = static_cast<std::uint16_t>((ys[x] & 0x3ffu) << 6);
+        }
+        for (int x = 0; x < cw; ++x)
+        {
+            co[2 * x] = static_cast<std::uint16_t>((cbs[x] & 0x3ffu) << 6);
+            co[2 * x + 1] = static_cast<std::uint16_t>((crs[x] & 0x3ffu) << 6);
+        }
+    }
+    if (VMX_EncodeP216(codec.instance, reinterpret_cast<BYTE*>(codec.p216.data()), width * 2, 0) != VMX_ERR_OK)
+    {
+        return {};
+    }
+    return save(codec);
+}
+
 Codec* load(std::uint8_t const* data, std::size_t size, int& width, int& height)
 {
     if (!vmxAvailable() || !headerSize(data, size, width, height) || size > static_cast<std::size_t>(INT32_MAX))
     {
         return nullptr;
     }
-    auto* codec = codecFor(false, width, height, VmxSettings{});
+    auto* codec = codecFor(Slot::Decoder, width, height, VmxSettings{});
     if (codec == nullptr ||
         VMX_LoadFrom(codec->instance, const_cast<BYTE*>(data + kHeader), static_cast<int>(size - kHeader)) != VMX_ERR_OK)
     {
@@ -299,7 +347,7 @@ std::vector<std::uint8_t> encodeVmxV210(std::uint8_t const* v210, int width, int
     {
         return {};
     }
-    auto* codec = codecFor(true, width, height, settings);
+    auto* codec = codecFor(Slot::Encoder, width, height, settings);
     if (codec == nullptr)
     {
         return {};
@@ -332,41 +380,69 @@ std::vector<std::uint8_t> encodeVmx422(Frame10 const& frame, VmxSettings const& 
     {
         return {};
     }
-    int const width = frame.width;
-    int const height = frame.height;
-    auto* codec = codecFor(true, width, height, settings);
+    auto* codec = codecFor(Slot::Encoder, frame.width, frame.height, settings);
     if (codec == nullptr)
     {
         return {};
     }
-    int const cw = width / 2;
-    auto* y = codec->p216.data();
-    auto* uv = y + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    for (int row = 0; row < height; ++row)
-    {
-        auto const* ys = frame.y.data() + static_cast<std::size_t>(row) * width;
-        auto const* cbs = frame.cb.data() + static_cast<std::size_t>(row) * cw;
-        auto const* crs = frame.cr.data() + static_cast<std::size_t>(row) * cw;
-        auto* yo = y + static_cast<std::size_t>(row) * width;
-        auto* co = uv + static_cast<std::size_t>(row) * width;
-        for (int x = 0; x < width; ++x)
-        {
-            yo[x] = static_cast<std::uint16_t>((ys[x] & 0x3ffu) << 6);
-        }
-        for (int x = 0; x < cw; ++x)
-        {
-            co[2 * x] = static_cast<std::uint16_t>((cbs[x] & 0x3ffu) << 6);
-            co[2 * x + 1] = static_cast<std::uint16_t>((crs[x] & 0x3ffu) << 6);
-        }
-    }
-    if (VMX_EncodeP216(codec->instance, reinterpret_cast<BYTE*>(codec->p216.data()), width * 2, 0) != VMX_ERR_OK)
-    {
-        return {};
-    }
-    return save(*codec);
+    return encodeFrame(*codec, frame);
 #else
     return {};
 #endif
+}
+
+std::vector<std::uint8_t> encodeVmx422Like(Frame10 const& frame, std::uint8_t const* like, std::size_t likeSize, VmxSettings const& settings)
+{
+#if defined(REPLAY_WITH_VMX)
+    if (!vmxAvailable() || frame.empty())
+    {
+        return {};
+    }
+    auto* codec = codecFor(Slot::Fixed, frame.width, frame.height, settings);
+    if (codec == nullptr)
+    {
+        return {};
+    }
+    // A fresh libvmx encoder starts at quality 80 (raised to the profile's minimum).
+    int quality = settings.quality > 0 ? settings.quality : std::max(80, codec->minQuality);
+    int dcShift = codec->dcShift;
+    int likeQuality = 0;
+    int likeDcShift = 0;
+    if (vmxPictureCoding(like, likeSize, likeQuality, likeDcShift))
+    {
+        quality = likeQuality;
+        dcShift = likeDcShift;
+    }
+    // No targets: VMX_SaveTo's rate control leaves the quality alone, every call sets it again.
+    VMX_SetEncodingParameters(codec->instance, 0, 0, quality, dcShift);
+    VMX_SetQuality(codec->instance, quality);
+    return encodeFrame(*codec, frame);
+#else
+    return {};
+#endif
+}
+
+bool vmxPictureCoding(std::uint8_t const* data, std::size_t size, int& quality, int& dcShift)
+{
+    // libvmx's frame header after ours: [extended, dcShift,] format, quality, slice count.
+    if (!isVmxPicture(data, size) || size < kHeader + 5)
+    {
+        return false;
+    }
+    auto const* b = data + kHeader;
+    std::size_t offset = 0;
+    dcShift = 0;
+    if (b[0] == 3) // VMX_CODEC_FORMAT_EXTENDED
+    {
+        offset = 2;
+        dcShift = b[1];
+    }
+    else if (b[0] != 1 && b[0] != 2) // progressive, interlaced
+    {
+        return false;
+    }
+    quality = b[offset + 1];
+    return quality > 0 && quality <= 100;
 }
 
 bool decodeVmx422(std::uint8_t const* data, std::size_t size, Frame10& frame)

@@ -45,7 +45,8 @@ enum class BlendPick
 };
 [[nodiscard]] BlendPick blendPick(double phase);
 // The CPU blend of two stored pictures at `phase` (decode both, blendInto, encode with `settings`); empty when one
-// does not decode, their sizes differ or the encode fails.
+// does not decode, their sizes differ or the encode fails. VMX: coded like A (encodeVmx422Like), so the bytes
+// depend on the pictures and phase alone.
 [[nodiscard]] std::vector<std::uint8_t> blendPictures422(
     std::uint8_t const* a, std::size_t sizeA, std::uint8_t const* b, std::size_t sizeB, double phase, PictureSettings const& settings);
 

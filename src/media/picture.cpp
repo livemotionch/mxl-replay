@@ -78,6 +78,12 @@ std::vector<std::uint8_t> blendPictures422(
     blendInto(frameA, frameB, phase);
     try
     {
+        if (settings.codec == PictureCodec::Vmx)
+        {
+            // At A's quality, not with the rate control of whatever this thread coded before: the same
+            // bytes locally and on a worker, on every CPU.
+            return encodeVmx422Like(frameA, a, sizeA, settings.vmx);
+        }
         return encodePicture422(frameA, settings);
     }
     catch (std::exception const&)

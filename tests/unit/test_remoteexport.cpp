@@ -531,6 +531,35 @@ TEST_CASE("export blend: blendPictures422 is byte for byte the decode, blendInto
         REQUIRE(decodePicture422(b.data(), b.size(), fb));
         blendInto(fa, fb, phase);
         CHECK(blendPictures422(a.data(), a.size(), b.data(), b.size(), phase, jpeg) == encodePicture422(fa, jpeg));
+        if (vmxAvailable())
+        {
+            PictureSettings vmx;
+            vmx.codec = PictureCodec::Vmx;
+            auto const va = encodePicture422(fa, vmx);
+            auto const vb = encodePicture422(fb, vmx);
+            Frame10 da;
+            Frame10 db;
+            REQUIRE(decodePicture422(va.data(), va.size(), da));
+            REQUIRE(decodePicture422(vb.data(), vb.size(), db));
+            blendInto(da, db, phase);
+            // Coded like A (its quality), not at the quality this thread's rate-controlled encoder reached: va
+            // and vb come from that encoder, which raises the quality by a step per picture here.
+            auto const mixed = blendPictures422(va.data(), va.size(), vb.data(), vb.size(), phase, vmx);
+            CHECK(mixed == encodeVmx422Like(da, va.data(), va.size(), vmx.vmx));
+            int qualityA = 0;
+            int qualityMixed = 0;
+            int dcShift = 0;
+            REQUIRE(vmxPictureCoding(va.data(), va.size(), qualityA, dcShift));
+            REQUIRE(vmxPictureCoding(mixed.data(), mixed.size(), qualityMixed, dcShift));
+            CHECK(qualityMixed == qualityA);
+            // The same bytes on another thread (a worker's job thread), whatever its encoders did.
+            std::vector<std::uint8_t> elsewhere;
+            std::thread([&] {
+                (void)encodePicture422(fb, vmx);
+                elsewhere = blendPictures422(va.data(), va.size(), vb.data(), vb.size(), phase, vmx);
+            }).join();
+            CHECK(elsewhere == mixed);
+        }
     }
     CHECK(blendPick(0.02) == BlendPick::A);
     CHECK(blendPick(0.021) == BlendPick::Blend);

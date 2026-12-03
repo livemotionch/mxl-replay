@@ -38,6 +38,14 @@ struct VmxSettings
 // Empty when VMX is not available or the raster is not codable (width odd or under 16).
 std::vector<std::uint8_t> encodeVmxV210(std::uint8_t const* v210, int width, int height, int rowBytes, VmxSettings const& settings);
 std::vector<std::uint8_t> encodeVmx422(Frame10 const& frame, VmxSettings const& settings);
+// A picture made from stored ones (a blend): coded at the quality and DC shift of `like` when it is
+// a VMX picture, else at settings.quality, else at the quality a fresh encoder of the profile starts
+// with; never with rate control. encodeVmx422's rate control sets each picture's quality from the
+// size of the one its thread coded last, so its bytes depend on what that thread did before; these
+// depend on the picture and `like` alone, on every thread, CPU and host.
+std::vector<std::uint8_t> encodeVmx422Like(Frame10 const& frame, std::uint8_t const* like, std::size_t likeSize, VmxSettings const& settings);
+// The quality and DC shift in a VMX picture's libvmx header; false when it is not a VMX picture.
+bool vmxPictureCoding(std::uint8_t const* data, std::size_t size, int& quality, int& dcShift);
 bool decodeVmx422(std::uint8_t const* data, std::size_t size, Frame10& frame);
 // False when the picture is not width × height.
 bool decodeVmxToV210(std::uint8_t const* data, std::size_t size, int width, int height, int rowBytes, std::uint8_t* v210);
