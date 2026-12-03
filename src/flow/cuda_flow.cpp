@@ -78,31 +78,6 @@ void gpuReleaseHostMemory()
 {
 }
 
-void* gpuStream()
-{
-    return nullptr;
-}
-
-bool gpuDecodeToSlot(std::uint8_t const*, std::size_t, int, int&, int&)
-{
-    return false;
-}
-
-bool gpuSlotToRgb(int, float*, std::size_t)
-{
-    return false;
-}
-
-bool gpuFillFloat(float*, std::size_t, float)
-{
-    return false;
-}
-
-std::vector<std::uint8_t> gpuRgbToJpeg(float const*, int, std::size_t, int, int, int, bool)
-{
-    return {};
-}
-
 std::uint8_t* gpuCanvasCreate(int, int, int&)
 {
     return nullptr;

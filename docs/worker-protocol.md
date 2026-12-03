@@ -21,6 +21,7 @@ NMOS.
 | `WORKER_LEASE_S` | 60 | A job with no request for this long (and no open results stream or source upload being stored) is cancelled and its scratch deleted (5–86400) |
 | `WORKER_KEEP_FILES_H` | 24 | A finished export's file is kept this long after the job ended, whatever its lease (1–720) |
 | `REPLAY_RIFE_MODEL` | `/usr/local/share/mxl-replay/rife.onnx` | As in the replay. The helper is `/usr/local/bin/mxl-replay-rife`. |
+| `REPLAY_RIFE_PROVIDER` | `auto` | As in the replay: `auto` (TensorRT FP16 when the image has it, else CUDA), `tensorrt` or `cuda`. TensorRT engines are kept in `<WORKER_SCRATCH_DIR>/rife-cache`, which the wipe at start leaves alone. |
 | `WORKER_FAKE_ENGINE` | empty | `blend`: no helper. A CPU blend of A and B at the phase stands in for RIFE, so CI and GPU-less hosts can run it. |
 | `WORKER_FAKE_DELAY_MS` | 0 | A pause after each picture of the fake engine, and between the frames of an export (tests) |
 | `LOG_LEVEL`, `LOG_FORMAT` | `info`, `json` | As in the replay |
@@ -30,6 +31,14 @@ An invalid setting exits 78. A scratch directory or a port that cannot be used e
 The worker offers the engine `rife` when the helper and the model exist, or when the fake engine is on. It offers
 the export formats its FFmpeg can write (`mp4` with `libx264` or `h264_nvenc`, `prores` with `prores` or
 `prores_ks`) unless `WORKER_MAX_EXPORTS=0`. `accepting` is false when it offers neither an engine nor a format.
+
+**The RIFE helper.** Each render slot keeps one `mxl-replay-rife --serve --model … --provider … --cache …` running,
+started with the slot's first job (nice 10; it ends with the worker) and kept for the next jobs, so the model (and
+TensorRT's engine) is loaded once per slot and picture size. A job is a `quality <q>` and a `render <manifest>`
+command to it; its `progress` lines are the results, `done`, `cancelled` or `failed <why>` end the job. A helper that
+ends in the middle fails that job and is started again for the next. The first job of a picture size after an
+update builds the TensorRT engine (about 90 s on an A4000) before its first picture; later ones load it from
+`rife-cache`.
 
 ## Authentication
 
@@ -64,7 +73,7 @@ Errors are `{"error": "…"}`.
 | `POST /v1/jobs/{key}/sources` | A framed body of `Source` records (below). 200 and the job status. Several calls are fine. A source sent twice is stored once. Each record is stored as it is read, so after an error (400: a key the job does not need, an empty picture, an export's picture with audio or audio record with a picture, audio that is not whole float32 sample frames, a malformed or truncated body) the records before it are kept and `missing` shows the rest. The body goes to a file in the scratch directory as it arrives (`HttpBodyFiles`), and the token and the job are checked before it is read. |
 | `GET /v1/jobs/{key}/results?from=n` | A framed stream of `Result` records from index `n` (below). Renders only (400 for an export). |
 | `GET /v1/jobs/{key}/file` | An export's file (below, "Export files"). 409 until the export is `done`; 400 for a render. |
-| `DELETE /v1/jobs/{key}` | Cancels the job: SIGTERM to the helper, the fake engine or the exporter stops. 200 and the final status. The job is gone (404) and its scratch, with an export's file, is deleted once the engine has stopped. `DELETE /v1/jobs/{key}/file` does the same. |
+| `DELETE /v1/jobs/{key}` | Cancels the job: `cancel` to the slot's RIFE helper (which stays), the fake engine or the exporter stops. 200 and the final status. The job is gone (404) and its scratch, with an export's file, is deleted once the engine has stopped. `DELETE /v1/jobs/{key}/file` does the same. |
 | `GET /livez` | `ok` |
 | `GET /metrics` | Prometheus text: `mxl_replay_worker_jobs_submitted_total{kind}`, `…_jobs_total{kind,result}`, `…_pictures_total{engine}`, `…_frames_total{format}` (exports), `…_bytes_total{direction}`, `…_leases_expired_total`, `…_files_expired_total`, `…_unauthorized_total`, and the gauges `…_queue{kind}`, `…_running{kind}`, `…_slots{kind}`, `…_accepting` |
 

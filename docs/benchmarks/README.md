@@ -209,6 +209,9 @@ The whole process ran without MXL. Every camera recorded real 1080p50 pictures a
 
 ## Lab run 2026-12-03: RIFE colour conversion on the GPU
 
+**Superseded** by the pipeline helper below (IMPLEMENTATION_PLAN.md deviation 72): this nvJPEG path is no longer in
+the code. Kept for the equivalence figures and as the baseline it was measured against.
+
 `mxl-replay-rife` (RIFE v4.26, vs-mlrt `rife_v2` ONNX, ONNX Runtime 1.23.2 with the CUDA execution provider) on the
 Paperspace RTX A4000 (driver 580.196.07, 8 vCPU Xeon Gold 5315Y), in the replay's runtime image. Sources: 60
 consecutive 1080p JPEGs written by the replay's encoder (4:2:2, quality 92, ~270 kB). The manifest renders 177
@@ -243,3 +246,23 @@ replay with its preview ran on the VM at the same time, about 0.8 of a core and 
     pictures. Same layout (4:2:2, 2×1 sampling), 272 kB against 276 kB a picture.
 - Fallback: a manifest with VMX pairs and a JPEG pair rendered the VMX pairs on the CPU and the JPEG pair on
   the GPU, with one log line (`converting on the CPU from … (VMX pictures)`).
+
+## Lab run: RIFE helper as a pipeline with TensorRT (supersedes the run above)
+
+From `t3/slowmo-nvof-rife` (bafa23a), merged into the workers' branch (deviation 72); the figures are that commit's
+(README "Render ahead"), not measured again after the merge. RTX A4000, 1080p pictures, 148 source pictures at 50 %
+(147 in-betweens), RIFE v4.26, ONNX Runtime 1.23.2. The helper decodes on a loader thread (a pair's B is the next
+pair's A), converts to RGB, runs the model and converts back on the GPU (CUDA kernels, I/O binding), and encodes on
+two threads.
+
+| Helper | Seconds | In-betweens/s |
+| --- | --- | --- |
+| 1.8.7-lm.3 image (serial, CPU conversion) | 27.0 | 5.4 |
+| Pipeline, CUDA provider | 11.2 | 13.1 |
+| Pipeline, TensorRT FP16 | 5.1 | 28.9 |
+| Pipeline, TensorRT FP16, at 25 % (441 in-betweens) | 13.2 | 33.4 |
+
+- The nvJPEG path above reached 13.7 pictures/s on CUDA, about the pipeline's CUDA figure; TensorRT doubles it.
+- Not measured yet: the pipeline's CPU use (its decode and encode run on the CPU, unlike the nvJPEG path's 0.12
+  core), the equivalence against the old helper, and the on-air `pause`/`resume` of deviation 72. To do on the
+  GPU VM.

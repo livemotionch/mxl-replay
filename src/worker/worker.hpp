@@ -4,6 +4,7 @@
 // and 2; docs/worker-protocol.md). The replay submits a job, uploads the source pictures (and an export's audio)
 // and pulls the rendered pictures or the exported file; the worker never connects anywhere.
 
+#include "app/rife_worker.hpp"
 #include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
 #include "worker/protocol.hpp"
@@ -37,6 +38,11 @@ struct WorkerConfig
     std::int64_t keepFilesMs = 24ll * 3600 * 1000;
     std::string rifeHelper = "/usr/local/bin/mxl-replay-rife";
     std::string rifeModel = "/usr/local/share/mxl-replay/rife.onnx";
+    // REPLAY_RIFE_PROVIDER, as in the replay: auto, tensorrt or cuda.
+    std::string rifeProvider = "auto";
+    // The helper's TensorRT engines and timings (empty: <scratchDir>/rife-cache). Kept when the scratch directory is
+    // wiped at start, so only the first job after an update (per picture size) builds an engine.
+    std::string rifeCache;
     // "blend": no helper, a CPU blend of A and B at the phase stands in for RIFE (tests, CI).
     std::string fakeEngine;
     int fakeDelayMs = 0;
@@ -114,11 +120,12 @@ private:
     void renew(Job& job);
     void cancelLocked(Job& job, std::string const& why);
     void removeLocked(std::shared_ptr<Job> const& job);
-    void runnerLoop(JobKind kind);
+    // `slot`: the render runner's place (its kept RIFE helper); 0 for the export runners.
+    void runnerLoop(JobKind kind, std::size_t slot);
     std::shared_ptr<Job> nextJobLocked(JobKind kind);
-    void runJob(std::shared_ptr<Job> const& job);
+    void runJob(std::shared_ptr<Job> const& job, std::size_t slot);
     bool runExport(std::shared_ptr<Job> const& job, std::string& error);
-    bool runRife(std::shared_ptr<Job> const& job, std::string& error);
+    bool runRife(std::shared_ptr<Job> const& job, std::size_t slot, std::string& error);
     bool runBlend(std::shared_ptr<Job> const& job, std::string& error);
     void leaseLoop();
     void collectTrash();
@@ -145,6 +152,9 @@ private:
     // Scratch directories to delete (on the lease thread, not on a request).
     std::vector<std::string> trash_;
     std::vector<std::thread> runners_;
+    // One kept RIFE helper (mxl-replay-rife --serve) per render runner, started with its first job and kept for the
+    // next ones (the model, and TensorRT's engine, stay loaded). None with the fake engine.
+    std::vector<std::unique_ptr<RifeWorker>> helpers_;
     std::thread leaseThread_;
 };
 } // namespace replay::worker

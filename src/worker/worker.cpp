@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -334,6 +335,15 @@ WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& 
     {
         config.rifeModel = model;
     }
+    if (auto const provider = text("REPLAY_RIFE_PROVIDER"); !provider.empty())
+    {
+        config.rifeProvider = provider;
+        std::transform(config.rifeProvider.begin(), config.rifeProvider.end(), config.rifeProvider.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (config.rifeProvider != "auto" && config.rifeProvider != "tensorrt" && config.rifeProvider != "cuda")
+        {
+            throw StartupError(78, "REPLAY_RIFE_PROVIDER must be auto, tensorrt or cuda");
+        }
+    }
     config.fakeEngine = text("WORKER_FAKE_ENGINE");
     if (!config.fakeEngine.empty() && config.fakeEngine != "blend")
     {
@@ -369,7 +379,10 @@ struct Worker::Job
     std::string fileSha256;
     Clock::time_point keepUntil;
     Clock::time_point leaseUntil;
-    pid_t child = 0;
+    // The kept helper rendering it (guarded by the worker's mutex), and the flag a cancel sets before it tells the
+    // helper (so a cancel in the moment the render is handed over is not lost).
+    RifeWorker* helper = nullptr;
+    std::atomic<bool> cancelRequested{false};
     bool running = false;
     bool removed = false;
     // Requests working on the job right now (an open results stream, a source upload being stored): its lease does
@@ -390,6 +403,10 @@ struct Worker::Job
 Worker::Worker(WorkerConfig config)
     : config_(std::move(config))
 {
+    if (config_.rifeCache.empty())
+    {
+        config_.rifeCache = config_.scratchDir + "/rife-cache";
+    }
     std::error_code ec;
     if (config_.fakeEngine == "blend" || (fs::exists(config_.rifeHelper, ec) && fs::exists(config_.rifeModel, ec)))
     {
@@ -415,9 +432,14 @@ void Worker::start()
     {
         throw StartupError(75, "cannot create WORKER_SCRATCH_DIR " + config_.scratchDir + ": " + ec.message());
     }
-    // Jobs do not survive a restart (the replay submits again): whatever is there is left over.
+    // Jobs do not survive a restart (the replay submits again): whatever is there is left over, except the helper's
+    // TensorRT cache (building an engine takes minutes).
     for (auto const& entry : fs::directory_iterator(config_.scratchDir, ec))
     {
+        if (entry.path() == fs::path(config_.rifeCache))
+        {
+            continue;
+        }
         std::error_code ignored;
         fs::remove_all(entry.path(), ignored);
     }
@@ -432,13 +454,25 @@ void Worker::start()
         stopping_ = false;
         started_ = true;
     }
+    helpers_.clear();
+    if (config_.fakeEngine.empty())
+    {
+        // Started with the first job of their slot: the picture size (for --warm) comes with the jobs, and a worker
+        // that only exports never loads the model.
+        std::vector<std::string> const argv{config_.rifeHelper, "--serve", "--model", config_.rifeModel, "--provider", config_.rifeProvider, "--cache",
+            config_.rifeCache};
+        for (int i = 0; i < config_.maxRenders; ++i)
+        {
+            helpers_.push_back(std::make_unique<RifeWorker>(argv));
+        }
+    }
     for (int i = 0; i < config_.maxRenders; ++i)
     {
-        runners_.emplace_back([this] { runnerLoop(JobKind::Render); });
+        runners_.emplace_back([this, i] { runnerLoop(JobKind::Render, static_cast<std::size_t>(i)); });
     }
     for (int i = 0; i < config_.maxExports; ++i)
     {
-        runners_.emplace_back([this] { runnerLoop(JobKind::Export); });
+        runners_.emplace_back([this] { runnerLoop(JobKind::Export, 0); });
     }
     leaseThread_ = std::thread([this] { leaseLoop(); });
     std::vector<std::string> clients;
@@ -499,6 +533,11 @@ void Worker::stop()
     cv_.notify_all();
     // Streams end on stopping_; the server joins them.
     server_.stop();
+    // A helper still loading its model (or building a TensorRT engine) takes no cancel: it ends, and its render fails.
+    for (auto& helper : helpers_)
+    {
+        helper->stop();
+    }
     for (auto& runner : runners_)
     {
         if (runner.joinable())
@@ -507,6 +546,7 @@ void Worker::stop()
         }
     }
     runners_.clear();
+    helpers_.clear();
     if (leaseThread_.joinable())
     {
         leaseThread_.join();
@@ -1224,9 +1264,10 @@ void Worker::cancelLocked(Job& job, std::string const& why)
     job.state = "cancelled";
     job.phase = "done";
     job.error = why;
-    if (job.child > 0)
+    job.cancelRequested = true;
+    if (job.helper != nullptr)
     {
-        ::kill(job.child, SIGTERM);
+        job.helper->cancel();
     }
     metrics_.inc("worker_jobs_total", {{"kind", jobKindName(job.request.kind)}, {"result", "cancelled"}});
 }
@@ -1354,7 +1395,7 @@ std::shared_ptr<Worker::Job> Worker::nextJobLocked(JobKind kind)
     return it->second;
 }
 
-void Worker::runnerLoop(JobKind kind)
+void Worker::runnerLoop(JobKind kind, std::size_t slot)
 {
     bool const exporter = kind == JobKind::Export;
     if (exporter)
@@ -1380,7 +1421,7 @@ void Worker::runnerLoop(JobKind kind)
             job->running = true;
             ++(exporter ? runningExports_ : runningRenders_);
         }
-        runJob(job);
+        runJob(job, slot);
         {
             std::lock_guard lock{mutex_};
             job->running = false;
@@ -1394,7 +1435,7 @@ void Worker::runnerLoop(JobKind kind)
     }
 }
 
-void Worker::runJob(std::shared_ptr<Job> const& job)
+void Worker::runJob(std::shared_ptr<Job> const& job, std::size_t slot)
 {
     auto const started = Clock::now();
     bool const exporter = job->isExport();
@@ -1412,7 +1453,7 @@ void Worker::runJob(std::shared_ptr<Job> const& job)
         {
             config_.beforeRun(job->key);
         }
-        ok = exporter ? runExport(job, error) : config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, error);
+        ok = exporter ? runExport(job, error) : config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, slot, error);
     }
     catch (std::exception const& ex)
     {
@@ -1579,11 +1620,16 @@ bool Worker::runBlend(std::shared_ptr<Job> const& job, std::string& error)
     return true;
 }
 
-bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
+bool Worker::runRife(std::shared_ptr<Job> const& job, std::size_t slot, std::string& error)
 {
     if (job->pending.empty())
     {
         return true;
+    }
+    if (slot >= helpers_.size())
+    {
+        error = "no RIFE helper for this slot";
+        return false;
     }
     auto const manifestPath = job->dir + "/manifest.txt";
     {
@@ -1599,95 +1645,40 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
             return false;
         }
     }
-    // Close-on-exec, so a helper forked meanwhile for another job does not inherit this pipe (dup2 clears the flag
-    // on the child's stdout).
-    int pipeFd[2];
-    if (::pipe2(pipeFd, O_CLOEXEC) != 0)
+    // The slot's kept helper (mxl-replay-rife --serve: nice 10, ends with the worker, its descriptors close-on-exec).
+    auto& helper = *helpers_[slot];
     {
-        error = "pipe failed";
-        return false;
-    }
-    auto const quality = std::to_string(job->request.render.quality);
-    auto const& helper = config_.rifeHelper;
-    auto const& model = config_.rifeModel;
-    pid_t const parent = ::getpid();
-    pid_t pid = 0;
-    {
-        // Forked under the lock, so a cancel either comes before (and nothing starts) or finds the pid.
         std::lock_guard lock{mutex_};
         if (job->state == "cancelled")
         {
-            ::close(pipeFd[0]);
-            ::close(pipeFd[1]);
             error = "cancelled";
             return false;
         }
-        pid = ::fork();
-        if (pid == 0)
-        {
-            // The helper loses to everything else on this host, and dies with the worker.
-            ::prctl(PR_SET_PDEATHSIG, SIGTERM);
-            if (::getppid() != parent)
-            {
-                // The worker died before the prctl.
-                ::_exit(127);
-            }
-            ::setpriority(PRIO_PROCESS, 0, 10);
-            ::dup2(pipeFd[1], STDOUT_FILENO);
-            ::close(pipeFd[0]);
-            ::close(pipeFd[1]);
-            ::execl(helper.c_str(), helper.c_str(), "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", quality.c_str(),
-                static_cast<char*>(nullptr));
-            ::_exit(127);
-        }
-        // The write end only in the child: EOF comes when the helper ends.
-        ::close(pipeFd[1]);
-        job->child = pid > 0 ? pid : 0;
+        job->helper = &helper;
     }
-    if (pid < 0)
-    {
-        ::close(pipeFd[0]);
-        error = "fork failed";
-        return false;
-    }
+    RifeWorker::Control control;
+    control.cancelled = &job->cancelRequested;
+    control.quality = job->request.render.quality;
     // "progress <done> <total>": in-between `done` is written, the stream sends it.
-    std::string buffer;
-    char chunk[256];
-    ssize_t got = 0;
-    while ((got = ::read(pipeFd[0], chunk, sizeof(chunk))) > 0 || (got < 0 && errno == EINTR))
-    {
-        if (got <= 0)
-        {
-            continue;
-        }
-        buffer.append(chunk, static_cast<std::size_t>(got));
-        std::size_t nl = 0;
-        while ((nl = buffer.find('\n')) != std::string::npos)
-        {
-            std::istringstream line(buffer.substr(0, nl));
-            buffer.erase(0, nl + 1);
-            std::string word;
-            long long done = 0;
-            if (line >> word >> done && word == "progress" && done > 0)
+    auto const result = helper.render(
+        manifestPath,
+        [&](int done) {
+            if (done <= 0)
             {
-                {
-                    std::lock_guard lock{mutex_};
-                    job->ready = std::max(job->ready, std::min(static_cast<std::size_t>(done), job->pending.size()));
-                }
-                metrics_.inc("worker_pictures_total", {{"engine", "rife"}});
-                cv_.notify_all();
+                return;
             }
-        }
-    }
-    ::close(pipeFd[0]);
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR)
-    {
-    }
+            {
+                std::lock_guard lock{mutex_};
+                job->ready = std::max(job->ready, std::min(static_cast<std::size_t>(done), job->pending.size()));
+            }
+            metrics_.inc("worker_pictures_total", {{"engine", "rife"}});
+            cv_.notify_all();
+        },
+        control);
     bool cancelled = false;
     {
         std::lock_guard lock{mutex_};
-        job->child = 0;
+        job->helper = nullptr;
         cancelled = job->state == "cancelled";
     }
     if (cancelled)
@@ -1695,9 +1686,10 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::string& error)
         error = "cancelled";
         return false;
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    if (result.outcome != RifeWorker::Outcome::Done)
     {
-        error = "the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the worker log)";
+        error = result.outcome == RifeWorker::Outcome::Cancelled ? std::string("the RIFE helper cancelled the render")
+                                                                  : "RIFE: " + result.error + " (see the worker log)";
         return false;
     }
     std::lock_guard lock{mutex_};

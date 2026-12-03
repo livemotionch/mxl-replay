@@ -118,6 +118,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_LOCAL_JOBS` | `fallback` (default): a job no worker can take runs here; `never`: it waits for a worker (protects the outputs), and a render whose worker is lost fails |
 | `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). The upload rate to workers in Mbit/s (400 is a good value on a shared 1 GbE link) |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
+| `REPLAY_RIFE_PROVIDER` | how the RIFE helper runs the model: `auto` (default: TensorRT FP16 when the image has TensorRT and the GPU is one of its `TENSORRT_SMS`, CUDA otherwise), `tensorrt` or `cuda` |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
 | `REPLAY_RAMP_FRAMES` | 3 |
@@ -263,10 +264,22 @@ clip is removed when the replay starts again (`render_clip_removed`).
 
 RIFE needs the image built with `--build-arg ORT_VERSION=1.23.2 --build-arg
 RUNTIME_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04` (ONNX Runtime's CUDA provider needs cuDNN 9 and
-cuBLAS; the model comes from vs-mlrt's `rife_v4.26` export). Measured on an RTX A4000, a 3 s 1080p25 clip
-at 25 % (301 pictures): NVOF 8 s, DIS quality 29 s, RIFE 32 s. Since then the helper keeps JPEG pictures on the
-GPU from decode to encode (nvJPEG, CUDA colour conversion, ONNX Runtime on device memory): about 14 instead of 7
-pictures/s at 1080p and a tenth of a core instead of one (docs/benchmarks). VMX pictures still convert on the CPU.
+cuBLAS; the model comes from vs-mlrt's `rife_v4.26` export). Such an image also gets the TensorRT runtime
+(`TENSORRT_VERSION`, empty for none; its engine builder only for `TENSORRT_SMS`, default `75 86 89`).
+
+The replay keeps one helper running (`mxl-replay-rife --serve`, started with the replay at nice 10 and I/O priority
+best-effort 7, and again for the next render if it stops; with `REPLAY_WORKERS` set it starts with the first local
+render instead): it loads the model once and runs it once at the house picture size, so a render starts at
+once. TensorRT builds its engine for a picture size on the first start (about 90 s on the A4000) and keeps it
+in `<REPLAY_STORAGE_DIR>/rife-cache`; later starts load it in under a second. Renders queued meanwhile wait.
+The helper works as a pipeline: a thread decodes the next pictures (a pair's second picture is the next pair's
+first), the GPU converts them to RGB, runs the model and converts back without leaving the GPU, and two threads
+encode the results. Measured on an RTX A4000 with 1080p pictures, 148 source pictures at 50 % (147
+in-betweens): 27.0 s with the helper of 1.8.7-lm.3 (5.4 per second), 11.2 s with this pipeline on CUDA (13.1),
+5.1 s with TensorRT FP16 (28.9); at 25 % (441 in-betweens) 13.2 s (33.4 per second). The on-air policy holds a render with the helper's
+`pause` and `resume` commands, between pictures (not SIGSTOP: the helper is kept for the next render and must still
+take a cancel). The first lab run of the GPU colour conversion (nvJPEG, 13.7 pictures/s; docs/benchmarks) is
+superseded by this pipeline.
 
 ## Multiview
 

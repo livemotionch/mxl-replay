@@ -48,6 +48,11 @@ namespace replay
 {
 namespace
 {
+std::vector<std::string> rifeHelperArgs(Config const& config);
+} // namespace
+
+namespace
+{
 // A flow cached ahead is the module's: switching a channel's module does not reuse the other's flows.
 std::string moduleFlowKey(FlowModuleKind module, int camera, std::uint64_t taiA, std::uint64_t taiB)
 {
@@ -265,6 +270,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(nonce));
         bootNonce_ = text;
     }
+    rifeWorker_ = std::make_unique<RifeWorker>(rifeHelperArgs(config_), &lowerChildPriority);
     std::error_code ec;
     std::filesystem::create_directories(config_.stateDir, ec);
     if (ec)
@@ -5143,9 +5149,6 @@ struct Engine::RenderJob
     std::chrono::steady_clock::time_point started{};
     std::chrono::steady_clock::time_point finished{};
     std::atomic<bool> cancelled{false};
-    pid_t child = 0;
-    // The RIFE helper is stopped (SIGSTOP) by the on-air policy; guarded by renderMutex_.
-    bool childStopped = false;
     // Held back by the on-air policy ("on_air") or not (empty); guarded by renderMutex_.
     std::string held;
     // Where it was asked to run: auto, local or a worker's name.
@@ -5166,6 +5169,15 @@ constexpr char const* kRifeModel = "/usr/local/share/mxl-replay/rife.onnx";
 std::string rifeModelPath(Config const& config)
 {
     return config.rifeModel.empty() ? std::string(kRifeModel) : config.rifeModel;
+}
+
+// The kept helper: the model loaded (and run once) at the house picture size, TensorRT engines cached with the
+// recordings, so only the first start after an update builds one (minutes; renders fall back to waiting for it).
+std::vector<std::string> rifeHelperArgs(Config const& config)
+{
+    return {kRifeHelper, "--serve", "--model", rifeModelPath(config), "--quality", std::to_string(config.jpegQuality), "--provider",
+        config.rifeProvider, "--cache", config.storageDir + "/rife-cache", "--warm",
+        std::to_string(config.format.width) + "x" + std::to_string(config.format.height)};
 }
 
 std::string engineLabel(std::string const& engine)
@@ -5380,6 +5392,20 @@ std::vector<std::string> Engine::renderEngines() const
     return engines;
 }
 
+void Engine::startRenderWorker()
+{
+    // With render workers (REPLAY_WORKERS) the renders go there: the helper starts with the first local one (a
+    // fallback), so it does not hold GPU memory here for nothing; with REPLAY_LOCAL_JOBS=never it never starts.
+    if (!localRifePossible() || workers_)
+    {
+        return;
+    }
+    if (!rifeWorker_->start())
+    {
+        logWarn("rife_helper_start_failed", {{"helper", kRifeHelper}});
+    }
+}
+
 std::string Engine::startRender(RenderRequest const& request, std::string& error)
 {
     auto const engines = renderEngines();
@@ -5467,12 +5493,11 @@ bool Engine::cancelRender(std::string const& id)
     }
     (*it)->cancelled.store(true);
     (*it)->phase = "cancelled";
-    if ((*it)->child > 0)
+    if ((*it)->state == "running" && (*it)->engine == "rife")
     {
-        // A helper the on-air policy stopped takes the SIGTERM only once it runs again.
-        ::kill((*it)->child, SIGCONT);
-        ::kill((*it)->child, SIGTERM);
-        (*it)->childStopped = false;
+        // The kept helper stops its render (a held one too) and stays; nothing when the render runs on a worker or
+        // has not reached the helper yet (it sees the flag set above).
+        rifeWorker_->cancel();
     }
     renderJobs_.erase(it);
     return true;
@@ -5534,15 +5559,11 @@ void Engine::stopRenders()
         for (auto const& job : renderJobs_)
         {
             job->cancelled.store(true);
-            if (job->child > 0)
-            {
-                ::kill(job->child, SIGCONT);
-                ::kill(job->child, SIGTERM);
-                job->childStopped = false;
-            }
         }
     }
     renderCv_.notify_all();
+    // A render waiting for the helper ends when the helper does.
+    rifeWorker_->stop();
     if (renderThread_.joinable())
     {
         renderThread_.join();
@@ -5941,148 +5962,72 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             }
             if (remaining > 0)
             {
-                // Close-on-exec: another child forked meanwhile (MediaMTX, a second helper) does not keep the write end
-                // open (dup2 clears the flag on the helper's stdout).
-                int pipeFd[2];
-                if (::pipe2(pipeFd, O_CLOEXEC) != 0)
-                {
-                    return fail("pipe failed");
-                }
-                auto const model = rifeModelPath(config_);
-                auto const manifestPath = dir + "/manifest.txt";
-                auto const qualityText = std::to_string(quality);
-                pid_t const parent = ::getpid();
-                pid_t const pid = ::fork();
-                if (pid == 0)
-                {
-                    // Dies with the replay, also while the on-air policy holds it with SIGSTOP (SIGKILL ends a stopped
-                    // process; SIGTERM would wait for a SIGCONT that never comes).
-                    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-                    if (::getppid() != parent)
-                    {
-                        ::_exit(127);
-                    }
-                    lowerChildPriority();
-                    ::dup2(pipeFd[1], STDOUT_FILENO);
-                    ::close(pipeFd[0]);
-                    ::close(pipeFd[1]);
-                    ::execl(kRifeHelper, kRifeHelper, "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", qualityText.c_str(),
-                        static_cast<char*>(nullptr));
-                    ::_exit(127);
-                }
-                ::close(pipeFd[1]);
-                if (pid < 0)
-                {
-                    ::close(pipeFd[0]);
-                    return fail("fork failed");
-                }
-                {
-                    std::lock_guard lock{renderMutex_};
-                    job.child = pid;
-                }
-                // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
-                // frames up to the next one), so the clip plays up to there. The on-air policy stops the helper (SIGSTOP)
-                // while it must wait, and lets it go on (SIGCONT) when it may: paused while a channel plays, or throttled
-                // as long as the pictures stored run ahead of REPLAY_RENDER_MAX_FPS.
-                auto stopChild = [&](bool stop) {
-                    std::lock_guard lock{renderMutex_};
-                    if (job.child <= 0 || job.childStopped == stop || (stop && job.cancelled.load()))
-                    {
-                        return;
-                    }
-                    ::kill(job.child, stop ? SIGSTOP : SIGCONT);
-                    job.childStopped = stop;
-                };
-                auto childStopped = [&] {
-                    std::lock_guard lock{renderMutex_};
-                    return job.childStopped;
-                };
-                std::string buffer;
-                char chunk[256];
+                // The kept helper (mxl-replay-rife --serve) renders them: each finished in-between goes into the library
+                // at once (with the stored frames up to the next one), so the clip plays up to there. The on-air policy
+                // (docs/plans/remote-workers.md §9.4) holds the render between pictures with the helper's "pause" and
+                // lets it go on with "resume": held while a channel plays, or as long as the pictures stored run ahead of
+                // REPLAY_RENDER_MAX_FPS. Not SIGSTOP: the helper outlives the render (the next one must not find it
+                // stopped), a stopped helper takes neither a cancel nor a SIGTERM, and stopping it frees nothing on the
+                // GPU. The pictures already on their way when it is held still finish (a few at most).
                 bool stored = true;
+                JobHold hold = JobHold::None;
                 JobClock::time_point resumeAt{};
                 auto lastTick = JobClock::now();
-                while (true)
-                {
+                auto applyPolicy = [&] {
                     auto const now = JobClock::now();
-                    if (childStopped())
+                    if (rifeWorker_->paused())
                     {
                         addHeld(std::chrono::duration<double>(now - lastTick).count());
                     }
                     lastTick = now;
-                    auto const hold = holdWatch.at(now);
+                    hold = holdWatch.at(now);
                     if (hold != JobHold::Throttle)
                     {
                         pacer.reset();
                         resumeAt = {};
                     }
                     setHeld(hold != JobHold::None);
-                    stopChild(hold == JobHold::Pause || (hold == JobHold::Throttle && now < resumeAt));
-                    auto timeout = std::chrono::milliseconds(100);
-                    if (hold == JobHold::Throttle && now < resumeAt)
-                    {
-                        timeout = std::min(timeout, std::chrono::ceil<std::chrono::milliseconds>(resumeAt - now));
-                    }
-                    pollfd watched{pipeFd[0], POLLIN, 0};
-                    int const ready = ::poll(&watched, 1, static_cast<int>(std::max<std::int64_t>(1, timeout.count())));
-                    if (ready < 0 && errno != EINTR)
-                    {
-                        break;
-                    }
-                    if (ready <= 0)
-                    {
-                        continue;
-                    }
-                    ssize_t const got = ::read(pipeFd[0], chunk, sizeof(chunk));
-                    if (got < 0 && errno == EINTR)
-                    {
-                        continue;
-                    }
-                    if (got <= 0)
-                    {
-                        break;
-                    }
-                    buffer.append(chunk, static_cast<std::size_t>(got));
-                    std::size_t nl = 0;
-                    while ((nl = buffer.find('\n')) != std::string::npos)
-                    {
-                        std::istringstream line(buffer.substr(0, nl));
-                        buffer.erase(0, nl + 1);
-                        std::string word;
-                        int done = 0;
-                        if (line >> word >> done && word == "progress" && stored)
+                    rifeWorker_->pause(!job.cancelled.load() && (hold == JobHold::Pause || (hold == JobHold::Throttle && now < resumeAt)));
+                };
+                RifeWorker::Control control;
+                control.cancelled = &job.cancelled;
+                control.tick = applyPolicy;
+                // Fine enough to pace a few pictures a second (the channels are asked at most every 100 ms).
+                control.tickMs = 20;
+                auto const result = rifeWorker_->render(
+                    dir + "/manifest.txt",
+                    [&](int done) {
+                        if (!stored)
                         {
-                            auto const before = pushed;
-                            stored = pushReady(done);
-                            if (hold == JobHold::Throttle)
+                            return;
+                        }
+                        auto const before = pushed;
+                        stored = pushReady(done);
+                        if (!stored)
+                        {
+                            rifeWorker_->cancel();
+                            return;
+                        }
+                        if (hold == JobHold::Throttle)
+                        {
+                            // Each picture stored takes its slot of the pace; the helper is held until the last one's.
+                            auto const at = JobClock::now();
+                            for (auto k = before; k < pushed; ++k)
                             {
-                                // Each picture stored takes its slot of the pace; the helper waits until the last one's.
-                                auto const at = JobClock::now();
-                                for (auto k = before; k < pushed; ++k)
-                                {
-                                    resumeAt = at + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(at))));
-                                }
+                                resumeAt = at + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(at))));
                             }
                         }
-                    }
-                }
-                stopChild(false);
-                ::close(pipeFd[0]);
-                int status = 0;
-                ::waitpid(pid, &status, 0);
-                {
-                    std::lock_guard lock{renderMutex_};
-                    job.child = 0;
-                }
+                    },
+                    control);
                 if (job.cancelled.load())
                 {
                     return fail("cancelled");
                 }
-                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                if (result.outcome == RifeWorker::Outcome::Failed)
                 {
-                    return fail("the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)");
+                    return fail("RIFE: " + result.error + " (see the replay log)");
                 }
-                if (!stored || !pushReady(remaining))
+                if (!stored || result.outcome != RifeWorker::Outcome::Done || !pushReady(remaining))
                 {
                     return fail("the rendered clip could not be stored");
                 }

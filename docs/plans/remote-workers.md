@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: agreed design (decisions in §11). Phases 0–2 are built in mxl-replay: phase 0 (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks); phase 1, remote RIFE renders, on the worker (`mxl-replay-worker`, `src/worker/`, deviation 67; the wire protocol as implemented is in `docs/worker-protocol.md`) and on the replay (`WorkerClient`, `REPLAY_WORKERS`, `GET /api/v1/workers`; deviation 68); phase 2, remote exports, on the worker (deviation 69) and on the replay (`runRemoteExport`, the download with Range and SHA-256 into the archive, `worker` in the sidecar; deviation 70). The stack and UI (phase 3, `lm-mxl-stack` and `ui-services/replay`) are pending, as is phase 4. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11). Phases 0–2 are built in mxl-replay: phase 0 (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks); phase 1, remote RIFE renders, on the worker (`mxl-replay-worker`, `src/worker/`, deviation 67; the wire protocol as implemented is in `docs/worker-protocol.md`) and on the replay (`WorkerClient`, `REPLAY_WORKERS`, `GET /api/v1/workers`; deviation 68); phase 2, remote exports, on the worker (deviation 69) and on the replay (`runRemoteExport`, the download with Range and SHA-256 into the archive, `worker` in the sidecar; deviation 70). The stack and UI (phase 3, `lm-mxl-stack` and `ui-services/replay`) are pending, as is phase 4. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`; `t3/slowmo-nvof-rife`'s faster RIFE helper (`--serve` pipeline, TensorRT) is merged in, and the replay and the worker both keep it running (deviation 72).
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the
@@ -339,11 +339,19 @@ effort.
    **Built** (branch `t3/workers-rife-gpu`). Measured on the A4000 at 1080p: 13.7 instead of 7.0 pictures/s
    (the CPU path was serial with the GPU, so renders are twice as fast, not a little), and about 0.12 of a core
    instead of 1.0 (docs/benchmarks "RIFE colour conversion on the GPU").
+   **Superseded** by `t3/slowmo-nvof-rife`'s helper, merged in (IMPLEMENTATION_PLAN.md deviation 72): a
+   pipeline (CPU decode and encode on their own threads, a pair's B reused, CUDA kernels for 4:2:2 ↔ RGB with
+   I/O binding, TensorRT FP16), 13.1 pictures/s on CUDA and 28.9 with TensorRT at 1080p on the same A4000. It
+   decodes and encodes with libjpeg-turbo on its threads rather than nvJPEG, so its CPU use is higher than the
+   0.12 core above but off the GPU's critical path; VMX goes the same way. To measure on the GPU VM.
 4. **Rate cap and on-air policy.** `REPLAY_JOBS_ON_AIR=run|throttle|pause` (default `throttle`) applies to
    local jobs while any channel plays a clip or a playlist:
    - `throttle`: the render is paced to `REPLAY_RENDER_MAX_FPS` (default 4 on a shared GPU) and exports to
      real time.
-   - `pause`: `SIGSTOP` and `SIGCONT` on the helper, and a wait in the export loop.
+   - `pause`: a wait in the export loop; for RIFE, as built, the kept helper's `pause` and `resume`
+     commands (it holds the render between pictures). The plan said `SIGSTOP` and `SIGCONT`, as Phase 0
+     built it; since the helper is kept for every render (`--serve`) a stopped helper would take neither the
+     next render's commands nor a cancel nor `SIGTERM` (deviation 72).
    - Playing the clip that is rendering does not pause its own render.
 5. **ORT on a low-priority CUDA stream.** ORT accepts a `user_compute_stream`. In its own process that does
    not help against other processes (time-slicing); it would help only with RIFE running inside the replay.

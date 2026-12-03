@@ -7,6 +7,11 @@ ARG MEDIAMTX_VERSION=1.20.1
 # helper and puts the model in the image; its CUDA EP needs cuDNN 9 and cuBLAS at run time, so the runtime
 # stage then starts from NVIDIA's cudnn runtime image (RUNTIME_IMAGE). Empty: no RIFE, the plain image.
 ARG ORT_VERSION=
+# With ORT_VERSION: the TensorRT runtime from NVIDIA's CUDA repository (in RUNTIME_IMAGE), for the helper's TensorRT
+# FP16 path (about 2x the CUDA path on the A4000). Its engine builder ships one large library per GPU generation:
+# only TENSORRT_SMS are kept (others fall back to CUDA). Empty TENSORRT_VERSION: CUDA only.
+ARG TENSORRT_VERSION=10.16.1.11-1+cuda12.9
+ARG TENSORRT_SMS="75 86 89"
 ARG RUNTIME_IMAGE=ubuntu:24.04
 ARG RIFE_MODEL_URL=https://github.com/AmusementClub/vs-mlrt/releases/download/external-models/rife_v4.26.7z
 
@@ -97,11 +102,22 @@ RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 
 FROM ${RUNTIME_IMAGE} AS runtime
 ARG MXL_REF=218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7
+ARG ORT_VERSION
+ARG TENSORRT_VERSION
+ARG TENSORRT_SMS
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates curl libjpeg-turbo8 libsqlite3-0 \
         libavcodec60 libavformat60 libavutil58 libswscale7 libswresample4 \
         libcpprest2.10 libboost-chrono1.83.0t64 libboost-thread1.83.0 \
         libssl3t64 libavahi-compat-libdnssd1 \
+    && if [ -n "${ORT_VERSION}" ] && [ -n "${TENSORRT_VERSION}" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libnvinfer10="${TENSORRT_VERSION}" libnvinfer-plugin10="${TENSORRT_VERSION}" libnvonnxparsers10="${TENSORRT_VERSION}"; \
+        for f in /usr/lib/x86_64-linux-gnu/libnvinfer_builder_resource_*.so.*; do \
+            sm="$(basename "$f" | sed -E 's/libnvinfer_builder_resource_(sm)?([a-z0-9]+)\.so.*/\2/')"; \
+            case " ${TENSORRT_SMS} " in *" ${sm} "*) ;; *) rm -f "$f" ;; esac; \
+        done; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/cuda/targets/x86_64-linux/lib/libcudart.so* /usr/local/lib/
 COPY --from=build /usr/local/cuda/targets/x86_64-linux/lib/libnvjpeg.so* /usr/local/lib/

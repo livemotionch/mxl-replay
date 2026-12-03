@@ -211,6 +211,7 @@ int main(int argc, char** argv)
             replay::logInfo("web_listen", {{"port", std::to_string(server.port())}});
         }
         engine.openBuffer();
+        engine.startRenderWorker();
         // TSL UMD 5.0 tally (SPECIFICATION.md §8.8): a rising red plays a Cued or Paused channel.
         replay::TslListener tsl;
         if (engine.config().tslEnable)

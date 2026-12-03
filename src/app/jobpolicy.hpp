@@ -17,7 +17,7 @@ enum class JobsOnAir
 {
     Run,      // as fast as they go
     Throttle, // renders paced to REPLAY_RENDER_MAX_FPS, exports to real time (the default)
-    Pause     // they wait (the RIFE helper stopped with SIGSTOP)
+    Pause     // they wait (the RIFE helper held between pictures with its "pause" command)
 };
 
 [[nodiscard]] char const* jobsOnAirName(JobsOnAir policy);

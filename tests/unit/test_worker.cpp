@@ -884,35 +884,58 @@ TEST_CASE("worker: over HTTP, chunked results and a source upload to a body file
     CHECK(std::filesystem::is_empty(f.dir.path / "uploads"));
 }
 
-TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its progress")
+TEST_CASE("worker: the RIFE path renders on the slot's kept helper and follows its progress")
 {
     TempDir tools;
     auto const helper = tools.path / "fake-rife.sh";
     auto const model = tools.path / "rife.onnx";
     auto const argsLog = tools.path / "args";
     auto const fdsLog = tools.path / "fds";
+    auto const commandLog = tools.path / "commands";
+    auto const startsLog = tools.path / "starts";
+    // What the next render does at picture <n>: "die <n>" ends the helper, "fail <n>" answers "failed", "hold <n>" waits
+    // for "cancel" there.
+    auto const mode = tools.path / "mode";
     std::ofstream(model) << "model";
-    // Copies A to the output, one line at a time, as mxl-replay-rife's protocol: "progress <done> <total>".
+    // mxl-replay-rife --serve's protocol: "ready", then per "render <manifest>" a "progress <done> <total>" line per
+    // picture (A copied to the output) and "done"; "quality <q>" before it.
     std::ofstream(helper) << "#!/bin/sh\n"
-                             "echo \"$@\" > '"
-                          << argsLog.string()
-                          << "'\n"
-                             "ls -l /proc/$$/fd | cat > '"
-                          << fdsLog.string()
-                          << "'\n"
-                             "manifest=$4\n"
-                             "total=$(wc -l < \"$manifest\")\n"
-                             "n=0\n"
-                             "while read a b phase out; do\n"
-                             "  [ \"$FAIL_AT\" = \"$n\" ] && exit 3\n"
-                             "  cp \"$a\" \"$out\" || exit 1\n"
-                             "  n=$((n+1)); echo \"progress $n $total\"\n"
-                             "done < \"$manifest\"\n";
+                             "echo \"$@\" > '" << argsLog.string() << "'\n"
+                             "echo start >> '" << startsLog.string() << "'\n"
+                             "ls -l /proc/$$/fd | cat > '" << fdsLog.string() << "'\n"
+                             "echo ready fake\n"
+                             "while read cmd arg; do\n"
+                             "  echo \"$cmd $arg\" >> '" << commandLog.string() << "'\n"
+                             "  [ \"$cmd\" = render ] || continue\n"
+                             "  read what at 2>/dev/null < '" << mode.string() << "' || { what=none; at=-1; }\n"
+                             "  rm -f '" << mode.string() << "'\n"
+                             "  total=$(wc -l < \"$arg\")\n"
+                             "  n=0\n"
+                             "  result=\"done $total 0.1\"\n"
+                             "  exec 3< \"$arg\"\n"
+                             "  while read a b phase out <&3; do\n"
+                             "    if [ \"$at\" = \"$n\" ]; then\n"
+                             "      [ \"$what\" = die ] && exit 3\n"
+                             "      if [ \"$what\" = fail ]; then result=\"failed broken picture\"; break; fi\n"
+                             "      if [ \"$what\" = hold ]; then\n"
+                             "        read next rest\n"
+                             "        echo \"$next $rest\" >> '" << commandLog.string() << "'\n"
+                             "        if [ \"$next\" = cancel ]; then result=cancelled; else result=\"failed expected cancel\"; fi\n"
+                             "        break\n"
+                             "      fi\n"
+                             "    fi\n"
+                             "    cp \"$a\" \"$out\" || { result=\"failed cannot write\"; break; }\n"
+                             "    n=$((n+1)); echo \"progress $n $total\"\n"
+                             "  done\n"
+                             "  exec 3<&-\n"
+                             "  echo \"$result\"\n"
+                             "done\n";
     std::filesystem::permissions(helper, std::filesystem::perms::owner_all);
     Fixture f([&](WorkerConfig& c) {
         c.fakeEngine.clear();
         c.rifeHelper = helper.string();
         c.rifeModel = model.string();
+        c.rifeProvider = "cuda";
     });
     CHECK(f.worker->status().engines == std::vector<std::string>{"rife"});
     // Listening, so a socket that leaked into the helper would show. The helper lists its descriptors through a pipe:
@@ -930,12 +953,25 @@ TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its
     REQUIRE(decodePicture422(records[0].picture.data(), records[0].picture.size(), frame));
     CHECK(std::abs(frame.y[0] - 100) < 4);
     CHECK(records[4].key == "done");
-    std::ifstream args(argsLog);
-    std::string line;
-    std::getline(args, line);
-    CHECK(line.find("--model " + model.string() + " --manifest ") == 0);
-    CHECK(line.find("--quality 95") != std::string::npos);
-    // Nothing but its stdout (and its own files) is open in the helper: no socket of the server, no pipe.
+    auto const lines = [](std::filesystem::path const& path) {
+        std::vector<std::string> out;
+        std::ifstream in(path);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            out.push_back(line);
+        }
+        return out;
+    };
+    auto const args = lines(argsLog);
+    REQUIRE(args.size() == 1);
+    CHECK(args[0] == "--serve --model " + model.string() + " --provider cuda --cache " + (f.dir.path / "rife-cache").string());
+    // The job's quality goes with its render.
+    auto const commands = lines(commandLog);
+    REQUIRE(commands.size() == 2);
+    CHECK(commands[0] == "quality 95");
+    CHECK(commands[1].rfind("render " + f.dir.path.string() + "/jobs/n.rife-1~", 0) == 0);
+    // Nothing but its stdin and stdout (and its own files) is open in the helper: no socket of the server, no pipe.
     std::ifstream fds(fdsLog);
     std::string fdLine;
     int listed = 0;
@@ -961,19 +997,55 @@ TEST_CASE("worker: the RIFE path runs the helper from a manifest and follows its
     }
     CHECK(listed >= 3);
 
-    // A helper that fails: the job fails with its exit status, the stream says so after what was ready.
-    ::setenv("FAIL_AT", "2", 1);
+    // A render the helper fails: the job fails with its reason after what was ready; the helper stays.
+    std::ofstream(mode) << "fail 2\n";
     REQUIRE(f.call("PUT", "/v1/jobs/n.rife-2", renderBody(spec)).status == 201);
     f.uploadAll("n.rife-2", spec);
     auto const failed = f.results("n.rife-2");
-    ::unsetenv("FAIL_AT");
     REQUIRE(failed.size() == 3);
     CHECK(failed[1].key == "2");
     CHECK(failed[2].kind == RecordKind::End);
     CHECK(failed[2].key == "failed");
-    auto const status = f.jobStatus("n.rife-2");
-    CHECK(status.state == "failed");
-    CHECK(status.error.find("exit 3") != std::string::npos);
+    CHECK(f.jobStatus("n.rife-2").error.find("broken picture") != std::string::npos);
+
+    // A helper that ends mid-render: the job fails, the next job starts a new helper.
+    std::ofstream(mode) << "die 1\n";
+    REQUIRE(f.call("PUT", "/v1/jobs/n.rife-3", renderBody(spec)).status == 201);
+    f.uploadAll("n.rife-3", spec);
+    auto const died = f.results("n.rife-3");
+    REQUIRE(died.size() == 2);
+    CHECK(died[1].key == "failed");
+    CHECK(f.jobStatus("n.rife-3").error.find("helper stopped") != std::string::npos);
+    CHECK(lines(startsLog).size() == 1);
+
+    // A cancel while the helper renders goes to it as a command; the helper stays for the next job.
+    std::ofstream(mode) << "hold 1\n";
+    REQUIRE(f.call("PUT", "/v1/jobs/n.rife-4", renderBody(spec)).status == 201);
+    f.uploadAll("n.rife-4", spec);
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (f.jobStatus("n.rife-4").resultsReady < 1 && std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(f.jobStatus("n.rife-4").resultsReady == 1);
+    CHECK(f.call("DELETE", "/v1/jobs/n.rife-4").status == 200);
+    auto const cancelUntil = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    auto const sawCancel = [&] {
+        auto const seen = lines(commandLog);
+        return std::find(seen.begin(), seen.end(), "cancel ") != seen.end();
+    };
+    while (!sawCancel() && std::chrono::steady_clock::now() < cancelUntil)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(f.call("PUT", "/v1/jobs/n.rife-5", renderBody(spec)).status == 201);
+    f.uploadAll("n.rife-5", spec);
+    auto const again = f.results("n.rife-5");
+    REQUIRE(again.size() == 5);
+    CHECK(again[4].key == "done");
+    CHECK(sawCancel());
+    // Started twice in all: once, and again after it died; not for the cancel.
+    CHECK(lines(startsLog).size() == 2);
 }
 
 TEST_CASE("worker: without the helper or the fake engine it offers no engine")
