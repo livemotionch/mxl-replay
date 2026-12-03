@@ -92,12 +92,14 @@ RUN mkdir -p /opt/ort/lib /opt/rife && if [ -n "${ORT_VERSION}" ]; then \
 COPY . /src
 COPY --from=webui /web/dist /src/web/dist
 COPY --from=operatorui /operator-ui/dist /src/operator-ui/dist
+# UNIT_TESTS=0 skips the unit tests (Livemotion's image builds: build and a smoke test only).
+ARG UNIT_TESTS=1
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DREPLAY_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
         -DONNXRUNTIME_ROOT=/opt/ort \
     && cmake --build /src/build -j"$(nproc)" \
-    && /src/build/unit-tests \
+    && if [ "${UNIT_TESTS}" = 1 ]; then /src/build/unit-tests; fi \
     && mkdir -p /opt/rife-bin && if [ -x /src/build/mxl-replay-rife ]; then cp /src/build/mxl-replay-rife /opt/rife-bin/; fi
 
 FROM ${RUNTIME_IMAGE} AS runtime
