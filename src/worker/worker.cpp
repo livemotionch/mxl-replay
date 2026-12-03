@@ -6,9 +6,12 @@
 #include "media/vmx.hpp"
 #include "util/logging.hpp"
 #include "util/sha1.hpp"
+#include "util/sha256.hpp"
 #include "version.hpp"
+#include "worker/exportjob.hpp"
 
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -72,6 +75,18 @@ bool readFile(std::string const& path, std::vector<std::uint8_t>& out)
     }
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     return !out.empty();
+}
+
+// As readFile, but an empty file is fine (an export frame's audio record without samples: silence).
+bool readFileMaybeEmpty(std::string const& path, std::vector<std::uint8_t>& out)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+    {
+        return false;
+    }
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
 }
 
 // Written to path + ".tmp", then renamed: a reader never sees half a picture.
@@ -222,6 +237,68 @@ bool parseWorkerTokens(std::string const& text, std::map<std::string, std::strin
     return true;
 }
 
+std::optional<std::pair<std::uint64_t, std::uint64_t>> parseByteRange(std::string const& header, std::uint64_t size, bool& unsatisfiable)
+{
+    unsatisfiable = false;
+    std::string text = header;
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+    {
+        text.erase(text.begin());
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+    {
+        text.pop_back();
+    }
+    if (text.rfind("bytes=", 0) != 0 || text.find(',') != std::string::npos)
+    {
+        return std::nullopt;
+    }
+    auto const spec = text.substr(6);
+    auto const dash = spec.find('-');
+    if (dash == std::string::npos)
+    {
+        return std::nullopt;
+    }
+    auto number = [](std::string const& digits, std::uint64_t& out) {
+        if (digits.empty() || digits.size() > 19 || !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        {
+            return false;
+        }
+        out = std::stoull(digits);
+        return true;
+    };
+    auto const firstText = spec.substr(0, dash);
+    auto const lastText = spec.substr(dash + 1);
+    std::uint64_t first = 0;
+    std::uint64_t last = 0;
+    if (firstText.empty())
+    {
+        // The last n bytes.
+        if (!number(lastText, last))
+        {
+            return std::nullopt;
+        }
+        if (last == 0 || size == 0)
+        {
+            unsatisfiable = true;
+            return std::nullopt;
+        }
+        auto const length = std::min(last, size);
+        return std::make_pair(size - length, length);
+    }
+    if (!number(firstText, first) || (!lastText.empty() && (!number(lastText, last) || last < first)))
+    {
+        return std::nullopt;
+    }
+    if (first >= size)
+    {
+        unsatisfiable = true;
+        return std::nullopt;
+    }
+    auto const end = lastText.empty() ? size - 1 : std::min(last, size - 1);
+    return std::make_pair(first, end - first + 1);
+}
+
 WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& getenv)
 {
     WorkerConfig config;
@@ -251,7 +328,7 @@ WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& 
     config.maxRenders = envInt(getenv, "WORKER_MAX_RENDERS", 1, 1, 16);
     config.maxExports = envInt(getenv, "WORKER_MAX_EXPORTS", 1, 0, 16);
     config.leaseMs = static_cast<std::int64_t>(envInt(getenv, "WORKER_LEASE_S", 60, 5, 86400)) * 1000;
-    config.keepFilesHours = envInt(getenv, "WORKER_KEEP_FILES_H", 24, 1, 720);
+    config.keepFilesMs = static_cast<std::int64_t>(envInt(getenv, "WORKER_KEEP_FILES_H", 24, 1, 720)) * 3600 * 1000;
     if (auto const model = text("REPLAY_RIFE_MODEL"); !model.empty())
     {
         config.rifeModel = model;
@@ -282,8 +359,14 @@ struct Worker::Job
     std::string state = "waiting";
     std::string phase = "sources";
     std::string error;
-    // pending[0..ready) are rendered (the helper finishes them in order).
+    // pending[0..ready) are rendered (the helper finishes them in order); for an export, the frames encoded.
     std::size_t ready = 0;
+    // An export: what encodes the video, and the finished file (its size and SHA-256, kept until keepUntil).
+    std::string encoder;
+    std::string filePath;
+    std::int64_t fileBytes = 0;
+    std::string fileSha256;
+    Clock::time_point keepUntil;
     Clock::time_point leaseUntil;
     pid_t child = 0;
     bool running = false;
@@ -295,6 +378,9 @@ struct Worker::Job
         return dir + "/s-" + hex(digest.data(), digest.size()) + ".pic";
     }
     [[nodiscard]] std::string resultPath(std::int64_t index) const { return dir + "/o" + std::to_string(index) + ".pic"; }
+    [[nodiscard]] bool isExport() const { return request.kind == JobKind::Export; }
+    // An export whose file is ready: it outlives its lease until keepUntil.
+    [[nodiscard]] bool keepsFile() const { return isExport() && state == "done" && !filePath.empty(); }
 };
 
 Worker::Worker(WorkerConfig config)
@@ -306,6 +392,10 @@ Worker::Worker(WorkerConfig config)
         engines_.emplace_back("rife");
     }
     gpuName_ = gpuModel();
+    if (config_.maxExports > 0)
+    {
+        formats_ = availableExportFormats();
+    }
 }
 
 Worker::~Worker()
@@ -340,7 +430,11 @@ void Worker::start()
     }
     for (int i = 0; i < config_.maxRenders; ++i)
     {
-        runners_.emplace_back([this] { runnerLoop(); });
+        runners_.emplace_back([this] { runnerLoop(JobKind::Render); });
+    }
+    for (int i = 0; i < config_.maxExports; ++i)
+    {
+        runners_.emplace_back([this] { runnerLoop(JobKind::Export); });
     }
     leaseThread_ = std::thread([this] { leaseLoop(); });
     std::vector<std::string> clients;
@@ -354,9 +448,17 @@ void Worker::start()
     {
         clientList += (clientList.empty() ? "" : ",") + name;
     }
+    std::string formatList;
+    for (auto const& format : formats_)
+    {
+        formatList += (formatList.empty() ? "" : ",") + format;
+    }
     logInfo("worker_started", {{"version", REPLAY_VERSION},
                                   {"protocol", kProtocolVersion},
                                   {"engines", engines_.empty() ? std::string("none") : engines_.front()},
+                                  {"formats", formatList.empty() ? std::string("none") : formatList},
+                                  {"max_exports", std::to_string(config_.maxExports)},
+                                  {"keep_files_h", std::to_string(config_.keepFilesMs / 3600000)},
                                   {"fake_engine", config_.fakeEngine},
                                   {"clients", clientList},
                                   {"scratch", config_.scratchDir},
@@ -490,7 +592,7 @@ WorkerStatus Worker::status() const
     status.gpuName = gpuName_;
     status.gpuMemoryMb = gpuMemoryMb_;
     status.engines = engines_;
-    // Exports come with phase 2 of the plan: none offered yet.
+    status.formats = formats_;
     status.codecs = {"jpeg"};
     if (vmxAvailable())
     {
@@ -504,11 +606,13 @@ WorkerStatus Worker::status() const
     {
         if (job->state == "waiting" || job->state == "queued")
         {
-            ++status.queuedRenders;
+            ++(job->isExport() ? status.queuedExports : status.queuedRenders);
         }
     }
     status.runningRenders = runningRenders_;
-    status.accepting = !stopping_ && !engines_.empty();
+    status.runningExports = runningExports_;
+    // Accepting some job: a render engine or an export format.
+    status.accepting = !stopping_ && (!engines_.empty() || !formats_.empty());
     return status;
 }
 
@@ -522,12 +626,30 @@ JobStatus Worker::statusOf(Job const& job) const
     status.error = job.error;
     status.sourcesTotal = static_cast<std::int64_t>(job.needed.size());
     status.haveSources = static_cast<std::int64_t>(job.sources.size());
+    status.leaseExpiresNs = unixNs(job.leaseUntil);
+    if (job.isExport())
+    {
+        // Frames encoded of the frames; an export has no results stream.
+        auto const total = job.request.exports.frames.size();
+        status.resultsTotal = static_cast<std::int64_t>(total);
+        status.resultsReady = static_cast<std::int64_t>(job.ready);
+        status.progress = total == 0 ? 0.0 : static_cast<double>(job.ready) / static_cast<double>(total);
+        status.startIndex = 0;
+        status.nextIndex = -1;
+        status.encoder = job.encoder;
+        if (job.keepsFile())
+        {
+            status.fileBytes = job.fileBytes;
+            status.fileSha256 = job.fileSha256;
+            status.fileExpiresNs = unixNs(job.keepUntil);
+        }
+        return status;
+    }
     status.resultsTotal = static_cast<std::int64_t>(job.pending.size());
     status.resultsReady = static_cast<std::int64_t>(job.ready);
     status.progress = job.pending.empty() ? (job.state == "done" ? 1.0 : 0.0) : static_cast<double>(job.ready) / static_cast<double>(job.pending.size());
     status.startIndex = job.request.render.startIndex;
     status.nextIndex = job.ready < job.pending.size() ? job.pending[job.ready].index : -1;
-    status.leaseExpiresNs = unixNs(job.leaseUntil);
     return status;
 }
 
@@ -546,6 +668,9 @@ HttpResponse Worker::handle(HttpRequest const& request)
         metrics_.set("worker_queue", {{"kind", "render"}}, now.queuedRenders);
         metrics_.set("worker_running", {{"kind", "render"}}, now.runningRenders);
         metrics_.set("worker_slots", {{"kind", "render"}}, now.renderSlots);
+        metrics_.set("worker_queue", {{"kind", "export"}}, now.queuedExports);
+        metrics_.set("worker_running", {{"kind", "export"}}, now.runningExports);
+        metrics_.set("worker_slots", {{"kind", "export"}}, now.exportSlots);
         metrics_.set("worker_accepting", {}, now.accepting ? 1 : 0);
         HttpResponse response;
         response.contentType = "text/plain; version=0.0.4";
@@ -632,11 +757,23 @@ HttpResponse Worker::handle(HttpRequest const& request)
     }
     if (sub == "results" && request.method == "GET")
     {
+        if (job->isExport())
+        {
+            return errorJson(400, "an export has no results stream; GET /v1/jobs/" + key + "/file when it is done");
+        }
         return results(job, request.query);
     }
-    if (sub == "file" && request.method == "GET")
+    if (sub == "file")
     {
-        return errorJson(501, "export files come with protocol phase 2; this worker does not run exports yet");
+        if (request.method == "DELETE")
+        {
+            return deleteJob(job);
+        }
+        if (request.method == "GET")
+        {
+            return file(job, request);
+        }
+        return errorJson(405, "GET or DELETE");
     }
     return errorJson(404, "not found");
 }
@@ -667,26 +804,45 @@ HttpResponse Worker::putJob(std::string const& client, std::string const& key, H
             return errorJson(503, "the worker is stopping");
         }
     }
-    if (spec.kind == JobKind::Export)
-    {
-        return errorJson(501, "export jobs come with protocol phase 2; this worker does not run them yet");
-    }
+    bool const isExport = spec.kind == JobKind::Export;
     auto const& render = spec.render;
-    if (std::find(engines_.begin(), engines_.end(), render.engine) == engines_.end())
+    auto const& exports = spec.exports;
+    if (isExport)
     {
-        return errorJson(400, "engine " + render.engine + " is not available on this worker");
+        if (std::find(formats_.begin(), formats_.end(), exports.format) == formats_.end())
+        {
+            return errorJson(400, "format " + exports.format + " is not available on this worker" + (config_.maxExports == 0 ? " (WORKER_MAX_EXPORTS=0)" : ""));
+        }
+        if (exports.codec == "vmx" && !vmxAvailable())
+        {
+            return errorJson(400, "codec vmx is not available on this worker");
+        }
     }
-    if (render.codec == "vmx" && !vmxAvailable())
+    else
     {
-        return errorJson(400, "codec vmx is not available on this worker");
+        if (std::find(engines_.begin(), engines_.end(), render.engine) == engines_.end())
+        {
+            return errorJson(400, "engine " + render.engine + " is not available on this worker");
+        }
+        if (render.codec == "vmx" && !vmxAvailable())
+        {
+            return errorJson(400, "codec vmx is not available on this worker");
+        }
     }
     auto job = std::make_shared<Job>();
     job->key = key;
     job->client = client;
     job->request = spec;
     job->dir = config_.scratchDir + "/jobs/" + key;
-    job->pending = render.pendingItems();
-    job->needed = render.neededSources();
+    if (isExport)
+    {
+        job->needed = exports.neededSources();
+    }
+    else
+    {
+        job->pending = render.pendingItems();
+        job->needed = render.neededSources();
+    }
     job->neededSet = std::set<std::string>(job->needed.begin(), job->needed.end());
     std::error_code ec;
     fs::remove_all(job->dir, ec);
@@ -710,14 +866,27 @@ HttpResponse Worker::putJob(std::string const& client, std::string const& key, H
         job->phase = "queued";
     }
     jobs_[key] = job;
-    metrics_.inc("worker_jobs_submitted_total", {{"kind", "render"}});
-    logInfo("job_submitted", {{"client", client},
-                                 {"job", key},
-                                 {"kind", "render"},
-                                 {"engine", render.engine},
-                                 {"items", std::to_string(job->pending.size())},
-                                 {"start_index", std::to_string(render.startIndex)},
-                                 {"sources", std::to_string(job->needed.size())}});
+    metrics_.inc("worker_jobs_submitted_total", {{"kind", jobKindName(spec.kind)}});
+    if (isExport)
+    {
+        logInfo("job_submitted", {{"client", client},
+                                     {"job", key},
+                                     {"kind", "export"},
+                                     {"format", exports.format},
+                                     {"frames", std::to_string(exports.frames.size())},
+                                     {"audio", exports.audio ? "true" : "false"},
+                                     {"sources", std::to_string(job->needed.size())}});
+    }
+    else
+    {
+        logInfo("job_submitted", {{"client", client},
+                                     {"job", key},
+                                     {"kind", "render"},
+                                     {"engine", render.engine},
+                                     {"items", std::to_string(job->pending.size())},
+                                     {"start_index", std::to_string(render.startIndex)},
+                                     {"sources", std::to_string(job->needed.size())}});
+    }
     cv_.notify_all();
     return jsonResponse(201, statusOf(*job).toJson());
 }
@@ -743,11 +912,29 @@ HttpResponse Worker::postSources(std::shared_ptr<Job> const& job, HttpRequest co
                 error = "\"" + record.key + "\" is not a source this job needs";
                 return false;
             }
-            if (record.picture.empty())
+            // An export's audio record: no picture, float32 samples by whole sample frames (none: silence).
+            bool const audioRecord = job->isExport() && exportAudioFrame(record.key).has_value();
+            if (audioRecord)
+            {
+                auto const frameBytes = 4u * static_cast<std::size_t>(std::max(1, job->request.exports.audioChannels));
+                if (!record.picture.empty() || record.audio.size() % frameBytes != 0)
+                {
+                    error = "audio \"" + record.key + "\" must have no picture and whole float32 sample frames of " +
+                            std::to_string(job->request.exports.audioChannels) + " channels";
+                    return false;
+                }
+            }
+            else if (record.picture.empty())
             {
                 error = "source \"" + record.key + "\" has no picture";
                 return false;
             }
+            else if (job->isExport() && !record.audio.empty())
+            {
+                error = "source \"" + record.key + "\": an export's audio travels as audio/<n> records, not on pictures";
+                return false;
+            }
+            auto const& content = audioRecord ? record.audio : record.picture;
             {
                 std::lock_guard lock{mutex_};
                 if (job->removed)
@@ -761,7 +948,7 @@ HttpResponse Worker::postSources(std::shared_ptr<Job> const& job, HttpRequest co
                 }
             }
             auto const path = job->sourcePath(record.key);
-            if (!writeFile(path, record.picture.data(), record.picture.size()))
+            if (!writeFile(path, content.data(), content.size()))
             {
                 error = "cannot write source \"" + record.key + "\"";
                 return false;
@@ -933,6 +1120,58 @@ HttpResponse Worker::deleteJob(std::shared_ptr<Job> const& job)
     return jsonResponse(200, statusOf(*job).toJson());
 }
 
+HttpResponse Worker::file(std::shared_ptr<Job> const& job, HttpRequest const& request)
+{
+    std::string path;
+    std::string digest;
+    std::uint64_t size = 0;
+    {
+        std::lock_guard lock{mutex_};
+        if (!job->isExport())
+        {
+            return errorJson(400, "a render has no file; GET /v1/jobs/" + job->key + "/results");
+        }
+        if (!job->keepsFile())
+        {
+            return errorJson(409, "the export is " + job->state + (job->error.empty() ? std::string{} : " (" + job->error + ")") + ", no file");
+        }
+        path = job->filePath;
+        digest = "sha-256=" + job->fileSha256;
+        size = static_cast<std::uint64_t>(job->fileBytes);
+    }
+    HttpResponse response;
+    response.contentType = job->request.exports.format == "prores" ? "video/quicktime" : "video/mp4";
+    response.cacheControl = "no-store";
+    response.filePath = path;
+    response.headers.emplace_back("Accept-Ranges", "bytes");
+    // The digest of the whole file, on a range answer too (the client checks it after the last range).
+    response.headers.emplace_back("Digest", digest);
+    std::uint64_t sent = size;
+    if (auto const header = request.headers.find("range"); header != request.headers.end())
+    {
+        bool unsatisfiable = false;
+        auto const range = parseByteRange(header->second, size, unsatisfiable);
+        if (unsatisfiable)
+        {
+            auto refused = errorJson(416, "the range is outside the file (" + std::to_string(size) + " bytes)");
+            refused.headers.emplace_back("Content-Range", "bytes */" + std::to_string(size));
+            return refused;
+        }
+        if (range)
+        {
+            response.status = 206;
+            response.fileOffset = range->first;
+            response.fileLength = range->second;
+            response.headers.emplace_back("Content-Range", "bytes " + std::to_string(range->first) + "-" +
+                                                               std::to_string(range->first + range->second - 1) + "/" + std::to_string(size));
+            sent = range->second;
+        }
+    }
+    metrics_.inc("worker_bytes_total", {{"direction", "out"}}, static_cast<double>(sent));
+    logInfo("job_file_sent", {{"client", job->client}, {"job", job->key}, {"bytes", std::to_string(sent)}, {"of", std::to_string(size)}});
+    return response;
+}
+
 void Worker::cancelLocked(Job& job, std::string const& why)
 {
     if (terminal(job.state))
@@ -973,12 +1212,27 @@ void Worker::expireLeases()
     {
         std::lock_guard lock{mutex_};
         auto const now = Clock::now();
+        std::vector<std::shared_ptr<Job>> filesDue;
         for (auto const& [key, job] : jobs_)
         {
-            if (job->leaseUntil < now)
+            if (job->keepsFile())
+            {
+                // A finished export outlives its lease: the file waits for the replay (WORKER_KEEP_FILES_H).
+                if (job->keepUntil < now)
+                {
+                    filesDue.push_back(job);
+                }
+            }
+            else if (job->leaseUntil < now)
             {
                 expired.push_back(job);
             }
+        }
+        for (auto const& job : filesDue)
+        {
+            removeLocked(job);
+            metrics_.inc("worker_files_expired_total");
+            logInfo("job_file_expired", {{"client", job->client}, {"job", job->key}, {"bytes", std::to_string(job->fileBytes)}});
         }
         for (auto const& job : expired)
         {
@@ -1029,13 +1283,13 @@ void Worker::leaseLoop()
 
 // --------------------------------------------------------------------------------------------------- runners
 
-std::shared_ptr<Worker::Job> Worker::nextJobLocked()
+std::shared_ptr<Worker::Job> Worker::nextJobLocked(JobKind kind)
 {
     // Round-robin per client: the next client after the last one served that has a queued job, its oldest job.
     std::map<std::string, std::shared_ptr<Job>> oldest;
     for (auto const& [key, job] : jobs_)
     {
-        if (job->state != "queued")
+        if (job->state != "queued" || job->request.kind != kind)
         {
             continue;
         }
@@ -1049,7 +1303,7 @@ std::shared_ptr<Worker::Job> Worker::nextJobLocked()
     {
         return nullptr;
     }
-    auto it = oldest.upper_bound(lastClient_);
+    auto it = oldest.upper_bound(lastClient_[static_cast<int>(kind)]);
     if (it == oldest.end())
     {
         it = oldest.begin();
@@ -1057,30 +1311,37 @@ std::shared_ptr<Worker::Job> Worker::nextJobLocked()
     return it->second;
 }
 
-void Worker::runnerLoop()
+void Worker::runnerLoop(JobKind kind)
 {
+    bool const exporter = kind == JobKind::Export;
+    if (exporter)
+    {
+        // Encoding loses to everything else on this host (the RIFE helper is niced the same way).
+        ::setpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)), 10);
+        prepareExportThread();
+    }
     while (true)
     {
         std::shared_ptr<Job> job;
         {
             std::unique_lock lock{mutex_};
-            cv_.wait(lock, [&] { return stopping_ || nextJobLocked() != nullptr; });
+            cv_.wait(lock, [&] { return stopping_ || nextJobLocked(kind) != nullptr; });
             if (stopping_)
             {
                 return;
             }
-            job = nextJobLocked();
-            lastClient_ = job->client;
+            job = nextJobLocked(kind);
+            lastClient_[static_cast<int>(kind)] = job->client;
             job->state = "running";
-            job->phase = "rendering";
+            job->phase = exporter ? "encoding" : "rendering";
             job->running = true;
-            ++runningRenders_;
+            ++(exporter ? runningExports_ : runningRenders_);
         }
-        runRender(job);
+        runJob(job);
         {
             std::lock_guard lock{mutex_};
             job->running = false;
-            --runningRenders_;
+            --(exporter ? runningExports_ : runningRenders_);
             if (job->removed)
             {
                 trash_.push_back(job->dir);
@@ -1090,37 +1351,108 @@ void Worker::runnerLoop()
     }
 }
 
-void Worker::runRender(std::shared_ptr<Job> const& job)
+void Worker::runJob(std::shared_ptr<Job> const& job)
 {
     auto const started = Clock::now();
-    logInfo("job_started", {{"client", job->client}, {"job", job->key}, {"engine", config_.fakeEngine.empty() ? "rife" : "fake-" + config_.fakeEngine}});
+    bool const exporter = job->isExport();
+    char const* kind = jobKindName(job->request.kind);
+    logInfo("job_started", {{"client", job->client},
+                               {"job", job->key},
+                               {"kind", kind},
+                               {"engine", exporter ? job->request.exports.format : config_.fakeEngine.empty() ? "rife" : "fake-" + config_.fakeEngine}});
     std::string error;
-    bool const ok = config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, error);
+    bool const ok = exporter ? runExport(job, error) : config_.fakeEngine == "blend" ? runBlend(job, error) : runRife(job, error);
+    // An export's file: its size and SHA-256 before it is announced done (the replay checks both after the download).
+    std::string digest;
+    std::uint64_t bytes = 0;
+    bool const hashed = ok && exporter && sha256File(job->filePath, digest, &bytes);
+    if (ok && exporter)
+    {
+        // The sources are not needed any more; only the file stays.
+        std::error_code ec;
+        for (auto const& entry : fs::directory_iterator(job->dir, ec))
+        {
+            if (entry.path().string() != job->filePath)
+            {
+                std::error_code ignored;
+                fs::remove(entry.path(), ignored);
+            }
+        }
+    }
     auto const seconds = std::chrono::duration<double>(Clock::now() - started).count();
     std::lock_guard lock{mutex_};
     if (job->state == "cancelled")
     {
-        logInfo("job_cancelled", {{"client", job->client}, {"job", job->key}, {"rendered", std::to_string(job->ready)}});
+        logInfo("job_cancelled", {{"client", job->client}, {"job", job->key}, {"kind", kind}, {"done", std::to_string(job->ready)}});
     }
-    else if (ok)
+    else if (ok && (!exporter || hashed))
     {
+        if (exporter)
+        {
+            job->fileBytes = static_cast<std::int64_t>(bytes);
+            job->fileSha256 = digest;
+            job->keepUntil = Clock::now() + std::chrono::milliseconds(config_.keepFilesMs);
+        }
         job->state = "done";
         job->phase = "done";
-        metrics_.inc("worker_jobs_total", {{"kind", "render"}, {"result", "done"}});
+        metrics_.inc("worker_jobs_total", {{"kind", kind}, {"result", "done"}});
         logInfo("job_done", {{"client", job->client},
                                 {"job", job->key},
-                                {"pictures", std::to_string(job->ready)},
+                                {"kind", kind},
+                                {exporter ? "frames" : "pictures", std::to_string(job->ready)},
+                                {"bytes", std::to_string(bytes)},
+                                {"encoder", job->encoder},
                                 {"seconds", std::to_string(seconds)},
                                 {"fps", std::to_string(seconds > 0 ? static_cast<double>(job->ready) / seconds : 0.0)}});
     }
     else
     {
+        if (ok)
+        {
+            error = "cannot read the exported file back for its digest";
+        }
         job->state = "failed";
         job->phase = "done";
         job->error = error;
-        metrics_.inc("worker_jobs_total", {{"kind", "render"}, {"result", "failed"}});
-        logWarn("job_failed", {{"client", job->client}, {"job", job->key}, {"error", error}});
+        job->filePath.clear();
+        metrics_.inc("worker_jobs_total", {{"kind", kind}, {"result", "failed"}});
+        logWarn("job_failed", {{"client", job->client}, {"job", job->key}, {"kind", kind}, {"error", error}});
     }
+}
+
+bool Worker::runExport(std::shared_ptr<Job> const& job, std::string& error)
+{
+    auto const& spec = job->request.exports;
+    auto const path = job->dir + "/" + job->key + "." + exportFileExtension(spec.format);
+    {
+        std::lock_guard lock{mutex_};
+        job->filePath = path;
+    }
+    ExportSourceReader read = [&job](std::string const& key, std::vector<std::uint8_t>& out) {
+        return readFileMaybeEmpty(job->sourcePath(key), out);
+    };
+    ExportRun run;
+    run.keepGoing = [&] {
+        std::unique_lock lock{mutex_};
+        if (config_.fakeDelayMs > 0 && job->ready > 0)
+        {
+            // Tests: a pause between frames, cut short by a cancel.
+            cv_.wait_for(lock, std::chrono::milliseconds(config_.fakeDelayMs), [&] { return job->state == "cancelled" || stopping_; });
+        }
+        return job->state != "cancelled";
+    };
+    run.opened = [&](std::string const& encoder) {
+        std::lock_guard lock{mutex_};
+        job->encoder = encoder;
+    };
+    run.progress = [&](std::size_t done) {
+        {
+            std::lock_guard lock{mutex_};
+            job->ready = done;
+        }
+        metrics_.inc("worker_frames_total", {{"format", spec.format}});
+    };
+    return runExportJob(spec, path, read, exportGpuAvailable(), job->key, run, error);
 }
 
 bool Worker::runBlend(std::shared_ptr<Job> const& job, std::string& error)

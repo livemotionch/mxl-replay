@@ -38,6 +38,7 @@ pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil l
 # worker (mxl-replay-worker) links only these; replay-core links them too.
 add_library(replay-media STATIC
     src/util/sha1.cpp
+    src/util/sha256.cpp
     src/util/uuid.cpp
     src/util/logging.cpp
     src/util/json.cpp
@@ -55,16 +56,25 @@ target_include_directories(replay-media PUBLIC src third_party)
 target_link_libraries(replay-media PUBLIC Threads::Threads PkgConfig::JPEG ${CMAKE_DL_LIBS})
 target_compile_options(replay-media PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 
+# The clip exporter (FFmpeg) and what it needs on the GPU (the flow and nvJPEG code, the CUDA kernels when the
+# toolkit is there). The worker links it for export jobs without the engine; replay-core links it too.
+add_library(replay-export STATIC
+    src/media/mosaic.cpp
+    src/flow/dis.cpp
+    src/flow/cuda_flow.cpp
+    src/flow/ofa.cpp
+    src/ops/exporter.cpp
+)
+target_include_directories(replay-export PUBLIC src third_party)
+target_link_libraries(replay-export PUBLIC replay-media Threads::Threads PkgConfig::AV ${CMAKE_DL_LIBS})
+target_compile_options(replay-export PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+
 add_library(replay-core STATIC
     src/media/audio.cpp
     src/media/anc.cpp
     src/media/scale.cpp
     src/media/convert.cpp
-    src/media/mosaic.cpp
     src/media/overlay.cpp
-    src/flow/dis.cpp
-    src/flow/cuda_flow.cpp
-    src/flow/ofa.cpp
     src/record/hfr.cpp
     src/record/ring.cpp
     src/playout/scheduler.cpp
@@ -84,7 +94,6 @@ add_library(replay-core STATIC
     src/ops/api.cpp
     src/ops/preview.cpp
     src/ops/publisher.cpp
-    src/ops/exporter.cpp
     src/ops/child.cpp
     src/app/engine.cpp
     src/app/jobpolicy.cpp
@@ -93,7 +102,7 @@ add_library(replay-core STATIC
     src/nmos/node.cpp
 )
 target_include_directories(replay-core PUBLIC src third_party)
-target_link_libraries(replay-core PUBLIC replay-media Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
+target_link_libraries(replay-core PUBLIC replay-export replay-media Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
 target_compile_options(replay-core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 if(REPLAY_WITH_BLEND2D)
     set(DEJAVU_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/media/dejavu_sans.hpp)
@@ -142,12 +151,14 @@ find_package(CUDAToolkit QUIET)
 if(CUDAToolkit_FOUND)
     set(CMAKE_CUDA_ARCHITECTURES 75 86 89)
     enable_language(CUDA)
-    target_sources(replay-core PRIVATE src/flow/dis_cuda.cu)
-    set_target_properties(replay-core PROPERTIES CUDA_ARCHITECTURES "75;86;89" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    target_link_libraries(replay-core PUBLIC CUDA::cudart CUDA::nvjpeg ${CMAKE_DL_LIBS})
+    target_sources(replay-export PRIVATE src/flow/dis_cuda.cu)
+    set_target_properties(replay-export PROPERTIES CUDA_ARCHITECTURES "75;86;89" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    target_link_libraries(replay-export PUBLIC CUDA::cudart CUDA::nvjpeg ${CMAKE_DL_LIBS})
     # NVIDIA Optical Flow SDK interface headers (BSD-3-Clause), loaded at run time from the driver.
+    target_include_directories(replay-export PRIVATE third_party/nvof)
     target_include_directories(replay-core PRIVATE third_party/nvof)
-    target_compile_definitions(replay-core PUBLIC REPLAY_WITH_CUDA=1 REPLAY_WITH_NVJPEG=1)
+    # PUBLIC: replay-core and the worker see them through replay-export.
+    target_compile_definitions(replay-export PUBLIC REPLAY_WITH_CUDA=1 REPLAY_WITH_NVJPEG=1)
 endif()
 
 # The RIFE helper for clip renders (render ahead): built when ONNX Runtime is there
@@ -160,9 +171,10 @@ if(ONNXRUNTIME_ROOT AND EXISTS ${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h
     set_target_properties(mxl-replay-rife PROPERTIES BUILD_RPATH ${ONNXRUNTIME_ROOT}/lib INSTALL_RPATH /usr/local/lib)
 endif()
 
-# The render worker (docs/plans/remote-workers.md, docs/worker-protocol.md): replay-media only, no engine, MXL or NMOS.
-add_executable(mxl-replay-worker src/worker/main.cpp src/worker/worker.cpp)
-target_link_libraries(mxl-replay-worker PRIVATE replay-media)
+# The render and export worker (docs/plans/remote-workers.md, docs/worker-protocol.md): replay-media and
+# replay-export only, no engine, MXL or NMOS.
+add_executable(mxl-replay-worker src/worker/main.cpp src/worker/worker.cpp src/worker/exportjob.cpp)
+target_link_libraries(mxl-replay-worker PRIVATE replay-export replay-media)
 target_compile_options(mxl-replay-worker PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 if(REPLAY_BUILD_TESTS)
@@ -188,6 +200,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_jobs.cpp
         tests/unit/test_worker.cpp
         src/worker/worker.cpp
+        src/worker/exportjob.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

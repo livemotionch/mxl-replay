@@ -71,6 +71,8 @@ std::string statusText(int status)
         return "Accepted";
     case 204:
         return "No Content";
+    case 206:
+        return "Partial Content";
     case 400:
         return "Bad Request";
     case 404:
@@ -85,6 +87,8 @@ std::string statusText(int status)
         return "Length Required";
     case 413:
         return "Payload Too Large";
+    case 416:
+        return "Range Not Satisfiable";
     case 507:
         return "Insufficient Storage";
     case 500:
@@ -293,25 +297,34 @@ struct HttpServer::Impl
             std::ifstream in(response.filePath, std::ios::binary);
             std::error_code ec;
             auto const size = std::filesystem::file_size(response.filePath, ec);
-            if (!in || ec)
+            // A slice (fileLength set: a Range answer) must lie inside the file as it is now.
+            bool const slice = response.fileLength.has_value();
+            bool const fits = !slice || (response.fileOffset <= size && *response.fileLength <= size - response.fileOffset);
+            if (!in || ec || !fits)
             {
                 auto const message = responseText(errorResponse(404, "the file is gone"));
                 sendAll(fd, message.data(), message.size());
             }
             else
             {
-                auto const head = responseHead(response, size);
+                std::uint64_t left = slice ? *response.fileLength : size;
+                if (slice && response.fileOffset > 0)
+                {
+                    in.seekg(static_cast<std::streamoff>(response.fileOffset));
+                }
+                auto const head = responseHead(response, left);
                 bool ok = sendAll(fd, head.data(), head.size());
                 std::vector<char> chunk(1 << 20);
-                while (ok && in)
+                while (ok && in && left > 0)
                 {
-                    in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                    in.read(chunk.data(), static_cast<std::streamsize>(std::min<std::uint64_t>(chunk.size(), left)));
                     auto const got = in.gcount();
                     ok = got > 0 ? sendAll(fd, chunk.data(), static_cast<std::size_t>(got)) : ok;
                     if (got <= 0)
                     {
                         break;
                     }
+                    left -= static_cast<std::uint64_t>(got);
                 }
             }
             ::close(fd);

@@ -153,9 +153,17 @@ struct ExportFrame
     bool operator==(ExportFrame const&) const = default;
 };
 
-// A clip export (kind "export"): ClipExporter::Options and the frames in output order. With `audio`, frame n's
-// audio travels as a source record keyed `audio/<n>` (audio, no picture); without it the worker writes silence.
-// Phase 2 of the plan: the worker validates export jobs but does not run them yet (501).
+// A clip export (kind "export"): ClipExporter::Options and the frames in output order.
+//
+// Sources: each picture a frame names travels once as a Source record keyed by its source key (the stored
+// picture, no audio). With `audio`, frame n's audio travels as a Source record keyed `audio/<n>` (exportAudioKey):
+// no picture, interleaved float32 with `audio_channels` per sample frame, as ClipExporter::frame takes it; an empty
+// one means silence for that frame. Without `audio`, every frame is silence. A picture key may not start with
+// "audio/".
+//
+// The worker builds each output frame as Engine::runExport does: A as is; with B, `blendPick(phase)`
+// (media/picture.hpp): A at phase ≤ 0.02, B at ≥ 0.98, else A and B blended at the phase (GPU when the worker has
+// one and `codec` is jpeg, else the CPU) and coded with `codec` at `quality` before the exporter takes it.
 struct ExportSpec
 {
     std::string format = "mp4"; // mp4 | prores
@@ -167,14 +175,28 @@ struct ExportSpec
     bool allowGpu = true;
     std::vector<ExportFrame> frames;
     bool audio = false;
+    // How a blended frame is coded before the exporter decodes it (the replay's REPLAY_CODEC and
+    // REPLAY_JPEG_QUALITY), so a remote export matches a local one. Optional in JSON (92, jpeg).
+    int quality = 92;
+    std::string codec = "jpeg"; // jpeg | vmx
     bool operator==(ExportSpec const&) const = default;
 
     [[nodiscard]] std::string toJson() const;
     [[nodiscard]] static bool fromJson(Json const& json, ExportSpec& out, std::string& error);
     // Every source key the frames name, each once, in output order (with `audio`, `audio/<n>` after frame n's
-    // pictures).
+    // pictures). This is the upload order, and what `GET …/missing` lists until it arrives.
     [[nodiscard]] std::vector<std::string> neededSources() const;
+    // Audio sample frames per output frame at 48 kHz (silence is this long).
+    [[nodiscard]] std::size_t samplesPerFrame() const;
 };
+
+// The source key of output frame n's audio: "audio/<n>".
+[[nodiscard]] std::string exportAudioKey(std::size_t frame);
+// The frame whose audio `key` carries, or nullopt when it is a picture key.
+[[nodiscard]] std::optional<std::size_t> exportAudioFrame(std::string_view key);
+// One Source record of an export upload: a stored picture under its source key, or frame n's audio (empty: silence).
+void appendExportPictureRecord(std::string& out, std::string_view sourceKey, std::vector<std::uint8_t> const& picture);
+void appendExportAudioRecord(std::string& out, std::size_t frame, std::vector<float> const& samples);
 
 enum class JobKind
 {
@@ -208,7 +230,8 @@ struct JobStatus
     JobKind kind = JobKind::Render;
     std::string state = "waiting";
     std::string phase = "sources"; // sources | queued | rendering | encoding | done
-    double progress = 0;           // results ready / results total
+    // results ready / results total. For an export: frames encoded / frames.
+    double progress = 0;
     std::int64_t haveSources = 0;
     std::int64_t sourcesTotal = 0;
     std::int64_t resultsReady = 0; // rendered pictures, counted from start_index
@@ -218,6 +241,13 @@ struct JobStatus
     std::int64_t nextIndex = 0;
     std::string error;
     std::uint64_t leaseExpiresNs = 0; // Unix time
+    // Exports, once done: the file's size and SHA-256 (base64, as in the download's Digest header), what encoded
+    // the video ("x264", "nvenc", "prores"; set once running), and when the worker deletes the file (Unix ns;
+    // WORKER_KEEP_FILES_H after the job ended). 0 / empty before.
+    std::int64_t fileBytes = 0;
+    std::string fileSha256;
+    std::string encoder;
+    std::uint64_t fileExpiresNs = 0;
     bool operator==(JobStatus const&) const = default;
 
     [[nodiscard]] std::string toJson() const;

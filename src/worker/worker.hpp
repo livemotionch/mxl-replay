@@ -1,8 +1,8 @@
 #pragma once
 
-// mxl-replay-worker: runs RIFE clip renders for replays (docs/plans/remote-workers.md, phase 1;
-// docs/worker-protocol.md). The replay submits a job, uploads the source pictures and pulls the rendered ones; the
-// worker never connects anywhere. Export jobs are validated but not run yet (501, phase 2).
+// mxl-replay-worker: runs RIFE clip renders and clip exports for replays (docs/plans/remote-workers.md, phases 1
+// and 2; docs/worker-protocol.md). The replay submits a job, uploads the source pictures (and an export's audio)
+// and pulls the rendered pictures or the exported file; the worker never connects anywhere.
 
 #include "ops/httpserver.hpp"
 #include "ops/metrics.hpp"
@@ -16,7 +16,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace replay::worker
@@ -31,7 +33,8 @@ struct WorkerConfig
     int maxExports = 1;
     // No request for a job for this long cancels it and deletes its scratch (WORKER_LEASE_S).
     std::int64_t leaseMs = 60000;
-    int keepFilesHours = 24;
+    // A finished export's file is kept this long after the job ended, whatever its lease (WORKER_KEEP_FILES_H).
+    std::int64_t keepFilesMs = 24ll * 3600 * 1000;
     std::string rifeHelper = "/usr/local/bin/mxl-replay-rife";
     std::string rifeModel = "/usr/local/share/mxl-replay/rife.onnx";
     // "blend": no helper, a CPU blend of A and B at the phase stands in for RIFE (tests, CI).
@@ -43,6 +46,10 @@ struct WorkerConfig
 
 // The configuration from the environment (WORKER_*, REPLAY_RIFE_MODEL). Throws StartupError(78) when invalid.
 [[nodiscard]] WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& getenv);
+// A `Range` header against a file of `size` bytes (RFC 9110 §14.1.2, one range: "bytes=a-b", "bytes=a-",
+// "bytes=-n"). Returns {first, length}; nullopt when the header is absent, malformed or names several ranges (the
+// whole file is sent then), and sets `unsatisfiable` when it is a valid range outside the file (416).
+[[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> parseByteRange(std::string const& header, std::uint64_t size, bool& unsatisfiable);
 // "name:token,name:token" → token → name; false and `error` when malformed, a name or token repeats or is empty.
 [[nodiscard]] bool parseWorkerTokens(std::string const& text, std::map<std::string, std::string>& out, std::string& error);
 
@@ -81,15 +88,17 @@ private:
     HttpResponse postSources(std::shared_ptr<Job> const& job, HttpRequest const& request);
     HttpResponse results(std::shared_ptr<Job> const& job, std::string const& query);
     HttpResponse deleteJob(std::shared_ptr<Job> const& job);
+    HttpResponse file(std::shared_ptr<Job> const& job, HttpRequest const& request);
     std::shared_ptr<Job> findJob(std::string const& client, std::string const& key);
 
     JobStatus statusOf(Job const& job) const;
     void renew(Job& job);
     void cancelLocked(Job& job, std::string const& why);
     void removeLocked(std::shared_ptr<Job> const& job);
-    void runnerLoop();
-    std::shared_ptr<Job> nextJobLocked();
-    void runRender(std::shared_ptr<Job> const& job);
+    void runnerLoop(JobKind kind);
+    std::shared_ptr<Job> nextJobLocked(JobKind kind);
+    void runJob(std::shared_ptr<Job> const& job);
+    bool runExport(std::shared_ptr<Job> const& job, std::string& error);
     bool runRife(std::shared_ptr<Job> const& job, std::string& error);
     bool runBlend(std::shared_ptr<Job> const& job, std::string& error);
     void leaseLoop();
@@ -97,6 +106,8 @@ private:
 
     WorkerConfig config_;
     std::vector<std::string> engines_;
+    // The export formats offered (none with WORKER_MAX_EXPORTS=0).
+    std::vector<std::string> formats_;
     std::string gpuName_;
     std::int64_t gpuMemoryMb_ = 0;
     Metrics metrics_;
@@ -108,8 +119,10 @@ private:
     bool started_ = false;
     std::map<std::string, std::shared_ptr<Job>> jobs_;
     std::uint64_t serial_ = 0;
-    std::string lastClient_;
+    // The client served last, per kind (render, export): the round-robin's place.
+    std::string lastClient_[2];
     int runningRenders_ = 0;
+    int runningExports_ = 0;
     // Scratch directories to delete (on the lease thread, not on a request).
     std::vector<std::string> trash_;
     std::vector<std::thread> runners_;

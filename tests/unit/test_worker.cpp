@@ -2,8 +2,15 @@
 
 #include "config/config.hpp"
 #include "media/picture.hpp"
+#include "util/sha256.hpp"
+#include "util/sha1.hpp"
+#include "worker/exportjob.hpp"
 #include "worker/protocol.hpp"
 #include "worker/worker.hpp"
+
+extern "C" {
+#include <libavformat/avformat.h>
+}
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -434,6 +441,8 @@ TEST_CASE("protocol: render spec JSON round trip and validation")
 TEST_CASE("protocol: export spec and job request JSON round trip")
 {
     ExportSpec spec;
+    spec.quality = 80;
+    spec.codec = "vmx";
     spec.format = "prores";
     spec.fpsNum = 60000;
     spec.fpsDen = 1001;
@@ -463,6 +472,14 @@ TEST_CASE("protocol: export spec and job request JSON round trip")
     CHECK_FALSE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"frames":[{"a":"x","b":"y"}]}})", back, error));
     CHECK_FALSE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"avi","width":64,"height":32,"fps_num":50,"fps_den":1,"frames":[{"a":"x"}]}})", back, error));
     CHECK_FALSE(JobRequest::fromJson(R"({"kind":"film","spec":{}})", back, error));
+    // quality and codec are optional; a picture key may not look like an audio key.
+    REQUIRE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"frames":[{"a":"x"}]}})", back, error));
+    CHECK(back.exports.quality == 92);
+    CHECK(back.exports.codec == "jpeg");
+    CHECK_FALSE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"frames":[{"a":"audio/0"}]}})", back, error));
+    CHECK_FALSE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"codec":"png","frames":[{"a":"x"}]}})", back, error));
+    CHECK_FALSE(JobRequest::fromJson(R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"quality":0,"frames":[{"a":"x"}]}})", back, error));
+
     CHECK_FALSE(JobRequest::fromJson("not json", back, error));
 }
 
@@ -485,6 +502,13 @@ TEST_CASE("protocol: status documents round trip")
     std::string error;
     REQUIRE(JobStatus::fromJson(status.toJson(), back, error));
     CHECK(back == status);
+    status.kind = JobKind::Export;
+    status.fileBytes = 123456789012;
+    status.fileSha256 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+    status.encoder = "x264";
+    status.fileExpiresNs = 1764000000999999999ull;
+    REQUIRE(JobStatus::fromJson(status.toJson(), back, error));
+    CHECK(back == status);
 
     WorkerStatus worker;
     worker.version = "1.8.7";
@@ -495,6 +519,10 @@ TEST_CASE("protocol: status documents round trip")
     worker.renderSlots = 2;
     worker.queuedRenders = 3;
     worker.runningRenders = 1;
+    worker.formats = {"mp4", "prores"};
+    worker.exportSlots = 2;
+    worker.queuedExports = 4;
+    worker.runningExports = 2;
     worker.accepting = false;
     worker.fakeEngine = "blend";
     WorkerStatus workerBack;
@@ -531,7 +559,7 @@ TEST_CASE("worker config: tokens and environment")
     CHECK(config.maxRenders == 1);
     CHECK(config.maxExports == 1);
     CHECK(config.leaseMs == 60000);
-    CHECK(config.keepFilesHours == 24);
+    CHECK(config.keepFilesMs == 24ll * 3600 * 1000);
     CHECK(config.fakeEngine.empty());
 
     auto exitCode = [&](std::string const& name, std::string const& value) {
@@ -559,6 +587,10 @@ TEST_CASE("worker config: tokens and environment")
     CHECK(exitCode("WORKER_FAKE_ENGINE", "rife") == 78);
     CHECK(exitCode("WORKER_FAKE_ENGINE", "blend") == 0);
     CHECK(exitCode("WORKER_LEASE_S", "30") == 0);
+    CHECK(exitCode("WORKER_KEEP_FILES_H", "0") == 78);
+    CHECK(exitCode("WORKER_MAX_EXPORTS", "0") == 0);
+    env["WORKER_KEEP_FILES_H"] = "2";
+    CHECK(workerConfigFromEnv(get).keepFilesMs == 2ll * 3600 * 1000);
 }
 
 // -------------------------------------------------------------------------------------------- the worker
@@ -767,16 +799,6 @@ TEST_CASE("worker: a results stream ends after the idle time without an End reco
     CHECK(f.call("GET", "/v1/jobs/n.render-5/results?from=x").status == 400);
 }
 
-TEST_CASE("worker: export jobs are validated, not run yet")
-{
-    Fixture f;
-    auto const valid = R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":50,"fps_den":1,"frames":[{"a":"x"}]}})";
-    CHECK(f.call("PUT", "/v1/jobs/n.export-1", valid).status == 501);
-    auto const invalid = R"({"kind":"export","spec":{"format":"mp4","width":64,"height":32,"fps_num":0,"fps_den":1,"frames":[{"a":"x"}]}})";
-    CHECK(f.call("PUT", "/v1/jobs/n.export-1", invalid).status == 400);
-    CHECK(f.call("GET", "/v1/jobs/n.export-1").status == 404);
-}
-
 TEST_CASE("worker: queued jobs are taken round-robin per client")
 {
     Fixture f([](WorkerConfig& c) { c.fakeDelayMs = 150; });
@@ -911,9 +933,545 @@ TEST_CASE("worker: without the helper or the fake engine it offers no engine")
     Fixture f([](WorkerConfig& c) {
         c.fakeEngine.clear();
         c.rifeHelper = "/nonexistent/mxl-replay-rife";
+        c.maxExports = 0;
     });
     auto const status = f.worker->status();
     CHECK(status.engines.empty());
+    CHECK(status.formats.empty());
     CHECK_FALSE(status.accepting);
     CHECK(f.call("PUT", "/v1/jobs/n.render-1", renderBody(renderSpec(2))).status == 400);
+}
+
+// ---------------------------------------------------------------------------------------------------- exports
+
+namespace
+{
+std::string hexOf(std::uint8_t const* data, std::size_t size)
+{
+    static char const digits[] = "0123456789abcdef";
+    std::string out;
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        out += digits[data[i] >> 4];
+        out += digits[data[i] & 15];
+    }
+    return out;
+}
+
+bool x264Available()
+{
+    auto const formats = availableExportFormats();
+    return std::find(formats.begin(), formats.end(), "mp4") != formats.end();
+}
+
+// An export of `frames` output frames over sources cam1:0…: stored frames, then blends at 0.5, 0.01 (A) and
+// 0.99 (B), repeating.
+ExportSpec exportSpec(int frames, bool audio)
+{
+    ExportSpec spec;
+    spec.format = "mp4";
+    spec.width = 64;
+    spec.height = 32;
+    spec.fpsNum = 50;
+    spec.fpsDen = 1;
+    spec.audioChannels = 2;
+    spec.allowGpu = false;
+    spec.audio = audio;
+    spec.quality = 95;
+    for (int n = 0; n < frames; ++n)
+    {
+        auto const a = "cam1:" + std::to_string(n / 4);
+        auto const b = "cam1:" + std::to_string(n / 4 + 1);
+        switch (n % 4)
+        {
+        case 0:
+            spec.frames.push_back(ExportFrame{a, std::nullopt, std::nullopt});
+            break;
+        case 1:
+            spec.frames.push_back(ExportFrame{a, b, 0.5});
+            break;
+        case 2:
+            spec.frames.push_back(ExportFrame{a, b, 0.01});
+            break;
+        default:
+            spec.frames.push_back(ExportFrame{a, b, 0.99});
+            break;
+        }
+    }
+    return spec;
+}
+
+std::string exportBody(ExportSpec const& spec)
+{
+    JobRequest request;
+    request.kind = JobKind::Export;
+    request.exports = spec;
+    return request.toJson();
+}
+
+// Every source an export needs: cam1:n is grey with luma 100 + 100·n; frame n's audio is a ramp (frame 2's empty:
+// silence).
+std::string exportSources(ExportSpec const& spec)
+{
+    std::string body;
+    for (auto const& key : spec.neededSources())
+    {
+        if (auto const frame = exportAudioFrame(key))
+        {
+            std::vector<float> samples;
+            if (*frame != 2)
+            {
+                for (std::size_t i = 0; i < spec.samplesPerFrame() * 2; ++i)
+                {
+                    samples.push_back(static_cast<float>(i % 100) / 200.f);
+                }
+            }
+            appendExportAudioRecord(body, *frame, samples);
+        }
+        else
+        {
+            appendExportPictureRecord(body, key, greyPicture(static_cast<std::uint16_t>(100 + 100 * std::stoi(key.substr(5)))));
+        }
+    }
+    return body;
+}
+
+// Packets per stream type in a media file (FFmpeg): {video, audio}; {-1, -1} when it does not open.
+std::pair<int, int> countPackets(std::string const& path)
+{
+    AVFormatContext* context = nullptr;
+    if (avformat_open_input(&context, path.c_str(), nullptr, nullptr) < 0)
+    {
+        return {-1, -1};
+    }
+    avformat_find_stream_info(context, nullptr);
+    int video = 0;
+    int audio = 0;
+    AVPacket* packet = av_packet_alloc();
+    while (av_read_frame(context, packet) >= 0)
+    {
+        auto const type = context->streams[packet->stream_index]->codecpar->codec_type;
+        video += type == AVMEDIA_TYPE_VIDEO ? 1 : 0;
+        audio += type == AVMEDIA_TYPE_AUDIO ? 1 : 0;
+        av_packet_unref(packet);
+    }
+    av_packet_free(&packet);
+    avformat_close_input(&context);
+    return {video, audio};
+}
+
+std::string headerOf(HttpResponse const& response, std::string const& name)
+{
+    for (auto const& [key, value] : response.headers)
+    {
+        if (key == name)
+        {
+            return value;
+        }
+    }
+    return {};
+}
+
+std::string fileText(std::filesystem::path const& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// A raw HTTP exchange, the head kept.
+std::pair<std::string, std::string> rawHttpWithHead(int port, std::string const& request)
+{
+    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(::send(fd, request.data(), request.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(request.size()));
+    std::string response;
+    char buf[65536];
+    ssize_t n = 0;
+    while ((n = ::recv(fd, buf, sizeof(buf), 0)) > 0)
+    {
+        response.append(buf, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    auto const headEnd = response.find("\r\n\r\n");
+    REQUIRE(headEnd != std::string::npos);
+    return {response.substr(0, headEnd), response.substr(headEnd + 4)};
+}
+} // namespace
+
+TEST_CASE("sha256: FIPS 180 vectors, streamed in odd pieces")
+{
+    auto hexDigest = [](std::array<std::uint8_t, 32> const& d) { return hexOf(d.data(), d.size()); };
+    CHECK(hexDigest(sha256("")) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(hexDigest(sha256("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(hexDigest(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) ==
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    Sha256 streamed;
+    std::string const chunk(997, 'a');
+    std::size_t left = 1000000;
+    while (left > 0)
+    {
+        auto const n = std::min(left, chunk.size());
+        streamed.update(chunk.data(), n);
+        left -= n;
+    }
+    CHECK(hexDigest(streamed.finish()) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    auto const abc = sha256("abc");
+    CHECK(base64Encode(abc.data(), abc.size()) == "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+}
+
+TEST_CASE("protocol: export audio keys and records")
+{
+    CHECK(exportAudioKey(0) == "audio/0");
+    CHECK(exportAudioKey(1234) == "audio/1234");
+    CHECK(exportAudioFrame("audio/17") == std::optional<std::size_t>(17));
+    CHECK(exportAudioFrame("audio/0") == std::optional<std::size_t>(0));
+    CHECK_FALSE(exportAudioFrame("audio/"));
+    CHECK_FALSE(exportAudioFrame("audio/07"));
+    CHECK_FALSE(exportAudioFrame("audio/1x"));
+    CHECK_FALSE(exportAudioFrame("cam1:1700000000"));
+    ExportSpec spec;
+    CHECK(spec.samplesPerFrame() == 960);
+    spec.fpsNum = 60000;
+    spec.fpsDen = 1001;
+    CHECK(spec.samplesPerFrame() == 801);
+
+    std::string body;
+    appendExportPictureRecord(body, "cam1:5", bytesOf("JPEG"));
+    appendExportAudioRecord(body, 3, {0.5f, -0.25f});
+    appendExportAudioRecord(body, 4, {});
+    FrameRecordDecoder decoder;
+    std::vector<FrameRecord> records;
+    REQUIRE(decoder.feed(body.data(), body.size(), records));
+    REQUIRE(records.size() == 3);
+    CHECK(records[0].key == "cam1:5");
+    CHECK(records[0].audio.empty());
+    CHECK(records[1].key == "audio/3");
+    CHECK(records[1].picture.empty());
+    std::vector<float> samples;
+    REQUIRE(audioFromBytes(records[1].audio, samples));
+    CHECK(samples == std::vector<float>{0.5f, -0.25f});
+    CHECK(records[2].key == "audio/4");
+    CHECK(records[2].audio.empty());
+}
+
+TEST_CASE("worker: byte ranges")
+{
+    bool unsatisfiable = false;
+    using Range = std::optional<std::pair<std::uint64_t, std::uint64_t>>;
+    CHECK(parseByteRange("bytes=0-99", 1000, unsatisfiable) == Range({0, 100}));
+    CHECK(parseByteRange("bytes=100-", 1000, unsatisfiable) == Range({100, 900}));
+    CHECK(parseByteRange("bytes=-10", 1000, unsatisfiable) == Range({990, 10}));
+    CHECK(parseByteRange("bytes=-5000", 1000, unsatisfiable) == Range({0, 1000}));
+    CHECK(parseByteRange("bytes=900-5000", 1000, unsatisfiable) == Range({900, 100}));
+    CHECK(parseByteRange(" bytes=999-999 ", 1000, unsatisfiable) == Range({999, 1}));
+    CHECK_FALSE(unsatisfiable);
+    // Not understood: the whole file.
+    CHECK_FALSE(parseByteRange("bytes=0-1,5-6", 1000, unsatisfiable));
+    CHECK_FALSE(parseByteRange("items=0-1", 1000, unsatisfiable));
+    CHECK_FALSE(parseByteRange("bytes=5-1", 1000, unsatisfiable));
+    CHECK_FALSE(parseByteRange("bytes=a-", 1000, unsatisfiable));
+    CHECK_FALSE(parseByteRange("bytes=", 1000, unsatisfiable));
+    CHECK_FALSE(unsatisfiable);
+    CHECK_FALSE(parseByteRange("bytes=1000-", 1000, unsatisfiable));
+    CHECK(unsatisfiable);
+    CHECK_FALSE(parseByteRange("bytes=-0", 1000, unsatisfiable));
+    CHECK(unsatisfiable);
+}
+
+TEST_CASE("export frames: A, the blend at the phase, B, and audio or silence")
+{
+    std::map<std::string, std::vector<std::uint8_t>> sources{{"a", greyPicture(100)}, {"b", greyPicture(300)}};
+    sources[exportAudioKey(0)] = audioToBytes({0.25f, 0.5f});
+    sources[exportAudioKey(1)] = {};
+    sources[exportAudioKey(2)] = {1, 2, 3};
+    auto read = [&](std::string const& key, std::vector<std::uint8_t>& out) {
+        auto const it = sources.find(key);
+        if (it == sources.end())
+        {
+            return false;
+        }
+        out = it->second;
+        return true;
+    };
+    ExportSpec spec;
+    spec.width = 64;
+    spec.height = 32;
+    spec.audio = true;
+    spec.quality = 95;
+    spec.frames = {ExportFrame{"a", std::nullopt, std::nullopt}, ExportFrame{"a", std::string("b"), 0.5}, ExportFrame{"a", std::string("b"), 0.02},
+        ExportFrame{"a", std::string("b"), 0.98}, ExportFrame{"missing", std::nullopt, std::nullopt}};
+    CHECK(blendPick(0.0) == BlendPick::A);
+    CHECK(blendPick(0.02) == BlendPick::A);
+    CHECK(blendPick(0.021) == BlendPick::Blend);
+    CHECK(blendPick(0.979) == BlendPick::Blend);
+    CHECK(blendPick(0.98) == BlendPick::B);
+    ExportFrameBuilder builder(spec, read, false, "job");
+    std::vector<std::uint8_t> picture;
+    std::string error;
+    REQUIRE(builder.picture(0, picture, error));
+    CHECK(picture == sources["a"]);
+    REQUIRE(builder.picture(1, picture, error));
+    Frame10 mixed;
+    REQUIRE(decodePicture422(picture.data(), picture.size(), mixed));
+    CHECK(std::abs(static_cast<int>(mixed.y[mixed.y.size() / 2]) - 200) <= 3);
+    PictureSettings settings;
+    settings.jpegQuality = 95;
+    // The same function the CPU path uses: the same bytes.
+    CHECK(picture == blendPictures422(sources["a"].data(), sources["a"].size(), sources["b"].data(), sources["b"].size(), 0.5, settings));
+    REQUIRE(builder.picture(2, picture, error));
+    CHECK(picture == sources["a"]);
+    REQUIRE(builder.picture(3, picture, error));
+    CHECK(picture == sources["b"]);
+    CHECK_FALSE(builder.picture(4, picture, error));
+    CHECK(error.find("missing") != std::string::npos);
+    CHECK(builder.blendFallbacks() == 0);
+
+    std::vector<float> audio;
+    REQUIRE(builder.audio(0, audio, error));
+    CHECK(audio == std::vector<float>{0.25f, 0.5f});
+    REQUIRE(builder.audio(1, audio, error));
+    CHECK(audio.size() == 960 * 2);
+    CHECK(std::all_of(audio.begin(), audio.end(), [](float v) { return v == 0.f; }));
+    CHECK_FALSE(builder.audio(2, audio, error));
+    CHECK_FALSE(builder.audio(3, audio, error));
+    spec.audio = false;
+    ExportFrameBuilder silent(spec, read, false, "job");
+    REQUIRE(silent.audio(0, audio, error));
+    CHECK(audio.size() == 960 * 2);
+}
+
+TEST_CASE("worker: an export runs through x264, with its file, size and digest")
+{
+    if (!x264Available())
+    {
+        MESSAGE("FFmpeg has no libx264 here: the export test is skipped");
+        return;
+    }
+    Fixture f;
+    auto const status = f.worker->status();
+    CHECK(std::find(status.formats.begin(), status.formats.end(), "mp4") != status.formats.end());
+    CHECK(status.exportSlots == 1);
+    auto const spec = exportSpec(24, true);
+    auto const put = f.call("PUT", "/v1/jobs/n.export-1", exportBody(spec));
+    REQUIRE(put.status == 201);
+    CHECK(f.call("PUT", "/v1/jobs/n.export-1", exportBody(spec)).status == 200);
+    auto other = spec;
+    other.quality = 50;
+    CHECK(f.call("PUT", "/v1/jobs/n.export-1", exportBody(other)).status == 409);
+    CHECK(f.worker->status().queuedExports == 1);
+    // Not done yet: no file, and an export has no results stream.
+    CHECK(f.call("GET", "/v1/jobs/n.export-1/file").status == 409);
+    CHECK(f.call("GET", "/v1/jobs/n.export-1/results").status == 400);
+    auto missing = f.call("GET", "/v1/jobs/n.export-1/missing");
+    CHECK(missing.body.find("\"audio/23\"") != std::string::npos);
+    CHECK(f.call("POST", "/v1/jobs/n.export-1/sources", exportSources(spec)).status == 200);
+    f.waitFor("n.export-1", "done", 20000);
+    auto const done = f.jobStatus("n.export-1");
+    CHECK(done.phase == "done");
+    CHECK(done.progress == 1.0);
+    CHECK(done.resultsReady == 24);
+    CHECK(done.resultsTotal == 24);
+    CHECK(done.encoder == "x264");
+    CHECK(done.fileBytes > 0);
+    CHECK(done.fileExpiresNs > done.leaseExpiresNs);
+
+    auto const file = f.call("GET", "/v1/jobs/n.export-1/file");
+    REQUIRE(file.status == 200);
+    CHECK(file.contentType == "video/mp4");
+    REQUIRE_FALSE(file.filePath.empty());
+    CHECK(static_cast<std::int64_t>(std::filesystem::file_size(file.filePath)) == done.fileBytes);
+    std::string digest;
+    REQUIRE(sha256File(file.filePath, digest));
+    CHECK(digest == done.fileSha256);
+    CHECK(headerOf(file, "Digest") == "sha-256=" + digest);
+    CHECK(headerOf(file, "Accept-Ranges") == "bytes");
+    auto const packets = countPackets(file.filePath);
+    CHECK(packets.first == 24);
+    CHECK(packets.second > 0);
+    // Only the file is left in the job's scratch; no .part.
+    std::vector<std::string> left;
+    for (auto const& entry : std::filesystem::directory_iterator(f.dir.path / "jobs" / "n.export-1"))
+    {
+        left.push_back(entry.path().filename().string());
+    }
+    CHECK(left == std::vector<std::string>{"n.export-1.mp4"});
+
+    auto const metrics = f.call("GET", "/metrics", {}, "").body;
+    CHECK(metrics.find("mxl_replay_worker_jobs_total{kind=\"export\",result=\"done\"} 1") != std::string::npos);
+    CHECK(f.call("DELETE", "/v1/jobs/n.export-1/file").status == 200);
+    CHECK(f.call("GET", "/v1/jobs/n.export-1").status == 404);
+    f.worker->expireLeases();
+    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-1"));
+}
+
+TEST_CASE("worker: export sources are checked by kind")
+{
+    if (!x264Available())
+    {
+        return;
+    }
+    Fixture f;
+    auto const spec = exportSpec(2, true);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.export-2", exportBody(spec)).status == 201);
+    std::string body;
+    appendFrameRecord(body, RecordKind::Source, "audio/0", greyPicture(100).data(), greyPicture(100).size());
+    CHECK(f.call("POST", "/v1/jobs/n.export-2/sources", body).status == 400);
+    body.clear();
+    auto const picture = greyPicture(100);
+    auto const audio = audioToBytes({0.f, 0.f});
+    appendFrameRecord(body, RecordKind::Source, "cam1:0", picture.data(), picture.size(), audio.data(), audio.size());
+    CHECK(f.call("POST", "/v1/jobs/n.export-2/sources", body).status == 400);
+    body.clear();
+    auto const odd = audioToBytes({0.f, 0.f, 0.f});
+    appendFrameRecord(body, RecordKind::Source, "audio/0", nullptr, 0, odd.data(), odd.size());
+    CHECK(f.call("POST", "/v1/jobs/n.export-2/sources", body).status == 400);
+    body.clear();
+    appendExportAudioRecord(body, 7, {});
+    CHECK(f.call("POST", "/v1/jobs/n.export-2/sources", body).status == 400);
+    CHECK(f.jobStatus("n.export-2").haveSources == 0);
+    // A format the worker lacks, or exports switched off.
+    Fixture none([](WorkerConfig& c) { c.maxExports = 0; });
+    CHECK(none.worker->status().formats.empty());
+    CHECK(none.call("PUT", "/v1/jobs/n.export-3", exportBody(spec)).status == 400);
+}
+
+TEST_CASE("worker: an export is cancelled mid-way and its scratch goes")
+{
+    if (!x264Available())
+    {
+        return;
+    }
+    Fixture f([](WorkerConfig& c) { c.fakeDelayMs = 50; });
+    auto const spec = exportSpec(200, false);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.export-4", exportBody(spec)).status == 201);
+    REQUIRE(f.call("POST", "/v1/jobs/n.export-4/sources", exportSources(spec)).status == 200);
+    f.waitFor("n.export-4", "running");
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (f.jobStatus("n.export-4").resultsReady < 2 && std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    auto const running = f.jobStatus("n.export-4");
+    CHECK(running.phase == "encoding");
+    CHECK(running.progress > 0);
+    CHECK(running.progress < 1);
+    CHECK(f.worker->status().runningExports == 1);
+    auto const deleted = f.call("DELETE", "/v1/jobs/n.export-4");
+    REQUIRE(deleted.status == 200);
+    JobStatus status;
+    std::string error;
+    REQUIRE(JobStatus::fromJson(deleted.body, status, error));
+    CHECK(status.state == "cancelled");
+    CHECK(f.call("GET", "/v1/jobs/n.export-4/file").status == 404);
+    auto const gone = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::filesystem::exists(f.dir.path / "jobs" / "n.export-4") && std::chrono::steady_clock::now() < gone)
+    {
+        f.worker->expireLeases();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-4"));
+    CHECK(f.worker->status().runningExports == 0);
+}
+
+TEST_CASE("worker: a finished export's file outlives its lease, then expires")
+{
+    if (!x264Available())
+    {
+        return;
+    }
+    Fixture f([](WorkerConfig& c) {
+        c.leaseMs = 200;
+        c.keepFilesMs = 1500;
+    });
+    auto const spec = exportSpec(4, false);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.export-5", exportBody(spec)).status == 201);
+    REQUIRE(f.call("POST", "/v1/jobs/n.export-5/sources", exportSources(spec)).status == 200);
+    f.waitFor("n.export-5", "done", 10000);
+    // Well past the lease: still there.
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    CHECK(f.jobStatus("n.export-5").state == "done");
+    CHECK(f.call("GET", "/v1/jobs/n.export-5/file").status == 200);
+    // Past WORKER_KEEP_FILES_H: gone, with the file.
+    auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (f.call("GET", "/v1/jobs/n.export-5").status != 404 && std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(f.call("GET", "/v1/jobs/n.export-5").status == 404);
+    auto const gone = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::filesystem::exists(f.dir.path / "jobs" / "n.export-5") && std::chrono::steady_clock::now() < gone)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK_FALSE(std::filesystem::exists(f.dir.path / "jobs" / "n.export-5"));
+    CHECK(f.call("GET", "/metrics", {}, "").body.find("mxl_replay_worker_files_expired_total 1") != std::string::npos);
+
+    // An unfinished export still goes with its lease.
+    REQUIRE(f.call("PUT", "/v1/jobs/n.export-6", exportBody(spec)).status == 201);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    CHECK(f.call("GET", "/v1/jobs/n.export-6").status == 404);
+}
+
+TEST_CASE("worker: over HTTP, the export file with Range, Content-Range and Digest")
+{
+    if (!x264Available())
+    {
+        return;
+    }
+    Fixture f;
+    f.worker->listen();
+    int const port = f.worker->port();
+    auto const spec = exportSpec(12, true);
+    REQUIRE(f.call("PUT", "/v1/jobs/n.export-7", exportBody(spec)).status == 201);
+    auto const sources = exportSources(spec);
+    auto const auth = std::string("Authorization: Bearer secret-a\r\n");
+    auto posted = rawHttp(port, "POST /v1/jobs/n.export-7/sources HTTP/1.1\r\nHost: x\r\n" + auth + "Content-Type: " + kFramesContentType +
+                                    "\r\nContent-Length: " + std::to_string(sources.size()) + "\r\n\r\n" + sources);
+    CHECK(posted.first == 200);
+    f.waitFor("n.export-7", "done", 20000);
+    auto const status = f.jobStatus("n.export-7");
+    auto const full = fileText(f.dir.path / "jobs" / "n.export-7" / "n.export-7.mp4");
+    REQUIRE(static_cast<std::int64_t>(full.size()) == status.fileBytes);
+    auto const digest = sha256(full);
+    REQUIRE(base64Encode(digest.data(), digest.size()) == status.fileSha256);
+
+    auto whole = rawHttpWithHead(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\n" + auth + "\r\n");
+    CHECK(whole.first.rfind("HTTP/1.1 200", 0) == 0);
+    CHECK(whole.first.find("Content-Length: " + std::to_string(full.size())) != std::string::npos);
+    CHECK(whole.first.find("Digest: sha-256=" + status.fileSha256) != std::string::npos);
+    CHECK(whole.first.find("Accept-Ranges: bytes") != std::string::npos);
+    CHECK(whole.second == full);
+
+    // A download resumed in three ranges, the last open-ended.
+    auto const cut1 = full.size() / 3;
+    auto const cut2 = 2 * full.size() / 3;
+    std::string joined;
+    auto part = [&](std::string const& range) {
+        auto answer = rawHttpWithHead(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\n" + auth + "Range: " + range + "\r\n\r\n");
+        CHECK(answer.first.rfind("HTTP/1.1 206", 0) == 0);
+        CHECK(answer.first.find("Content-Length: " + std::to_string(answer.second.size())) != std::string::npos);
+        CHECK(answer.first.find("Digest: sha-256=" + status.fileSha256) != std::string::npos);
+        return answer;
+    };
+    auto first = part("bytes=0-" + std::to_string(cut1 - 1));
+    CHECK(first.first.find("Content-Range: bytes 0-" + std::to_string(cut1 - 1) + "/" + std::to_string(full.size())) != std::string::npos);
+    joined += first.second;
+    joined += part("bytes=" + std::to_string(cut1) + "-" + std::to_string(cut2 - 1)).second;
+    auto last = part("bytes=" + std::to_string(cut2) + "-");
+    CHECK(last.first.find("Content-Range: bytes " + std::to_string(cut2) + "-" + std::to_string(full.size() - 1) + "/" + std::to_string(full.size())) !=
+          std::string::npos);
+    joined += last.second;
+    CHECK(joined == full);
+    auto suffix = part("bytes=-100");
+    CHECK(suffix.second == full.substr(full.size() - 100));
+
+    auto refused = rawHttpWithHead(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\n" + auth + "Range: bytes=" + std::to_string(full.size()) + "-\r\n\r\n");
+    CHECK(refused.first.rfind("HTTP/1.1 416", 0) == 0);
+    CHECK(refused.first.find("Content-Range: bytes */" + std::to_string(full.size())) != std::string::npos);
+    CHECK(rawHttp(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\n\r\n").first == 401);
+    CHECK(rawHttp(port, "GET /v1/jobs/n.export-7/file HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret-b\r\n\r\n").first == 404);
 }

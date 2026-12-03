@@ -1,6 +1,9 @@
 #include "media/picture.hpp"
 
 #include "media/jpeg.hpp"
+#include "media/v210.hpp"
+
+#include <exception>
 
 namespace replay
 {
@@ -52,6 +55,35 @@ bool decodePicturePreview(std::uint8_t const* data, std::size_t size, int minWid
         return decodeVmxPreview(data, size, minWidth, frame);
     }
     return decodeJpegPreview(data, size, minWidth, frame);
+}
+
+BlendPick blendPick(double phase)
+{
+    if (phase > 0.02 && phase < 0.98)
+    {
+        return BlendPick::Blend;
+    }
+    return phase >= 0.98 ? BlendPick::B : BlendPick::A;
+}
+
+std::vector<std::uint8_t> blendPictures422(
+    std::uint8_t const* a, std::size_t sizeA, std::uint8_t const* b, std::size_t sizeB, double phase, PictureSettings const& settings)
+{
+    Frame10 frameA;
+    Frame10 frameB;
+    if (!decodePicture422(a, sizeA, frameA) || !decodePicture422(b, sizeB, frameB) || frameA.width != frameB.width || frameA.height != frameB.height)
+    {
+        return {};
+    }
+    blendInto(frameA, frameB, phase);
+    try
+    {
+        return encodePicture422(frameA, settings);
+    }
+    catch (std::exception const&)
+    {
+        return {};
+    }
 }
 
 double pictureBytesPerFrameEstimate(int width, int height, PictureSettings const& settings)

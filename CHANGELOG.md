@@ -13,8 +13,11 @@
   - Leases cancel jobs nobody asks about.
   - Queued jobs are taken round-robin per replay.
   - `WORKER_FAKE_ENGINE=blend` renders with a CPU blend instead of RIFE, for CI and hosts without a GPU.
-  - Export jobs are validated, not run yet (501).
+  - Export jobs are validated, not run yet (501). Phase 2 runs them; see above.
   - The replay does not use the worker yet.
+- `mxl-replay-worker`, phase 2 on the worker side: export jobs run (docs/worker-protocol.md, IMPLEMENTATION_PLAN.md deviation 69). The replay uploads each frame's pictures once by key and each frame's audio as an `audio/<n>` record. The worker builds each output frame as a local export does: A as is, B from phase 0.98, a blend between them on the GPU or the CPU. It writes MP4 (NVENC or x264) or ProRes with the same `ClipExporter`. `GET /v1/jobs/{key}/file` serves the finished file with `Content-Length`, a single `Range` (206) and `Digest: sha-256=…`. The job status has `file_bytes`, `file_sha256`, `encoder` and `file_expires_ns`, so the replay can check free space before it downloads. A finished file is kept `WORKER_KEEP_FILES_H` after the job ended, even when its lease runs out. The status lists the `formats` the build can write, and exports have their own slots and queue (`WORKER_MAX_EXPORTS`, 0 turns them off). The replay does not send exports to the worker yet.
+- The clip exporter and its GPU code are a library of their own, `replay-export`, linked by the replay and the worker. `HttpResponse` can send a slice of a file (`fileOffset`, `fileLength`). New: `util/sha256`, and `blendPick` and `blendPictures422` in `media/picture`.
+- New tests: SHA-256 vectors, byte ranges, export audio keys and records, the export frame builder (A, blend, B, audio, silence), and an x264 export through the worker with its frame count, size and digest. They also cover Range/Content-Range/Digest over a real socket, the file kept past its lease and then expired, cancelling an export, and source checks by kind.
 - `HttpServer` can stream a response (`HttpResponse::stream`, chunked).
 - The utilities, picture codecs, HTTP server and metrics are a library of their own, `replay-media`.
 - New tests: frame-record encoding and decoding at every split, spec and status JSON round trips, the worker's config, auth, and the job states (submit, resubmit, 409, missing sources, `start_index`, cancel, lease expiry, round-robin). They also cover the RIFE path with a stand-in helper, and chunked results over a real socket.

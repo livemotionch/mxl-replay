@@ -34,6 +34,10 @@ struct HttpResponse
     // A file sent as the body (a download): streamed from disk on a thread of its own, so a large one does not hold
     // the server; `body` is ignored. Content-Length is the file's size.
     std::string filePath;
+    // With filePath: only `fileLength` bytes from `fileOffset` (a Range answer; the handler sets status 206 and
+    // Content-Range). Content-Length is then fileLength. Unset: the whole file.
+    std::uint64_t fileOffset = 0;
+    std::optional<std::uint64_t> fileLength;
     // A body produced while it is sent (the worker's result stream): `stream` runs on a thread of its own and calls
     // `write` with each piece, sent with Transfer-Encoding: chunked; the body ends when it returns. `write` returns
     // false once the client is gone (or stopped reading for 30 s). `body` and `filePath` are ignored.

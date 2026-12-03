@@ -35,6 +35,20 @@ bool decodePicture422(std::uint8_t const* data, std::size_t size, Frame10& frame
 bool decodePictureToV210(std::uint8_t const* data, std::size_t size, int width, int height, int rowBytes, std::uint8_t* v210);
 bool decodePicturePreview(std::uint8_t const* data, std::size_t size, int minWidth, Frame10& frame);
 
+// One output frame of a clip export at a moment between stored frames A and B (Engine::runExport, the worker's
+// export jobs): A as is up to phase 0.02, B from 0.98, a blend of both in between.
+enum class BlendPick
+{
+    A,
+    Blend,
+    B
+};
+[[nodiscard]] BlendPick blendPick(double phase);
+// The CPU blend of two stored pictures at `phase` (decode both, blendInto, encode with `settings`); empty when one
+// does not decode, their sizes differ or the encode fails.
+[[nodiscard]] std::vector<std::uint8_t> blendPictures422(
+    std::uint8_t const* a, std::size_t sizeA, std::uint8_t const* b, std::size_t sizeB, double phase, PictureSettings const& settings);
+
 // For the storage budget.
 [[nodiscard]] double pictureBytesPerFrameEstimate(int width, int height, PictureSettings const& settings);
 [[nodiscard]] double pictureBytesPerHourEstimate(int width, int height, int fpsNum, int fpsDen, PictureSettings const& settings);

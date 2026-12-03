@@ -581,7 +581,7 @@ std::string ExportSpec::toJson() const
     std::ostringstream out;
     out << "{\"format\":" << jsonQuote(format) << ",\"width\":" << width << ",\"height\":" << height << ",\"fps_num\":" << fpsNum
         << ",\"fps_den\":" << fpsDen << ",\"audio_channels\":" << audioChannels << ",\"allow_gpu\":" << (allowGpu ? "true" : "false")
-        << ",\"audio\":" << (audio ? "true" : "false") << ",\"frames\":[";
+        << ",\"audio\":" << (audio ? "true" : "false") << ",\"quality\":" << quality << ",\"codec\":" << jsonQuote(codec) << ",\"frames\":[";
     for (std::size_t i = 0; i < frames.size(); ++i)
     {
         auto const& frame = frames[i];
@@ -611,8 +611,18 @@ bool ExportSpec::fromJson(Json const& json, ExportSpec& out, std::string& error)
     Reader r{json, error};
     if (!r.text("format", spec.format) || !r.integer("width", spec.width) || !r.integer("height", spec.height) || !r.integer("fps_num", spec.fpsNum) ||
         !r.integer("fps_den", spec.fpsDen) || !r.integer("audio_channels", spec.audioChannels, false) || !r.boolean("allow_gpu", spec.allowGpu, false) ||
-        !r.boolean("audio", spec.audio, false))
+        !r.boolean("audio", spec.audio, false) || !r.integer("quality", spec.quality, false) || !r.text("codec", spec.codec, false))
     {
+        return false;
+    }
+    if (spec.quality < 1 || spec.quality > 100)
+    {
+        error = "\"quality\" must be 1–100";
+        return false;
+    }
+    if (spec.codec != "jpeg" && spec.codec != "vmx")
+    {
+        error = "\"codec\" must be jpeg or vmx";
         return false;
     }
     if (spec.format != "mp4" && spec.format != "prores")
@@ -664,9 +674,9 @@ bool ExportSpec::fromJson(Json const& json, ExportSpec& out, std::string& error)
             error = "frame " + std::to_string(spec.frames.size()) + ": \"b\" and \"phase\" go together";
             return false;
         }
-        if (!validSourceKey(frame.a) || (hasB && !validSourceKey(b)))
+        if (!validSourceKey(frame.a) || (hasB && !validSourceKey(b)) || frame.a.rfind("audio/", 0) == 0 || (hasB && b.rfind("audio/", 0) == 0))
         {
-            error = "frame " + std::to_string(spec.frames.size()) + ": invalid source key";
+            error = "frame " + std::to_string(spec.frames.size()) + ": invalid source key (a picture key may not start with audio/)";
             return false;
         }
         if (hasPhase && !(phase >= 0.0 && phase <= 1.0))
@@ -702,10 +712,54 @@ std::vector<std::string> ExportSpec::neededSources() const
         }
         if (audio)
         {
-            keys.push_back("audio/" + std::to_string(n));
+            keys.push_back(exportAudioKey(n));
         }
     }
     return keys;
+}
+
+std::size_t ExportSpec::samplesPerFrame() const
+{
+    return static_cast<std::size_t>(std::llround(48000.0 * static_cast<double>(fpsDen) / static_cast<double>(std::max(1, fpsNum))));
+}
+
+std::string exportAudioKey(std::size_t frame)
+{
+    return "audio/" + std::to_string(frame);
+}
+
+std::optional<std::size_t> exportAudioFrame(std::string_view key)
+{
+    if (key.size() <= 6 || key.size() > 6 + 9 || key.substr(0, 6) != "audio/")
+    {
+        return std::nullopt;
+    }
+    std::size_t n = 0;
+    for (auto c : key.substr(6))
+    {
+        if (c < '0' || c > '9')
+        {
+            return std::nullopt;
+        }
+        n = n * 10 + static_cast<std::size_t>(c - '0');
+    }
+    // One spelling per frame: "audio/7", never "audio/07".
+    if (key.size() > 7 && key[6] == '0')
+    {
+        return std::nullopt;
+    }
+    return n;
+}
+
+void appendExportPictureRecord(std::string& out, std::string_view sourceKey, std::vector<std::uint8_t> const& picture)
+{
+    appendFrameRecord(out, RecordKind::Source, sourceKey, picture.data(), picture.size());
+}
+
+void appendExportAudioRecord(std::string& out, std::size_t frame, std::vector<float> const& samples)
+{
+    auto const bytes = audioToBytes(samples);
+    appendFrameRecord(out, RecordKind::Source, exportAudioKey(frame), nullptr, 0, bytes.data(), bytes.size());
 }
 
 char const* jobKindName(JobKind kind)
@@ -777,7 +831,9 @@ std::string JobStatus::toJson() const
         << ",\"progress\":" << jsonNumber(progress) << ",\"have_sources\":" << haveSources << ",\"sources_total\":" << sourcesTotal
         << ",\"results_ready\":" << resultsReady << ",\"results_total\":" << resultsTotal << ",\"start_index\":" << startIndex
         << ",\"next_index\":" << nextIndex << ",\"error\":" << (error.empty() ? std::string("null") : jsonQuote(error))
-        << ",\"lease_expires_ns\":" << leaseExpiresNs << '}';
+        << ",\"lease_expires_ns\":" << leaseExpiresNs << ",\"file_bytes\":" << fileBytes
+        << ",\"file_sha256\":" << (fileSha256.empty() ? std::string("null") : jsonQuote(fileSha256))
+        << ",\"encoder\":" << (encoder.empty() ? std::string("null") : jsonQuote(encoder)) << ",\"file_expires_ns\":" << fileExpiresNs << '}';
     return out.str();
 }
 
@@ -796,7 +852,9 @@ bool JobStatus::fromJson(std::string const& body, JobStatus& out, std::string& e
         !r.integer("sources_total", status.sourcesTotal, false) || !r.integer("results_ready", status.resultsReady, false) ||
         !r.integer("results_total", status.resultsTotal, false) || !r.integer("start_index", status.startIndex, false) ||
         !r.integer("next_index", status.nextIndex, false) || !r.text("error", status.error, false) ||
-        !r.unsignedInt("lease_expires_ns", status.leaseExpiresNs, false))
+        !r.unsignedInt("lease_expires_ns", status.leaseExpiresNs, false) || !r.integer("file_bytes", status.fileBytes, false) ||
+        !r.text("file_sha256", status.fileSha256, false) || !r.text("encoder", status.encoder, false) ||
+        !r.unsignedInt("file_expires_ns", status.fileExpiresNs, false))
     {
         return false;
     }
