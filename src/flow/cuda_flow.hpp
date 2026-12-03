@@ -97,6 +97,26 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
 // a copy to the host and back (clip renders). Empty when there is none or the encode fails.
 [[nodiscard]] std::vector<std::uint8_t> gpuEncodeLast(int quality);
 
+// The RIFE helper (mxl-replay-rife, docs/plans/remote-workers.md §9.3): pictures stay in device memory from the
+// stored JPEG to the model's input and from its output to the stored JPEG. Each call works on the calling
+// thread's stream (gpuPrepareThread first) and returns when its work is done.
+// The calling thread's CUDA stream (a cudaStream_t), for ONNX Runtime's CUDA execution provider. Null without a
+// device.
+[[nodiscard]] void* gpuStream();
+// Decodes a JPEG (4:2:2) with nvJPEG into the thread's picture `slot` (0 or 1) and gives its size. False when there
+// is no device or nvJPEG rejects the bitstream.
+bool gpuDecodeToSlot(std::uint8_t const* jpeg, std::size_t size, int slot, int& width, int& height);
+// Picture `slot` as planar RGB float 0..1 into device memory: R at `rgb`, G and B `planeStride` floats further each,
+// width × height, rows packed. BT.709 limited range, the maths of the helper's CPU conversion (odd columns take the
+// mean of the chroma on their left and right).
+bool gpuSlotToRgb(int slot, float* rgb, std::size_t planeStride);
+// `count` floats in device memory set to `value`.
+bool gpuFillFloat(float* dst, std::size_t count, float value);
+// Planar RGB float in device memory (rows `rowPitch` floats apart, planes `planeStride`; a padded model output) back
+// to 4:2:2 (BT.709 limited range, chroma the mean of each pair, as the CPU conversion), then nvJPEG. With `raw`
+// set, the 8-bit planes (Y, Cb, Cr, packed) are copied there instead of encoded (comparisons). Empty on failure.
+[[nodiscard]] std::vector<std::uint8_t> gpuRgbToJpeg(float const* rgb, int rowPitch, std::size_t planeStride, int width, int height, int quality, bool raw = false);
+
 // Unlock the MXL grain memory the calling thread passed to gpuEncodeV210. Call it
 // before releasing that MXL reader.
 void gpuReleaseHostMemory();

@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: agreed design (decisions in §11). Phase 0 built except §9.3 (IMPLEMENTATION_PLAN.md deviation 66); phases 1–4 not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11). Phase 0 built (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks); phases 1–4 not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the
@@ -334,6 +334,9 @@ effort.
    4:2:2 ↔ RGB float, and bind ORT's input and output with `Ort::IoBinding` on device memory, then nvJPEG to
    encode. VMX stays on the CPU. Expected effect: the render's CPU use drops to near zero, and renders are a
    little faster.
+   **Built** (branch `t3/workers-rife-gpu`). Measured on the A4000 at 1080p: 13.7 instead of 7.0 pictures/s
+   (the CPU path was serial with the GPU, so renders are twice as fast, not a little), and about 0.12 of a core
+   instead of 1.0 (docs/benchmarks "RIFE colour conversion on the GPU").
 4. **Rate cap and on-air policy.** `REPLAY_JOBS_ON_AIR=run|throttle|pause` (default `throttle`) applies to
    local jobs while any channel plays a clip or a playlist:
    - `throttle`: the render is paced to `REPLAY_RENDER_MAX_FPS` (default 4 on a shared GPU) and exports to

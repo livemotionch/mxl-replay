@@ -1436,6 +1436,80 @@ std::vector<std::uint8_t> downloadV210(DevPlanes const& planes)
     return std::vector<std::uint8_t>(pinned, pinned + bytes);
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// RIFE helper (docs/plans/remote-workers.md §9.3): 4:2:2 <-> planar RGB float, the maths of rife_main.cpp's CPU
+// toRgb / fromRgb on the 10-bit values the CPU decoder gives (8-bit << 2). BT.709 limited range, 10 bit: Y 64..940,
+// C 64..960 (centre 512).
+__global__ void rifeToRgbKernel(std::uint8_t const* py, std::uint8_t const* pcb, std::uint8_t const* pcr, int pitchY, int pitchC, int width, int height,
+    float* r, float* g, float* b)
+{
+    int const x = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height)
+    {
+        return;
+    }
+    int const cw = width / 2;
+    float const Y = (static_cast<float>(static_cast<int>(py[y * pitchY + x]) << 2) - 64.f) / 876.f;
+    // Chroma sits on even luma columns: odd ones take the mean of their neighbours.
+    int const c0 = min(x / 2, cw - 1);
+    int const c1 = (x & 1) != 0 ? min(c0 + 1, cw - 1) : c0;
+    auto chroma = [&](std::uint8_t const* plane) {
+        float const v0 = static_cast<float>(static_cast<int>(plane[y * pitchC + c0]) << 2);
+        float const v1 = static_cast<float>(static_cast<int>(plane[y * pitchC + c1]) << 2);
+        return ((v0 + v1) * 0.5f - 512.f) / 896.f;
+    };
+    float const Cb = chroma(pcb);
+    float const Cr = chroma(pcr);
+    int const i = y * width + x;
+    r[i] = fminf(fmaxf(Y + 1.5748f * Cr, 0.f), 1.f);
+    g[i] = fminf(fmaxf(Y - 0.1873f * Cb - 0.4681f * Cr, 0.f), 1.f);
+    b[i] = fminf(fmaxf(Y + 1.8556f * Cb, 0.f), 1.f);
+}
+
+__device__ int rifeClamp10(float v)
+{
+    return static_cast<int>(lroundf(fminf(fmaxf(v, 4.f), 1019.f)));
+}
+
+// One thread per chroma sample (two luma samples). The 10-bit result goes to the 8-bit planes as the CPU encoder
+// takes it (>> 2).
+__global__ void rifeFromRgbKernel(float const* r, float const* g, float const* b, int rowPitch, int width, int height, std::uint8_t* py, std::uint8_t* pcb,
+    std::uint8_t* pcr, int pitchY, int pitchC)
+{
+    int const cx = blockIdx.x * blockDim.x + threadIdx.x;
+    int const y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (cx >= width / 2 || y >= height)
+    {
+        return;
+    }
+    float cbSum = 0.f;
+    float crSum = 0.f;
+    for (int k = 0; k < 2; ++k)
+    {
+        int const x = cx * 2 + k;
+        std::size_t const i = static_cast<std::size_t>(y) * static_cast<std::size_t>(rowPitch) + static_cast<std::size_t>(x);
+        float const R = r[i];
+        float const G = g[i];
+        float const B = b[i];
+        float const Y = 0.2126f * R + 0.7152f * G + 0.0722f * B;
+        py[y * pitchY + x] = static_cast<std::uint8_t>(rifeClamp10(64.f + Y * 876.f) >> 2);
+        cbSum += (B - Y) / 1.8556f;
+        crSum += (R - Y) / 1.5748f;
+    }
+    pcb[y * pitchC + cx] = static_cast<std::uint8_t>(rifeClamp10(512.f + cbSum * 0.5f * 896.f) >> 2);
+    pcr[y * pitchC + cx] = static_cast<std::uint8_t>(rifeClamp10(512.f + crSum * 0.5f * 896.f) >> 2);
+}
+
+__global__ void fillFloatKernel(float* dst, std::size_t count, float value)
+{
+    std::size_t const i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count)
+    {
+        dst[i] = value;
+    }
+}
+
 } // namespace
 
 struct GpuPictures
@@ -2076,6 +2150,95 @@ std::vector<std::uint8_t> gpuEncodeLast(int quality)
         return {};
     }
     return jpeg;
+}
+
+void* gpuStream()
+{
+    return prepareNv() ? static_cast<void*>(nv().stream) : nullptr;
+}
+
+bool gpuDecodeToSlot(std::uint8_t const* jpeg, std::size_t size, int slot, int& width, int& height)
+{
+    if (jpeg == nullptr || size == 0 || slot < 0 || slot > 1 || !prepareNv())
+    {
+        return false;
+    }
+    auto& state = nv();
+    state.slotKey[slot].clear();
+    if (!decodeToSlot(jpeg, size, state.slots[slot]) || cudaStreamSynchronize(state.stream) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    state.last = &state.slots[slot];
+    width = state.slots[slot].width;
+    height = state.slots[slot].height;
+    return true;
+}
+
+bool gpuSlotToRgb(int slot, float* rgb, std::size_t planeStride)
+{
+    auto& state = nv();
+    if (rgb == nullptr || slot < 0 || slot > 1 || !state.ready || state.slots[slot].y == nullptr)
+    {
+        return false;
+    }
+    auto const& p = state.slots[slot];
+    rifeToRgbKernel<<<grid2(p.width, p.height), block2(), 0, state.stream>>>(p.y, p.cb, p.cr, p.pitchY, p.pitchC, p.width, p.height, rgb, rgb + planeStride,
+        rgb + planeStride * 2);
+    return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
+}
+
+bool gpuFillFloat(float* dst, std::size_t count, float value)
+{
+    if (dst == nullptr || !prepareNv())
+    {
+        return false;
+    }
+    auto& state = nv();
+    fillFloatKernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, state.stream>>>(dst, count, value);
+    return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
+}
+
+std::vector<std::uint8_t> gpuRgbToJpeg(float const* rgb, int rowPitch, std::size_t planeStride, int width, int height, int quality, bool raw)
+{
+    if (rgb == nullptr || width < 2 || (width % 2) != 0 || height < 1 || rowPitch < width || !prepareNv())
+    {
+        return {};
+    }
+    auto& state = nv();
+    auto& out = state.slots[2];
+    if (!ensureSlot(out, width, height))
+    {
+        return {};
+    }
+    rifeFromRgbKernel<<<grid2(width / 2, height), block2(), 0, state.stream>>>(rgb, rgb + planeStride, rgb + planeStride * 2, rowPitch, width, height, out.y,
+        out.cb, out.cr, out.pitchY, out.pitchC);
+    state.last = &out;
+    std::vector<std::uint8_t> bytes;
+    if (raw)
+    {
+        std::size_t const w = static_cast<std::size_t>(width);
+        std::size_t const h = static_cast<std::size_t>(height);
+        bytes.resize(w * h * 2);
+        bool const copied = cudaMemcpy2DAsync(bytes.data(), w, out.y, static_cast<std::size_t>(out.pitchY), w, h, cudaMemcpyDeviceToHost, state.stream) == cudaSuccess &&
+                            cudaMemcpy2DAsync(bytes.data() + w * h, w / 2, out.cb, static_cast<std::size_t>(out.pitchC), w / 2, h, cudaMemcpyDeviceToHost,
+                                state.stream) == cudaSuccess &&
+                            cudaMemcpy2DAsync(bytes.data() + w * h + w / 2 * h, w / 2, out.cr, static_cast<std::size_t>(out.pitchC), w / 2, h,
+                                cudaMemcpyDeviceToHost, state.stream) == cudaSuccess;
+        if (!copied || cudaStreamSynchronize(state.stream) != cudaSuccess)
+        {
+            cudaGetLastError();
+            return {};
+        }
+        return bytes;
+    }
+    if (!encodePlanes(out, quality, bytes))
+    {
+        cudaGetLastError();
+        return {};
+    }
+    return bytes;
 }
 
 std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality)

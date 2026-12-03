@@ -4,7 +4,13 @@
 // child process: it reads stored pictures (JPEG or VMX, 10-bit 4:2:2) and writes stored pictures, so the
 // result plays like any recorded frame.
 //
-//   mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92] [--device 0]
+//   mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92] [--device 0] [--cpu] [--raw]
+//
+// JPEG pictures stay on the GPU when the binary has CUDA and a device is there (docs/plans/remote-workers.md §9.3):
+// nvJPEG decodes into device memory, a kernel converts 4:2:2 to the model's RGB input, ONNX Runtime reads and writes
+// device memory (IoBinding), a kernel converts back and nvJPEG encodes. VMX pictures, a JPEG nvJPEG rejects, and
+// machines without the GPU path convert on the CPU as before (logged once). `--cpu` forces the CPU conversion,
+// `--raw` writes the 8-bit 4:2:2 planes (Y, Cb, Cr) instead of a picture: both for comparisons.
 //
 // The manifest has one picture per line: "<A> <B> <phase> <out>" (paths without spaces; phase in (0, 1)).
 // Progress goes to stdout as "progress <done> <total>" lines; errors to stderr; exit status 0 when every
@@ -14,7 +20,9 @@
 // a plane) and one output [1, 3, H, W] (RGB 0..1); it pads to its own multiple internally.
 // Copyright (C) 2026 the mxl-replay authors
 
+#include "flow/cuda_flow.hpp"
 #include "media/picture.hpp"
+#include "media/vmx.hpp"
 
 #include <onnxruntime_cxx_api.h>
 
@@ -27,6 +35,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -129,6 +138,50 @@ bool decodeFile(std::string const& path, Frame10& frame)
     auto const bytes = readFile(path);
     return !bytes.empty() && replay::decodePicture422(bytes.data(), bytes.size(), frame);
 }
+
+// The 8-bit planes the JPEG encoder takes (10-bit >> 2), packed: Y, Cb, Cr.
+std::vector<std::uint8_t> rawPlanes(Frame10 const& f)
+{
+    std::vector<std::uint8_t> out;
+    out.reserve(f.y.size() + f.cb.size() + f.cr.size());
+    for (auto const* plane : {&f.y, &f.cb, &f.cr})
+    {
+        for (auto const v : *plane)
+        {
+            out.push_back(static_cast<std::uint8_t>(v >> 2));
+        }
+    }
+    return out;
+}
+
+// Decodes A and B on the GPU into slots 0 and 1. False (the caller converts on the CPU) for VMX, a JPEG nvJPEG
+// rejects, or a size mismatch.
+bool gpuDecodePair(std::vector<std::uint8_t> const& a, std::vector<std::uint8_t> const& b, int& width, int& height, std::string& why)
+{
+    if (a.empty() || b.empty())
+    {
+        why = "unreadable picture";
+        return false;
+    }
+    if (replay::isVmxPicture(a.data(), a.size()) || replay::isVmxPicture(b.data(), b.size()))
+    {
+        why = "VMX pictures";
+        return false;
+    }
+    int wb = 0;
+    int hb = 0;
+    if (!replay::gpuDecodeToSlot(a.data(), a.size(), 0, width, height) || !replay::gpuDecodeToSlot(b.data(), b.size(), 1, wb, hb))
+    {
+        why = "nvJPEG rejected a picture";
+        return false;
+    }
+    if (wb != width || hb != height || (width % 2) != 0)
+    {
+        why = "picture sizes";
+        return false;
+    }
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -137,6 +190,8 @@ int main(int argc, char** argv)
     std::string manifest;
     int quality = 92;
     int device = 0;
+    bool forceCpu = false;
+    bool raw = false;
     for (int i = 1; i < argc; ++i)
     {
         std::string const arg = argv[i];
@@ -157,15 +212,23 @@ int main(int argc, char** argv)
         {
             device = std::atoi(next().c_str());
         }
+        else if (arg == "--cpu")
+        {
+            forceCpu = true;
+        }
+        else if (arg == "--raw")
+        {
+            raw = true;
+        }
         else
         {
-            std::cerr << "usage: mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92]\n";
+            std::cerr << "usage: mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92] [--device 0] [--cpu] [--raw]\n";
             return 2;
         }
     }
     if (model.empty() || manifest.empty())
     {
-        std::cerr << "usage: mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92]\n";
+        std::cerr << "usage: mxl-replay-rife --model rife.onnx --manifest jobs.txt [--quality 92] [--device 0] [--cpu] [--raw]\n";
         return 2;
     }
     std::vector<Job> jobs;
@@ -189,6 +252,13 @@ int main(int argc, char** argv)
     }
     try
     {
+        // The GPU path: the thread's stream and nvJPEG first, so the device flags (blocking sync) are set before
+        // ONNX Runtime creates the context, and ORT runs on the same stream.
+        void* const stream = forceCpu ? nullptr : (replay::gpuPrepareThread(replay::GpuPriority::Flow) ? replay::gpuStream() : nullptr);
+        if (!forceCpu && stream == nullptr)
+        {
+            std::cerr << "no CUDA device or nvJPEG for this helper: colour conversion and JPEG coding on the CPU\n";
+        }
         Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "mxl-replay-rife");
         Ort::SessionOptions options;
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -196,6 +266,11 @@ int main(int argc, char** argv)
         cuda.device_id = device;
         // The model's shapes change only with the picture size: let cuDNN search its best algorithms once.
         cuda.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchExhaustive;
+        if (stream != nullptr)
+        {
+            cuda.has_user_compute_stream = 1;
+            cuda.user_compute_stream = stream;
+        }
         options.AppendExecutionProvider_CUDA(cuda);
         Ort::Session session(env, model.c_str(), options);
         Ort::AllocatorWithDefaultOptions allocator;
@@ -204,64 +279,144 @@ int main(int argc, char** argv)
         char const* inputNames[] = {inputName.get()};
         char const* outputNames[] = {outputName.get()};
         auto const memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+        Ort::MemoryInfo const deviceMemory("Cuda", OrtDeviceAllocator, device, OrtMemTypeDefault);
+        std::optional<Ort::Allocator> deviceAllocator;
+        if (stream != nullptr)
+        {
+            deviceAllocator.emplace(session, deviceMemory);
+        }
 
         replay::PictureSettings settings;
         settings.jpegQuality = quality;
         // Consecutive in-betweens share their pair: A and B are converted once per pair.
         std::string heldA;
         std::string heldB;
+        bool heldOnGpu = false;
         std::vector<float> input;
+        Ort::Value deviceInput{nullptr};
         int width = 0;
         int height = 0;
+        bool cpuLogged = false;
+        std::size_t gpuPictures = 0;
         auto const started = std::chrono::steady_clock::now();
         for (std::size_t n = 0; n < jobs.size(); ++n)
         {
             auto const& job = jobs[n];
             if (job.a != heldA || job.b != heldB)
             {
-                Frame10 a;
-                Frame10 b;
-                if (!decodeFile(job.a, a) || !decodeFile(job.b, b) || a.width != b.width || a.height != b.height)
+                heldOnGpu = false;
+                if (stream != nullptr)
                 {
-                    std::cerr << "cannot read " << job.a << " / " << job.b << "\n";
-                    return 1;
+                    auto const bytesA = readFile(job.a);
+                    auto const bytesB = readFile(job.b);
+                    std::string why;
+                    int w = 0;
+                    int h = 0;
+                    if (gpuDecodePair(bytesA, bytesB, w, h, why))
+                    {
+                        std::size_t const plane = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+                        if (w != width || h != height || !deviceInput)
+                        {
+                            std::int64_t const shape[] = {1, 7, h, w};
+                            deviceInput = Ort::Value::CreateTensor<float>(*deviceAllocator, shape, 4);
+                        }
+                        width = w;
+                        height = h;
+                        float* data = deviceInput.GetTensorMutableData<float>();
+                        heldOnGpu = replay::gpuSlotToRgb(0, data, plane) && replay::gpuSlotToRgb(1, data + plane * 3, plane);
+                        if (!heldOnGpu)
+                        {
+                            why = "conversion failed";
+                        }
+                    }
+                    if (!heldOnGpu && !cpuLogged)
+                    {
+                        std::cerr << "converting on the CPU from " << job.a << " (" << why << ")\n";
+                        cpuLogged = true;
+                    }
                 }
-                width = a.width;
-                height = a.height;
-                std::size_t const plane = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-                input.assign(plane * 7, 0.f);
-                toRgb(a, &input[0], &input[plane], &input[plane * 2]);
-                toRgb(b, &input[plane * 3], &input[plane * 4], &input[plane * 5]);
+                if (!heldOnGpu)
+                {
+                    Frame10 a;
+                    Frame10 b;
+                    if (!decodeFile(job.a, a) || !decodeFile(job.b, b) || a.width != b.width || a.height != b.height)
+                    {
+                        std::cerr << "cannot read " << job.a << " / " << job.b << "\n";
+                        return 1;
+                    }
+                    width = a.width;
+                    height = a.height;
+                    std::size_t const plane = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+                    input.assign(plane * 7, 0.f);
+                    toRgb(a, &input[0], &input[plane], &input[plane * 2]);
+                    toRgb(b, &input[plane * 3], &input[plane * 4], &input[plane * 5]);
+                }
                 heldA = job.a;
                 heldB = job.b;
             }
             std::size_t const plane = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-            std::fill(input.begin() + static_cast<std::ptrdiff_t>(plane * 6), input.end(), std::clamp(job.phase, 0.f, 1.f));
-            std::int64_t const shape[] = {1, 7, height, width};
-            auto tensor = Ort::Value::CreateTensor<float>(memory, input.data(), input.size(), shape, 4);
-            auto outputs = session.Run(Ort::RunOptions{nullptr}, inputNames, &tensor, 1, outputNames, 1);
-            auto const info = outputs[0].GetTensorTypeAndShapeInfo();
-            auto const dims = info.GetShape();
-            if (dims.size() != 4 || dims[1] != 3 || dims[2] < height || dims[3] < width)
+            float const phase = std::clamp(job.phase, 0.f, 1.f);
+            std::vector<std::uint8_t> bytes;
+            if (heldOnGpu)
             {
-                std::cerr << "unexpected model output shape\n";
-                return 1;
-            }
-            // The output may be padded: read the picture's own rows and columns.
-            float const* data = outputs[0].GetTensorData<float>();
-            std::size_t const ow = static_cast<std::size_t>(dims[3]);
-            std::size_t const oplane = ow * static_cast<std::size_t>(dims[2]);
-            std::vector<float> rgb(plane * 3);
-            for (int y = 0; y < height; ++y)
-            {
-                for (int c = 0; c < 3; ++c)
+                float* data = deviceInput.GetTensorMutableData<float>();
+                if (!replay::gpuFillFloat(data + plane * 6, plane, phase))
                 {
-                    std::memcpy(&rgb[plane * static_cast<std::size_t>(c) + static_cast<std::size_t>(y * width)],
-                        data + oplane * static_cast<std::size_t>(c) + static_cast<std::size_t>(y) * ow, static_cast<std::size_t>(width) * sizeof(float));
+                    std::cerr << "cuda: cannot fill the timestep\n";
+                    return 1;
                 }
+                Ort::IoBinding binding(session);
+                binding.BindInput(inputNames[0], deviceInput);
+                binding.BindOutput(outputNames[0], deviceMemory);
+                session.Run(Ort::RunOptions{nullptr}, binding);
+                binding.SynchronizeOutputs();
+                auto outputs = binding.GetOutputValues();
+                auto const dims = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+                if (outputs.size() != 1 || dims.size() != 4 || dims[1] != 3 || dims[2] < height || dims[3] < width)
+                {
+                    std::cerr << "unexpected model output shape\n";
+                    return 1;
+                }
+                // The output may be padded: the kernel reads the picture's own rows and columns.
+                bytes = replay::gpuRgbToJpeg(outputs[0].GetTensorData<float>(), static_cast<int>(dims[3]), static_cast<std::size_t>(dims[2] * dims[3]), width,
+                    height, quality, raw);
+                if (bytes.empty())
+                {
+                    std::cerr << "cuda: cannot convert or encode " << job.out << "\n";
+                    return 1;
+                }
+                ++gpuPictures;
             }
-            auto const frame = fromRgb(&rgb[0], &rgb[plane], &rgb[plane * 2], width, height);
-            if (!writeFile(job.out, replay::encodePicture422(frame, settings)))
+            else
+            {
+                std::fill(input.begin() + static_cast<std::ptrdiff_t>(plane * 6), input.end(), phase);
+                std::int64_t const shape[] = {1, 7, height, width};
+                auto tensor = Ort::Value::CreateTensor<float>(memory, input.data(), input.size(), shape, 4);
+                auto outputs = session.Run(Ort::RunOptions{nullptr}, inputNames, &tensor, 1, outputNames, 1);
+                auto const info = outputs[0].GetTensorTypeAndShapeInfo();
+                auto const dims = info.GetShape();
+                if (dims.size() != 4 || dims[1] != 3 || dims[2] < height || dims[3] < width)
+                {
+                    std::cerr << "unexpected model output shape\n";
+                    return 1;
+                }
+                // The output may be padded: read the picture's own rows and columns.
+                float const* data = outputs[0].GetTensorData<float>();
+                std::size_t const ow = static_cast<std::size_t>(dims[3]);
+                std::size_t const oplane = ow * static_cast<std::size_t>(dims[2]);
+                std::vector<float> rgb(plane * 3);
+                for (int y = 0; y < height; ++y)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        std::memcpy(&rgb[plane * static_cast<std::size_t>(c) + static_cast<std::size_t>(y * width)],
+                            data + oplane * static_cast<std::size_t>(c) + static_cast<std::size_t>(y) * ow, static_cast<std::size_t>(width) * sizeof(float));
+                    }
+                }
+                auto const frame = fromRgb(&rgb[0], &rgb[plane], &rgb[plane * 2], width, height);
+                bytes = raw ? rawPlanes(frame) : replay::encodePicture422(frame, settings);
+            }
+            if (!writeFile(job.out, bytes))
             {
                 std::cerr << "cannot write " << job.out << "\n";
                 return 1;
@@ -269,7 +424,7 @@ int main(int argc, char** argv)
             std::cout << "progress " << (n + 1) << " " << jobs.size() << std::endl;
         }
         auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        std::cerr << "rendered " << jobs.size() << " pictures in " << seconds << " s\n";
+        std::cerr << "rendered " << jobs.size() << " pictures in " << seconds << " s (" << gpuPictures << " on the GPU path)\n";
     }
     catch (Ort::Exception const& e)
     {
