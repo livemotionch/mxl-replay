@@ -74,7 +74,7 @@ RUN git init /opt/nmos-cpp \
 
 ARG ORT_VERSION
 ARG RIFE_MODEL_URL
-RUN mkdir -p /opt/ort /opt/rife && if [ -n "${ORT_VERSION}" ]; then \
+RUN mkdir -p /opt/ort/lib /opt/rife && if [ -n "${ORT_VERSION}" ]; then \
         set -eu; \
         curl -fsSL -o /tmp/ort.nupkg "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.gpu.linux/${ORT_VERSION}/microsoft.ml.onnxruntime.gpu.linux.${ORT_VERSION}.nupkg"; \
         mkdir -p /tmp/ort /opt/ort/include /opt/ort/lib; \
