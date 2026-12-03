@@ -53,8 +53,17 @@ struct PreviewPlan
     };
     std::vector<OperatorMosaicPlan> operatorMosaics;
     [[nodiscard]] bool sharedPublished() const { return operatorMosaics.empty(); }
+    // PREVIEW_MOSAIC_OUTPUT=mxl: the mosaics are MXL video senders instead of streams (no MediaMTX, no encoder, no
+    // multiview streams). `mxlMosaics`: 0 for the shared mosaic, or each operator's index (PREVIEW_OPERATOR_MOSAIC).
+    bool mxl = false;
+    std::vector<int> mxlMosaics;
+    // The MXL flow of a mosaic: the canvas at the mosaic rate (every mosaicStep-th house grain), progressive.
+    VideoFormat mxlFormat;
 };
 [[nodiscard]] PreviewPlan previewPlan(Config const& cfg);
+// The NMOS label of mosaic `op` as an MXL sender: "<replay label> Mosaic" for the shared one (0), "<operator label>
+// Mosaic" for an operator's.
+[[nodiscard]] std::string mosaicSenderLabel(Config const& cfg, int op);
 
 // <PREVIEW_WHEP_URL>/<path>/whep and <PREVIEW_HLS_URL>/<path>/index.m3u8, or the own MediaMTX on
 // NMOS_HOST_ADDRESS when the setting is empty (the page then puts in its own host name).

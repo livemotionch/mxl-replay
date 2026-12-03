@@ -186,6 +186,10 @@ struct Config
     // PREVIEW_OPERATOR_MOSAIC: with operators, one mosaic per operator (its camera tiles at its synced pick) instead of
     // the shared one.
     bool previewOperatorMosaic = false;
+    // PREVIEW_MOSAIC_OUTPUT: where the mosaics go (REPLAY_PREVIEW_MODE=webrtc): webrtc (encoded here, published through
+    // MediaMTX; the default) or mxl (each mosaic an MXL video sender with NMOS at the mosaic rate, for a platform's
+    // preview service to encode on demand; no MediaMTX, no encoder and no multiview streams here).
+    std::string previewMosaicOutput = "webrtc";
     int previewMultiviewBitrateKbps = 10000;
     // REPLAY_PREVIEW_ENCODER: the H.264 encoder of the WebRTC preview streams (mosaic and operator multiviews):
     // auto (NVENC where a GPU is, else x264), nvenc (NVENC, x264 with a warning when it cannot open), x264.

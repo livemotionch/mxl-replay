@@ -82,6 +82,29 @@ std::string NmosIds::multiviewFlow(int op, std::string const& formatToken) const
     return nameFor(seed, "operator/" + std::to_string(op) + "/multiview/flow/" + formatToken);
 }
 
+namespace
+{
+std::string mosaicName(int op)
+{
+    return op == 0 ? std::string("mosaic") : "operator/" + std::to_string(op) + "/mosaic";
+}
+} // namespace
+
+std::string NmosIds::mosaicSource(int op) const
+{
+    return nameFor(seed, mosaicName(op) + "/source");
+}
+
+std::string NmosIds::mosaicSender(int op) const
+{
+    return nameFor(seed, mosaicName(op) + "/sender");
+}
+
+std::string NmosIds::mosaicFlow(int op, std::string const& formatToken) const
+{
+    return nameFor(seed, mosaicName(op) + "/flow/" + formatToken);
+}
+
 NmosIds makeNmosIds(std::string const& seed)
 {
     NmosIds ids;

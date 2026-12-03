@@ -5,6 +5,7 @@
 #include "media/audio.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
+#include "ops/preview.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
 
@@ -167,6 +168,9 @@ struct MxlBridge::Impl
     std::vector<Writer> writers;
     // Each operator's multiview (OP<n>_MULTIVIEW), by operator index.
     std::map<int, mxlFlowWriter> multiviews;
+    // The mosaics as MXL senders (PREVIEW_MOSAIC_OUTPUT=mxl): 0 the shared one, else by operator index.
+    std::map<int, mxlFlowWriter> mosaics;
+    VideoFormat mosaicFormat;
     struct Reader
     {
         mxlFlowReader handle = nullptr;
@@ -254,6 +258,24 @@ void MxlBridge::start()
         }
         impl_->multiviews[op.index] = writer;
     }
+    // The mosaics (PREVIEW_MOSAIC_OUTPUT=mxl): video only, at the mosaic's size and rate.
+    auto const preview = previewPlan(cfg);
+    impl_->mosaicFormat = preview.mxlFormat;
+    for (int const op : preview.mxlMosaics)
+    {
+        auto const label = mosaicSenderLabel(cfg, op);
+        auto const def = videoFlowDef(ids.mosaicFlow(op, preview.mxlFormat.token()), label, label.substr(0, label.rfind(' ')) + ":Mosaic", preview.mxlFormat);
+        mxlFlowWriter writer = nullptr;
+        bool created = false;
+        mxlFlowConfigInfo info{};
+        if (mxlCreateFlowWriter(impl_->instance, def.c_str(), "{}", &writer, &info, &created) != MXL_STATUS_OK)
+        {
+            logWarn("mxl_mosaic_writer_failed", {{"mosaic", std::to_string(op)}, {"format", preview.mxlFormat.token()}});
+            continue;
+        }
+        impl_->mosaics[op] = writer;
+        logInfo("mxl_mosaic_sender", {{"mosaic", std::to_string(op)}, {"label", label}, {"format", preview.mxlFormat.token()}});
+    }
     active_ = true;
     run_ = true;
     for (auto const& camera : cfg.cameras)
@@ -302,6 +324,11 @@ void MxlBridge::stop()
             mxlReleaseFlowWriter(impl_->instance, writer);
         }
         impl_->multiviews.clear();
+        for (auto& [op, writer] : impl_->mosaics)
+        {
+            mxlReleaseFlowWriter(impl_->instance, writer);
+        }
+        impl_->mosaics.clear();
         for (auto& reader : impl_->readers)
         {
             if (reader.handle != nullptr)
@@ -374,6 +401,28 @@ void MxlBridge::publishMultiview(int op, std::vector<std::uint8_t> const& v210, 
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     writePicture(it->second, mxlTimestampToIndex(&rate, taiNs), v210, cfg.format);
+#endif
+}
+
+void MxlBridge::publishMosaic(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs)
+{
+#if !defined(REPLAY_WITH_MXL)
+    (void)op;
+    (void)v210;
+    (void)taiNs;
+#else
+    if (!active_)
+    {
+        return;
+    }
+    auto const it = impl_->mosaics.find(op);
+    if (it == impl_->mosaics.end())
+    {
+        return;
+    }
+    auto const& format = impl_->mosaicFormat;
+    mxlRational const rate{format.rateNum, format.rateDen};
+    writePicture(it->second, mxlTimestampToIndex(&rate, taiNs), v210, format);
 #endif
 }
 

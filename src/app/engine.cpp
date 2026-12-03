@@ -728,9 +728,10 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
                                      : std::vector<std::uint8_t>{};
     // The camera's preview tile (phase 1): from the grain on the GPU, or sampled on the CPU below.
     bool const drawTile = mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs);
-    if (drawTile && !jpeg.empty())
+    // Without a device canvas (the mosaics as MXL senders) the grain is sampled on the CPU.
+    if (drawTile && !jpeg.empty() && !mosaic_->drawGpuPicture(config_.channels + camera - 1))
     {
-        mosaic_->drawGpuPicture(config_.channels + camera - 1);
+        mosaic_->drawV210(config_.channels + camera - 1, packed, config_.format.width, config_.format.height);
     }
     if (jpeg.empty())
     {

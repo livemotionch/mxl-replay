@@ -25,6 +25,11 @@ struct NmosIds
     [[nodiscard]] std::string multiviewSource(int op) const;
     [[nodiscard]] std::string multiviewSender(int op) const;
     [[nodiscard]] std::string multiviewFlow(int op, std::string const& formatToken) const;
+    // A mosaic as an MXL sender (PREVIEW_MOSAIC_OUTPUT=mxl): `op` 0 the shared one, else that operator's.
+    // `formatToken`: its size and rate (the flow changes with them).
+    [[nodiscard]] std::string mosaicSource(int op) const;
+    [[nodiscard]] std::string mosaicSender(int op) const;
+    [[nodiscard]] std::string mosaicFlow(int op, std::string const& formatToken) const;
 };
 
 [[nodiscard]] NmosIds makeNmosIds(std::string const& seed);

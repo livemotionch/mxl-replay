@@ -140,6 +140,34 @@ void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, s
     }
 }
 
+void nv12ToV210(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height, std::uint8_t* v210)
+{
+    auto const rowBytes = v210RowBytes(width);
+    int const groups = (width + 5) / 6;
+    for (int y = 0; y < height; ++y)
+    {
+        auto const* Y = luma + static_cast<std::size_t>(y) * static_cast<std::size_t>(lumaPitch);
+        auto const* C = chroma + static_cast<std::size_t>(y / 2) * static_cast<std::size_t>(chromaPitch);
+        auto* out = v210 + static_cast<std::size_t>(y) * rowBytes;
+        std::memset(out, 0, rowBytes);
+        auto* words = reinterpret_cast<std::uint32_t*>(out);
+        for (int g = 0; g < groups; ++g)
+        {
+            int const x = g * 6;
+            // The last group of a width that is not a multiple of 6 repeats its last pixel.
+            auto const y10 = [&](int i) { return static_cast<std::uint32_t>(Y[std::min(x + i, width - 1)]) << 2; };
+            auto const c10 = [&](int pair, int which) {
+                int const p = std::min(x / 2 + pair, (width - 1) / 2);
+                return static_cast<std::uint32_t>(C[2 * p + which]) << 2;
+            };
+            words[4 * g + 0] = c10(0, 0) | (y10(0) << 10) | (c10(0, 1) << 20);
+            words[4 * g + 1] = y10(1) | (c10(1, 0) << 10) | (y10(2) << 20);
+            words[4 * g + 2] = c10(1, 1) | (y10(3) << 10) | (c10(2, 0) << 20);
+            words[4 * g + 3] = y10(4) | (c10(2, 1) << 10) | (y10(5) << 20);
+        }
+    }
+}
+
 void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12)
 {
     std::uint8_t* chroma = nv12 + static_cast<std::size_t>(w) * static_cast<std::size_t>(h);

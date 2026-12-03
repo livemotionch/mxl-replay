@@ -41,6 +41,9 @@ MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<
 // Point-samples a picture to a w×h NV12 tile: w×h luma bytes, then h/2 rows of w interleaved CbCr bytes.
 void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12);
 void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12);
+// An NV12 picture (8 bit, 4:2:0) into v210 (10 bit, 4:2:2; v210RowBytes(width) a row, the padding zero): each chroma row
+// serves its two lines, the samples shifted to 10 bits. For the mosaics as MXL senders (PREVIEW_MOSAIC_OUTPUT=mxl).
+void nv12ToV210(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height, std::uint8_t* v210);
 // A whole 4:2:2 picture into NV12 planes of the same size (even width and height): luma 10 to 8 bits, each chroma
 // sample the average of its two lines.
 void frameToNv12Planes(Frame10 const& frame, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch);

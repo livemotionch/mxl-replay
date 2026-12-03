@@ -147,6 +147,9 @@ public:
     // Writes operator `op`'s multiview picture (v210, docs/plans/multiview.md §3) for grain `taiNs`, from its
     // composer's thread. Nothing for an operator without OP<n>_MULTIVIEW.
     void publishMultiview(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs);
+    // Writes mosaic `op`'s picture (PREVIEW_MOSAIC_OUTPUT=mxl; 0 the shared mosaic, else that operator's; v210 at
+    // PreviewPlan::mxlFormat) for the mosaic grain at `taiNs`. Nothing for a mosaic it has no flow for.
+    void publishMosaic(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs);
     [[nodiscard]] bool active() const { return active_; }
 
 private:

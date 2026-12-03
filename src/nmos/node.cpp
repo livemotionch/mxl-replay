@@ -1,5 +1,7 @@
 #include "nmos/node.hpp"
 
+#include "ops/preview.hpp"
+
 #include "util/logging.hpp"
 
 #include <atomic>
@@ -323,6 +325,10 @@ void NmosNode::start()
                         senders.push_back(us(impl_->ids.multiviewSender(op.index)));
                     }
                 }
+                for (int const op : previewPlan(impl_->config).mxlMosaics)
+                {
+                    senders.push_back(us(impl_->ids.mosaicSender(op)));
+                }
                 auto device = nmos::make_device(us(impl_->ids.device), us(impl_->ids.node), senders, receivers, nodeModel.settings);
                 device.data[U("label")] = web::json::value::string(us(deviceLabel(impl_->config)));
                 addTags(device, impl_->config.nmosTags);
@@ -486,6 +492,35 @@ void NmosNode::start()
                     activeParams(connection, flowId);
                     connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
                     nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
+                }
+                // The mosaics as MXL senders (PREVIEW_MOSAIC_OUTPUT=mxl): one v210 video sender each, at the mosaic's
+                // size and rate, labelled "<replay or operator label> Mosaic".
+                {
+                    auto const preview = previewPlan(impl_->config);
+                    nmos::rational const mosaicRate{preview.mxlFormat.rateNum, preview.mxlFormat.rateDen};
+                    for (int const op : preview.mxlMosaics)
+                    {
+                        auto const label = mosaicSenderLabel(impl_->config, op);
+                        auto const group = label.substr(0, label.rfind(' '));
+                        auto const flowId = impl_->ids.mosaicFlow(op, preview.mxlFormat.token());
+                        auto source = nmos::make_video_source(us(impl_->ids.mosaicSource(op)), us(impl_->ids.device), mosaicRate, nodeModel.settings);
+                        tagGroup(source, group, "Mosaic");
+                        nmos::insert_resource(nodeModel.node_resources, std::move(source));
+                        auto flow = nmos::make_coded_video_flow(us(flowId), us(impl_->ids.mosaicSource(op)), us(impl_->ids.device), mosaicRate,
+                            static_cast<unsigned>(preview.mxlFormat.width), static_cast<unsigned>(preview.mxlFormat.height), nmos::interlace_modes::progressive,
+                            nmos::colorspaces::BT709, nmos::transfer_characteristics::SDR, sdp::samplings::YCbCr_4_2_2, 10, nmos::media_types::video_v210,
+                            nodeModel.settings);
+                        tagGroup(flow, group, "Mosaic");
+                        nmos::insert_resource(nodeModel.node_resources, std::move(flow));
+                        auto sender = nmos::make_sender(us(impl_->ids.mosaicSender(op)), us(flowId), nmos::transports::mxl, us(impl_->ids.device),
+                            utility::string_t{}, std::vector<utility::string_t>{}, nodeModel.settings);
+                        tagGroup(sender, group, "Mosaic");
+                        nmos::insert_resource(nodeModel.node_resources, std::move(sender));
+                        auto connection = nmos::make_connection_mxl_sender(us(impl_->ids.mosaicSender(op)), us(impl_->config.outputDomainId), us(flowId));
+                        activeParams(connection, flowId);
+                        connection.data[U("active")][U("master_enable")] = web::json::value::boolean(true);
+                        nmos::insert_resource(nodeModel.connection_resources, std::move(connection));
+                    }
                 }
                 nodeModel.notify();
                 impl_->running.store(true);

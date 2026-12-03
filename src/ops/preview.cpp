@@ -1,5 +1,6 @@
 #include "ops/preview.hpp"
 
+#include "nmos/ids.hpp"
 #include "util/logging.hpp"
 #include "version.hpp"
 
@@ -62,7 +63,43 @@ PreviewPlan previewPlan(Config const& cfg)
             plan.publishUrl = plan.operatorMosaics.front().publishUrl;
         }
     }
+    if (plan.webrtc && cfg.previewMosaicOutput == "mxl")
+    {
+        plan.mxl = true;
+        plan.ownMediamtx = false;
+        plan.multiview.clear();
+        if (plan.operatorMosaics.empty())
+        {
+            plan.mxlMosaics.push_back(0);
+        }
+        for (auto const& mosaic : plan.operatorMosaics)
+        {
+            plan.mxlMosaics.push_back(mosaic.op);
+        }
+        auto const layout = mosaicLayout(cfg);
+        plan.mxlFormat.width = layout.width;
+        plan.mxlFormat.height = layout.height;
+        plan.mxlFormat.rateNum = cfg.format.rateNum;
+        plan.mxlFormat.rateDen = cfg.format.rateDen * mosaicStep(cfg);
+        plan.mxlFormat.interlaced = false;
+    }
     return plan;
+}
+
+std::string mosaicSenderLabel(Config const& cfg, int op)
+{
+    if (op != 0)
+    {
+        for (auto const& o : cfg.operators.list())
+        {
+            if (o.index == op)
+            {
+                return o.label + " Mosaic";
+            }
+        }
+        return "Operator " + std::to_string(op) + " Mosaic";
+    }
+    return (cfg.nmosLabel.empty() ? std::string("Replay") : cfg.nmosLabel) + " Mosaic";
 }
 
 std::pair<int, int> multiviewStreamSize(int width, int height, int maxHeight)
@@ -213,10 +250,23 @@ std::string previewMapJson(Config const& cfg)
     auto const layout = mosaicLayout(cfg);
     double const fps = static_cast<double>(cfg.format.rateNum) / (static_cast<double>(cfg.format.rateDen) * mosaicStep(cfg));
     std::ostringstream out;
-    out << "{\"mode\":" << quote(cfg.previewMode) << ",\"width\":" << layout.width << ",\"height\":" << layout.height << ",\"fps\":" << fps
+    auto const plan = previewPlan(cfg);
+    out << "{\"mode\":" << quote(cfg.previewMode) << ",\"output\":" << quote(plan.mxl ? "mxl" : cfg.previewMode == "webrtc" ? "webrtc" : "none")
+        << ",\"width\":" << layout.width << ",\"height\":" << layout.height << ",\"fps\":" << fps
         << ",\"path\":" << quote(previewPlan(cfg).path) << ",\"whep\":" << quote(previewWhepUrl(cfg)) << ",\"hls\":" << quote(previewHlsUrl(cfg))
         << ",\"public\":{\"whep\":" << (cfg.previewWhepUrl.empty() ? "false" : "true") << ",\"hls\":" << (cfg.previewHlsUrl.empty() ? "false" : "true")
-        << "},\"tiles\":[";
+        << "}";
+    // PREVIEW_MOSAIC_OUTPUT=mxl: the mosaics are MXL senders (play them through the platform's preview service);
+    // `sender` and `flow` are the shared mosaic's NMOS ids, each operator's below.
+    if (plan.mxl)
+    {
+        auto const ids = makeNmosIds(cfg.nmosSeed);
+        bool const shared = std::find(plan.mxlMosaics.begin(), plan.mxlMosaics.end(), 0) != plan.mxlMosaics.end();
+        int const first = plan.mxlMosaics.empty() ? 0 : plan.mxlMosaics.front();
+        out << ",\"sender\":" << quote(ids.mosaicSender(shared ? 0 : first)) << ",\"flow\":" << quote(ids.mosaicFlow(shared ? 0 : first, plan.mxlFormat.token()))
+            << ",\"label\":" << quote(mosaicSenderLabel(cfg, shared ? 0 : first));
+    }
+    out << ",\"tiles\":[";
     for (std::size_t i = 0; i < layout.tiles.size(); ++i)
     {
         auto const& tile = layout.tiles[i];
@@ -225,7 +275,6 @@ std::string previewMapJson(Config const& cfg)
     }
     // The operators' multiview streams (WebRTC mode, OP<n>_MULTIVIEW), at the composer's rate (the mosaic's).
     out << "],\"multiview\":[";
-    auto const plan = previewPlan(cfg);
     for (std::size_t i = 0; i < plan.multiview.size(); ++i)
     {
         auto const& stream = plan.multiview[i];
@@ -239,7 +288,14 @@ std::string previewMapJson(Config const& cfg)
     {
         auto const& mosaic = plan.operatorMosaics[i];
         out << (i > 0 ? "," : "") << "{\"operator\":" << mosaic.op << ",\"path\":" << quote(mosaic.path) << ",\"whep\":" << quote(previewWhepUrl(cfg, mosaic.path))
-            << ",\"hls\":" << quote(previewHlsUrl(cfg, mosaic.path)) << "}";
+            << ",\"hls\":" << quote(previewHlsUrl(cfg, mosaic.path));
+        if (plan.mxl)
+        {
+            auto const ids = makeNmosIds(cfg.nmosSeed);
+            out << ",\"sender\":" << quote(ids.mosaicSender(mosaic.op)) << ",\"flow\":" << quote(ids.mosaicFlow(mosaic.op, plan.mxlFormat.token()))
+                << ",\"label\":" << quote(mosaicSenderLabel(cfg, mosaic.op));
+        }
+        out << "}";
     }
     out << "]}";
     return out.str();

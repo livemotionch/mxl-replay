@@ -6,6 +6,7 @@
 #include "app/operator_mosaic.hpp"
 #include "config/config.hpp"
 #include "media/mosaic.hpp"
+#include "nmos/ids.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
 #include "mxl/io.hpp"
@@ -864,4 +865,64 @@ TEST_CASE("operator mosaic: the shared picture while the followed channel is liv
     CHECK(a == b);
     CHECK(mosaic.shownFrame(1) == 0);
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("NV12 into v210: the samples at 10 bits, each chroma row for its two lines")
+{
+    // 14 wide: two full v210 groups and a partial one (repeats its last pixel).
+    int const w = 14;
+    int const h = 4;
+    std::vector<std::uint8_t> luma(static_cast<std::size_t>(w * h));
+    std::vector<std::uint8_t> chroma(static_cast<std::size_t>(w * h / 2));
+    for (int i = 0; i < w * h; ++i)
+    {
+        luma[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(16 + i);
+    }
+    for (int i = 0; i < w * h / 2; ++i)
+    {
+        chroma[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(100 + i);
+    }
+    std::vector<std::uint8_t> v210(v210Size(w, h));
+    nv12ToV210(luma.data(), w, chroma.data(), w, w, h, v210.data());
+    // Back to NV12 at the same size (point-sampled, as the mosaic reads v210): the same 8-bit samples.
+    std::vector<std::uint8_t> back(static_cast<std::size_t>(w * h * 3 / 2));
+    v210ToNv12(v210.data(), w, h, w, h, back.data());
+    CHECK(std::equal(luma.begin(), luma.end(), back.begin()));
+    // Chroma: v210ToNv12 takes the even rows' chroma, which is NV12 row y/2.
+    CHECK(std::equal(chroma.begin(), chroma.end(), back.begin() + w * h));
+    // Three groups of six pixels, 16 bytes each.
+    CHECK(v210RowBytes(w) == 48);
+}
+
+TEST_CASE("PREVIEW_MOSAIC_OUTPUT=mxl: the mosaics as MXL senders, no MediaMTX, no streams; the map gives their NMOS ids")
+{
+    auto const webrtc = previewPlan(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}}));
+    CHECK_FALSE(webrtc.mxl);
+    CHECK(webrtc.mxlMosaics.empty());
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MOSAIC_OUTPUT", "srt"}}), ConfigError);
+
+    auto const cfg = configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}, {"PREVIEW_MOSAIC_OUTPUT", "MXL"}});
+    auto const plan = previewPlan(cfg);
+    CHECK(plan.mxl);
+    CHECK_FALSE(plan.ownMediamtx);
+    CHECK(plan.multiview.empty());
+    CHECK(plan.mxlMosaics == std::vector<int>{0});
+    auto const layout = mosaicLayout(cfg);
+    CHECK(plan.mxlFormat.width == layout.width);
+    CHECK(plan.mxlFormat.height == layout.height);
+    // 50p house: the mosaic at 25.
+    CHECK(static_cast<double>(plan.mxlFormat.rateNum) / plan.mxlFormat.rateDen == doctest::Approx(25.0));
+    auto const map = previewMapJson(cfg);
+    auto const ids = makeNmosIds(cfg.nmosSeed);
+    CHECK(map.find("\"output\":\"mxl\"") != std::string::npos);
+    CHECK(map.find("\"sender\":\"" + ids.mosaicSender(0) + "\"") != std::string::npos);
+    CHECK(map.find(ids.mosaicFlow(0, plan.mxlFormat.token())) != std::string::npos);
+
+    // Per operator: one sender each, no shared one.
+    auto const perOperator = configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}, {"PREVIEW_OPERATOR_MOSAIC", "true"}, {"PREVIEW_MOSAIC_OUTPUT", "mxl"}});
+    auto const opPlan = previewPlan(perOperator);
+    CHECK(opPlan.mxlMosaics == std::vector<int>{1});
+    CHECK(previewMapJson(perOperator).find("\"sender\":\"" + ids.mosaicSender(1) + "\"") != std::string::npos);
+    CHECK(mosaicSenderLabel(perOperator, 1) == "Operator 1 Mosaic");
+    CHECK(ids.mosaicSender(1) != ids.mosaicSender(0));
 }
