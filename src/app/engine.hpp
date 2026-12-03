@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/rife_worker.hpp"
 #include "config/config.hpp"
 #include "library/tags.hpp"
 #include "flow/dis.hpp"
@@ -326,6 +327,8 @@ public:
     std::string startRender(RenderRequest const& request, std::string& error);
     // Cancels a queued or running job and drops it from the list (a finished one is only dropped).
     bool cancelRender(std::string const& id);
+    // Starts the kept RIFE helper (when RIFE renders are offered), so it is warm before the first render.
+    void startRenderWorker();
     [[nodiscard]] std::string rendersJson() const;
     // One job as rendersJson lists it; "null" when unknown.
     [[nodiscard]] std::string renderJson(std::string const& id) const;
@@ -699,6 +702,8 @@ private:
     std::condition_variable renderCv_;
     std::vector<std::shared_ptr<RenderJob>> renderJobs_;
     std::thread renderThread_;
+    // The RIFE helper kept running between renders (renders go to it one at a time from the render thread).
+    std::unique_ptr<RifeWorker> rifeWorker_;
     bool renderStop_ = false;
     std::uint64_t renderSerial_ = 1;
     std::uint64_t cameraBudgetBytes_ = 0; // the camera buffers' size on disk (estimate at start)

@@ -111,6 +111,9 @@ struct Config
     bool bidirectional = true;
     // REPLAY_RIFE_MODEL: the RIFE ONNX model for clip renders (empty: the image's, when there is one).
     std::string rifeModel;
+    // REPLAY_RIFE_PROVIDER: how the RIFE helper runs the model: auto (TensorRT FP16 when its libraries are in the
+    // image, CUDA otherwise; the default), tensorrt or cuda.
+    std::string rifeProvider = "auto";
     // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
     bool offerNvof = false;
     AudioMode slowmoAudio = AudioMode::Mute;

@@ -42,6 +42,11 @@ namespace replay
 {
 namespace
 {
+std::vector<std::string> rifeHelperArgs(Config const& config);
+} // namespace
+
+namespace
+{
 // A flow cached ahead is the module's: switching a channel's module does not reuse the other's flows.
 std::string moduleFlowKey(FlowModuleKind module, int camera, std::uint64_t taiA, std::uint64_t taiB)
 {
@@ -271,6 +276,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     , operators_(config_.operators)
     , startedNs_(taiNowNs())
 {
+    rifeWorker_ = std::make_unique<RifeWorker>(rifeHelperArgs(config_));
     std::error_code ec;
     std::filesystem::create_directories(config_.stateDir, ec);
     if (ec)
@@ -5072,6 +5078,15 @@ std::string rifeModelPath(Config const& config)
     return config.rifeModel.empty() ? std::string(kRifeModel) : config.rifeModel;
 }
 
+// The kept helper: the model loaded (and run once) at the house picture size, TensorRT engines cached with the
+// recordings, so only the first start after an update builds one (minutes; renders fall back to waiting for it).
+std::vector<std::string> rifeHelperArgs(Config const& config)
+{
+    return {kRifeHelper, "--serve", "--model", rifeModelPath(config), "--quality", std::to_string(config.jpegQuality), "--provider",
+        config.rifeProvider, "--cache", config.storageDir + "/rife-cache", "--warm",
+        std::to_string(config.format.width) + "x" + std::to_string(config.format.height)};
+}
+
 std::string engineLabel(std::string const& engine)
 {
     return engine == "rife" ? "RIFE" : engine == "nvof" ? "NVOF" : "DIS";
@@ -5101,6 +5116,15 @@ std::vector<std::string> Engine::renderEngines() const
         engines.emplace_back("dis");
     }
     return engines;
+}
+
+void Engine::startRenderWorker()
+{
+    auto const engines = renderEngines();
+    if (std::find(engines.begin(), engines.end(), "rife") != engines.end() && !rifeWorker_->start())
+    {
+        logWarn("rife_helper_start_failed", {{"helper", kRifeHelper}});
+    }
 }
 
 std::string Engine::startRender(RenderRequest const& request, std::string& error)
@@ -5176,6 +5200,10 @@ bool Engine::cancelRender(std::string const& id)
     {
         ::kill((*it)->child, SIGTERM);
     }
+    if ((*it)->state == "running" && (*it)->engine == "rife")
+    {
+        rifeWorker_->cancel();
+    }
     renderJobs_.erase(it);
     return true;
 }
@@ -5241,6 +5269,8 @@ void Engine::stopRenders()
         }
     }
     renderCv_.notify_all();
+    // A render waiting for the helper ends when the helper does.
+    rifeWorker_->stop();
     if (renderThread_.joinable())
     {
         renderThread_.join();
@@ -5515,72 +5545,28 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         }
         if (interpolated > 0)
         {
-            int pipeFd[2];
-            if (::pipe(pipeFd) != 0)
-            {
-                return fail("pipe failed");
-            }
-            auto const model = rifeModelPath(config_);
-            auto const manifestPath = dir + "/manifest.txt";
-            auto const qualityText = std::to_string(quality);
-            pid_t const pid = ::fork();
-            if (pid == 0)
-            {
-                ::dup2(pipeFd[1], STDOUT_FILENO);
-                ::close(pipeFd[0]);
-                ::close(pipeFd[1]);
-                ::execl(kRifeHelper, kRifeHelper, "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", qualityText.c_str(),
-                    static_cast<char*>(nullptr));
-                ::_exit(127);
-            }
-            ::close(pipeFd[1]);
-            if (pid < 0)
-            {
-                ::close(pipeFd[0]);
-                return fail("fork failed");
-            }
-            {
-                std::lock_guard lock{renderMutex_};
-                job.child = pid;
-            }
-            // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
+            // The kept helper renders them; each finished in-between goes into the library at once (with the stored
             // frames up to the next one), so the clip plays up to there.
-            std::string buffer;
-            char chunk[256];
-            ssize_t got = 0;
             bool stored = true;
-            while ((got = ::read(pipeFd[0], chunk, sizeof(chunk))) > 0)
-            {
-                buffer.append(chunk, static_cast<std::size_t>(got));
-                std::size_t nl = 0;
-                while ((nl = buffer.find('\n')) != std::string::npos)
+            auto const result = rifeWorker_->render(dir + "/manifest.txt", [&](int done) {
+                if (stored)
                 {
-                    std::istringstream line(buffer.substr(0, nl));
-                    buffer.erase(0, nl + 1);
-                    std::string word;
-                    int done = 0;
-                    if (line >> word >> done && word == "progress" && stored)
+                    stored = pushReady(done);
+                    if (!stored)
                     {
-                        stored = pushReady(done);
+                        rifeWorker_->cancel();
                     }
                 }
-            }
-            ::close(pipeFd[0]);
-            int status = 0;
-            ::waitpid(pid, &status, 0);
-            {
-                std::lock_guard lock{renderMutex_};
-                job.child = 0;
-            }
+            });
             if (job.cancelled.load())
             {
                 return fail("cancelled");
             }
-            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            if (result.outcome == RifeWorker::Outcome::Failed)
             {
-                return fail("the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)");
+                return fail("RIFE: " + result.error);
             }
-            if (!stored || !pushReady(interpolated))
+            if (!stored || result.outcome != RifeWorker::Outcome::Done || !pushReady(interpolated))
             {
                 return fail("the rendered clip could not be stored");
             }
