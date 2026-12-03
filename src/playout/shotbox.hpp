@@ -36,8 +36,9 @@ struct ClipRef
     std::uint64_t inNs = 0;
     std::uint64_t outNs = 0;
     double speed = 1;
-    std::string motion = "interpolate";
-    std::string audio = "mute";
+    // The clip's own motion and slow-motion audio, while it is on a channel; empty: the channel's.
+    std::string motion;
+    std::string audio;
     std::string colour = "#f5c518";
     std::string tags;
     EndAction end = EndAction::Freeze;

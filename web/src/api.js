@@ -111,5 +111,8 @@ export const AUDIO_MODES = [
   { value: "stretch", label: "Stretch" },
   { value: "follow", label: "Follow" },
 ];
+// A clip's own modes: empty plays with the channel's.
+export const CLIP_MOTION_MODES = [{ value: "", label: "Channel's" }, ...MOTION_MODES];
+export const CLIP_AUDIO_MODES = [{ value: "", label: "Channel's" }, ...AUDIO_MODES];
 export const SPEED_PRESETS = [0.25, 0.33, 0.5, 0.66, 0.75, 1];
 export const CLIP_COLOURS = ["#3b82f6", "#ef4444", "#a855f7", "#f97316", "#06b6d4", "#ec4899", "#94a3b8", "#14b8a6"];

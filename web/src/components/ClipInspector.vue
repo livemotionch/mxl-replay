@@ -4,7 +4,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import ColourPicker from "./ColourPicker.vue";
 import Segmented from "./Segmented.vue";
-import { api, AUDIO_MODES, END_ACTIONS, fmtNs, fmtSpeed, MOTION_MODES, SPEED_PRESETS } from "../api.js";
+import { api, CLIP_AUDIO_MODES, CLIP_MOTION_MODES, END_ACTIONS, fmtNs, fmtSpeed, SPEED_PRESETS } from "../api.js";
 import { active, cameraColour, cameraLabel, framePeriod, refreshLists, state } from "../store.js";
 
 const props = defineProps({ clip: { type: Object, default: null } });
@@ -29,8 +29,8 @@ watch(
       inFrames: 0,
       outFrames: 0,
       speed: Math.round(c.speed * 100),
-      motion: c.motion,
-      audio: c.audio,
+      motion: c.motion || "",
+      audio: c.audio || "",
       end: c.end,
       colour: c.colour,
       tags: c.tags,
@@ -68,7 +68,7 @@ async function save(force = false) {
   if (draft.inFrames) body.in_ns = Math.round(newIn.value);
   if (draft.outFrames) body.out_ns = Math.round(newOut.value);
   if (draft.speed !== Math.round(c.speed * 100)) body.speed = draft.speed / 100;
-  for (const key of ["motion", "audio", "end", "tags"]) if (draft[key] !== c[key]) body[key] = draft[key];
+  for (const key of ["motion", "audio", "end", "tags"]) if (draft[key] !== (c[key] || "")) body[key] = draft[key];
   // "Camera colour" stores the camera's colour itself.
   const colour = draft.colour || cameraColour(c.camera);
   if (colour !== c.colour) body.colour = colour;
@@ -131,11 +131,11 @@ async function save(force = false) {
       <div class="grid" style="grid-template-columns: 1fr 1fr 1fr; margin-top: 0.2rem">
         <div>
           <label for="insp-motion">Motion</label>
-          <select id="insp-motion" v-model="draft.motion"><option v-for="m in MOTION_MODES" :key="m.value" :value="m.value">{{ m.label }}</option></select>
+          <select id="insp-motion" v-model="draft.motion"><option v-for="m in CLIP_MOTION_MODES" :key="m.value" :value="m.value">{{ m.label }}</option></select>
         </div>
         <div>
           <label for="insp-audio">Audio</label>
-          <select id="insp-audio" v-model="draft.audio"><option v-for="m in AUDIO_MODES" :key="m.value" :value="m.value">{{ m.label }}</option></select>
+          <select id="insp-audio" v-model="draft.audio"><option v-for="m in CLIP_AUDIO_MODES" :key="m.value" :value="m.value">{{ m.label }}</option></select>
         </div>
         <div>
           <label for="insp-end">At the end</label>

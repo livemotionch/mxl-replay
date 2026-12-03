@@ -255,7 +255,7 @@ of sequences beyond playlists, compressed outputs, HDR.
 
 ### 5.3 Slow-motion modes
 
-Per channel (and stored per clip), `motion_mode`:
+Per channel, `motion_mode`. A clip can have its own (empty: the channel's), which applies only while that clip is on the channel (IMPLEMENTATION_PLAN.md deviation 74):
 
 | Mode | Behaviour |
 | --- | --- |
@@ -408,7 +408,8 @@ The flow step (1–5) is a module behind one interface:
 ## 7. Clips, library and files
 
 - **Create clip** from IN/OUT on a channel: stores camera(s), IN, OUT, speed,
-  motion mode, audio mode, name, colour, tags. Option "all angles": one clip per
+  name, colour, tags; its motion and audio mode are empty (the channel's when it
+  plays) until set on the clip. Option "all angles": one clip per
   camera at the same range (grouped).
 - Clips reference buffer frames (protected, §4.3); **Export** writes a clip to a
   file (intra-frame mezzanine, e.g. ProRes 422 HQ or JPEG MOV, plus WAV) for

@@ -115,9 +115,9 @@ const ACTION_LABELS = { ...Object.fromEntries(ACTIONS.map((a) => [a.id, a.label]
       <h3>{{ c.label }} <span class="muted small">channel {{ c.index }}</span></h3>
       <div class="modes">
         <span>Motion</span>
-        <Segmented :options="motionOptions" :model-value="c.motion" fullwidth label="Motion" @update:model-value="(motion) => setMode({ motion }, c.index)" />
+        <Segmented :options="motionOptions" :model-value="c.channel_motion ?? c.motion" fullwidth label="Motion" @update:model-value="(motion) => setMode({ motion }, c.index)" />
         <span>Audio</span>
-        <Segmented :options="AUDIO_MODES" :model-value="c.audio" fullwidth label="Audio" @update:model-value="(audio) => setMode({ audio }, c.index)" />
+        <Segmented :options="AUDIO_MODES" :model-value="c.channel_audio ?? c.audio" fullwidth label="Audio" @update:model-value="(audio) => setMode({ audio }, c.index)" />
         <span>Timecode</span>
         <Segmented :options="tcOptions" :model-value="c.tc_mode" fullwidth label="Timecode" @update:model-value="(timecode) => setMode({ timecode }, c.index)" />
         <template v-if="c.index > 1">

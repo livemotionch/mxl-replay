@@ -2171,3 +2171,56 @@ TEST_CASE("a clip rendered ahead steps through its frames at real-time speeds")
     s.scrubFrames(-1);
     CHECK(s.positionNs == 160'000'000);
 }
+
+TEST_CASE("a clip's motion and audio apply while it is on the channel, the channel keeps its own")
+{
+    auto const dir = freshDir("mxl-replay-clip-modes");
+    auto engine = recordedEngine(dir, 12);
+    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"blend","audio":"stretch"})").status == 200);
+    engine->setPosition(1, frameTime(2));
+    engine->markIn(1);
+    engine->setPosition(1, frameTime(6));
+    engine->markOut(1);
+    auto const created = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"goal"})");
+    REQUIRE(created.status == 201);
+    auto const id = idOf(created.body);
+    // A new clip has no modes of its own: it plays with its channel's.
+    CHECK(engine->clip(id).motion.empty());
+    CHECK(engine->clip(id).audio.empty());
+    engine->playClip(1, id);
+    auto status = engine->statusJson();
+    CHECK(status.find(R"("motion":"blend")") != std::string::npos);
+    CHECK(status.find(R"("audio":"stretch")") != std::string::npos);
+    engine->live(1);
+
+    // Its own modes apply while it is on the channel; the channel's stay, and come back when it leaves the clip.
+    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"interpolate","audio":"mute"})").status == 200);
+    engine->playClip(1, id);
+    status = engine->statusJson();
+    CHECK(status.find(R"("motion":"interpolate")") != std::string::npos);
+    CHECK(status.find(R"("audio":"mute")") != std::string::npos);
+    CHECK(status.find(R"("channel_motion":"blend")") != std::string::npos);
+    CHECK(status.find(R"("channel_audio":"stretch")") != std::string::npos);
+    CHECK(engine->config().channelList[0].motion == MotionMode::Blend);
+    CHECK(engine->config().channelList[0].audio == AudioMode::Stretch);
+    engine->live(1);
+    status = engine->statusJson();
+    CHECK(status.find(R"("motion":"blend")") != std::string::npos);
+    CHECK(status.find(R"("audio":"stretch")") != std::string::npos);
+
+    // A mode set on the channel while the clip is on it applies at once.
+    engine->playClip(1, id);
+    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"repeat"})").status == 200);
+    status = engine->statusJson();
+    CHECK(status.find(R"("motion":"repeat")") != std::string::npos);
+    CHECK(status.find(R"("audio":"mute")") != std::string::npos);
+    engine->live(1);
+
+    // Empty: back to the channel's.
+    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"","audio":""})").status == 200);
+    CHECK(engine->clip(id).motion.empty());
+    CHECK(engine->clip(id).audio.empty());
+    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"warp"})").status == 400);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}

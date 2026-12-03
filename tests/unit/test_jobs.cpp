@@ -236,6 +236,43 @@ TEST_CASE("a catalog from before render_state gets the column, its clips count a
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("clips from before 1.8.7-lm.4 lose their copied motion and audio once, rendered clips keep theirs")
+{
+    auto const dir = freshDir("mxl-replay-clip-modes-old");
+    auto const path = (dir / "index.sqlite").string();
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open(path.c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db,
+                  "CREATE TABLE clips (id TEXT PRIMARY KEY, name TEXT, camera INTEGER, in_ns INTEGER, out_ns INTEGER, speed REAL,"
+                  "motion TEXT, audio TEXT, colour TEXT, tags TEXT, end_action TEXT, group_id TEXT, library INTEGER);"
+                  "INSERT INTO clips VALUES ('clip-1','goal',1,10,20,0.5,'interpolate','stretch','#fff','goal','freeze','',0);"
+                  "INSERT INTO clips VALUES ('upload-2','logo',0,30,40,1,'interpolate','mute','#fff','','freeze','',1);"
+                  "INSERT INTO clips VALUES ('render-clip-3','goal 25 %',0,50,60,0.25,'repeat','mute','#fff','rendered,rife','freeze','',1);",
+                  nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    {
+        Catalog catalog;
+        catalog.open(path);
+        CHECK(catalog.clip("clip-1").motion.empty());
+        CHECK(catalog.clip("clip-1").audio.empty());
+        CHECK(catalog.clip("upload-2").motion.empty());
+        CHECK(catalog.clip("render-clip-3").motion == "repeat");
+        CHECK(catalog.clip("render-clip-3").audio == "mute");
+        // A mode set on a clip afterwards stays across a restart.
+        auto clip = catalog.clip("clip-1");
+        clip.motion = "blend";
+        catalog.upsertClip(clip);
+        catalog.close();
+    }
+    Catalog reopened;
+    reopened.open(path);
+    CHECK(reopened.clip("clip-1").motion == "blend");
+    reopened.close();
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("the replay removes a render clip that did not finish when it starts")
 {
     auto const dir = freshDir("mxl-replay-render-restart");

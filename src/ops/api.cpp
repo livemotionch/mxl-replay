@@ -682,26 +682,28 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
     bool ok = true;
     if (fields.string("motion", text))
     {
+        // Empty: the clip plays with its channel's mode.
         (void)parseMotion(text, &ok);
-        if (ok)
+        if (ok || text.empty())
         {
             clip.motion = text;
         }
         else
         {
-            fields.invalid("motion", "repeat, blend or interpolate");
+            fields.invalid("motion", "repeat, blend or interpolate, or empty for the channel's");
         }
     }
     if (fields.string("audio", text))
     {
+        // Empty: the clip plays with its channel's mode.
         (void)parseAudioMode(text, &ok);
-        if (ok)
+        if (ok || text.empty())
         {
             clip.audio = text;
         }
         else
         {
-            fields.invalid("audio", "mute, stretch or follow");
+            fields.invalid("audio", "mute, stretch or follow, or empty for the channel's");
         }
     }
     if (fields.string("end", text))

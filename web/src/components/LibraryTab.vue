@@ -175,7 +175,7 @@ function upload() {
           <td class="num" style="font-family: ui-monospace, monospace">{{ clip.in_tc }}</td>
           <td class="num">{{ fmtNs(clip.out_ns - clip.in_ns) }}</td>
           <td class="num">{{ fmtSpeed(clip.speed) }}</td>
-          <td>{{ clip.motion }} / {{ clip.audio }}</td>
+          <td>{{ clip.motion || "channel's" }} / {{ clip.audio || "channel's" }}</td>
           <td>{{ endLabel(clip.end) }}</td>
           <td>
             <div class="tags"><span v-for="t in tagsOf(clip)" :key="t" class="tag">{{ t }}</span></div>

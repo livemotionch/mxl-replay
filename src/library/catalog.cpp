@@ -76,6 +76,24 @@ void Catalog::open(std::string const& path)
                                        {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"},
                                        {"skip", "INTEGER NOT NULL DEFAULT 0"}});
     addColumns("clips", {{"time_scale", "REAL NOT NULL DEFAULT 1"}, {"render_state", "TEXT NOT NULL DEFAULT ''"}});
+    // Once (user_version 1, 1.8.7-lm.4): a clip made on a channel copied the channel's modes, an upload was
+    // stored with interpolate and mute, and a cue made them the channel's. A clip's modes are its own now, empty
+    // plays with the channel's: clips from before get empty ones, except rendered clips (repeat, mute).
+    int version = 0;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3_prepare_v2(db_, "PRAGMA user_version;", -1, &stmt, nullptr);
+        if (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            version = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (version < 1)
+    {
+        exec(db_, "UPDATE clips SET motion='', audio='' WHERE id NOT LIKE 'render-clip-%' AND COALESCE(tags,'') NOT LIKE 'rendered,%';"
+                  "PRAGMA user_version=1;");
+    }
 }
 
 void Catalog::close()

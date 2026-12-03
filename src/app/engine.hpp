@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -495,6 +496,12 @@ private:
         std::uint64_t inNs = 0;
         std::uint64_t outNs = 0;
         std::string clipId;
+        // The modes the cued clip sets for itself (a clip's motion or audio, when not empty), only while that clip
+        // is on the channel (clipModesFor == clipId): the channel's own modes stay. A mode change on the channel
+        // drops them.
+        std::string clipModesFor;
+        std::optional<MotionMode> clipMotion;
+        std::optional<AudioMode> clipAudio;
         std::string playlistId;
         int playlistIndex = -1;
         // The playing entry was removed from the playlist while it played: the clip plays on to its OUT, then the
@@ -653,6 +660,9 @@ private:
     // Posts the stored frames the channel's next grains show, and the current grain (`current`) does not, to its
     // decode worker. Lock held.
     void planDecodes(int channel, SourcePick const& current, MotionMode motion);
+    // The motion and slow-motion audio a channel plays with: its cued clip's own, else the channel's. Lock held.
+    MotionMode motionOf(int channel) const;
+    AudioMode audioOf(int channel) const;
     // Decodes a planned frame into slot `slot` of `pictures` on the channel's decode worker (no engine lock).
     bool decodeAheadFrame(AheadPictures& pictures, AheadFrame const& frame, int slot, std::uint64_t& storedNs) const;
     // Counts a grain's lookups of pictures decoded ahead.

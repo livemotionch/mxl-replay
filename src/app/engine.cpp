@@ -995,6 +995,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    AudioMode const audioMode = audioOf(channel);
     auto const period = runtime.scheduler.framePeriodNs;
     if (cfg.lockToFirst && channel > 1)
     {
@@ -1072,7 +1073,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     // does not move, and its frame's samples repeated every grain are a buzz. Slow motion in `mute` is silent too.
     bool const still = !runtime.liveMode && (!runtime.scheduler.playing || runtime.black || speed <= 0.01);
     // A playlist entry whose own audio is off is silent too (its aux track plays, 1.6.0).
-    bool const silent = still || (!runtime.liveMode && speed < 0.999 && cfg.audio == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
+    bool const silent = still || (!runtime.liveMode && speed < 0.999 && audioMode == AudioMode::Mute) || (!runtime.liveMode && !runtime.ownAudio);
     auto const ac = config_.audioChannels;
     std::vector<float> pcm(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
     if (auto const* ring = ringOf(audioCamera))
@@ -1098,12 +1099,12 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     if (!silent && !runtime.liveMode && speed < 0.999)
     {
-        if (cfg.audio == AudioMode::Stretch)
+        if (audioMode == AudioMode::Stretch)
         {
             pcm = timeStretch(pcm, ac, speed).samples;
             pcm.resize(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
         }
-        else if (cfg.audio == AudioMode::Follow)
+        else if (audioMode == AudioMode::Follow)
         {
             pcm = resampleLinear(pcm, ac, speed);
             pcm.resize(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
@@ -1193,7 +1194,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         audioReady(pcm);
         lock.lock();
     }
-    MotionMode motion = cfg.motion;
+    MotionMode motion = motionOf(channel);
     if (motion == MotionMode::Interpolate && !gpuInterpolate())
     {
         motion = MotionMode::Blend;
@@ -1620,7 +1621,7 @@ void Engine::planFlows(int channel)
     int const camera = runtime.scheduler.camera;
     auto const* ring = ringOf(camera);
     std::vector<FlowAhead::Pair> plan;
-    if (cfg.motion == MotionMode::Interpolate && gpuInterpolate() && !runtime.liveMode && !runtime.black && ring != nullptr)
+    if (motionOf(channel) == MotionMode::Interpolate && gpuInterpolate() && !runtime.liveMode && !runtime.black && ring != nullptr)
     {
         auto const periodSrc = sourcePeriod(camera);
         auto const newest = ring->newestNs();
@@ -2386,6 +2387,24 @@ void Engine::setMotion(int channel, MotionMode mode)
         return;
     }
     config_.channelList[static_cast<std::size_t>(channel - 1)].motion = mode;
+    // What plays now is the operator's choice, also on a clip with a motion of its own.
+    channels_[static_cast<std::size_t>(channel - 1)].clipMotion.reset();
+}
+
+MotionMode Engine::motionOf(int channel) const
+{
+    auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    return runtime.clipMotion && runtime.clipModesFor == runtime.clipId && !runtime.clipId.empty()
+               ? *runtime.clipMotion
+               : config_.channelList[static_cast<std::size_t>(channel - 1)].motion;
+}
+
+AudioMode Engine::audioOf(int channel) const
+{
+    auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    return runtime.clipAudio && runtime.clipModesFor == runtime.clipId && !runtime.clipId.empty()
+               ? *runtime.clipAudio
+               : config_.channelList[static_cast<std::size_t>(channel - 1)].audio;
 }
 
 void Engine::setFlowModule(int channel, FlowModuleKind module)
@@ -2415,6 +2434,7 @@ void Engine::setAudioMode(int channel, AudioMode mode)
         return;
     }
     config_.channelList[static_cast<std::size_t>(channel - 1)].audio = mode;
+    channels_[static_cast<std::size_t>(channel - 1)].clipAudio.reset();
 }
 
 void Engine::setTimecodeMode(int channel, TcMode mode)
@@ -2817,8 +2837,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         // from a paused (0) or reverse setting it plays at 100 %.
         double const speed = runtime.scheduler.targetSpeed;
         clip.speed = speed >= kMinClipSpeed && speed <= kMaxClipSpeed ? speed : 1.0;
-        clip.motion = motionName(config_.channelList[static_cast<std::size_t>(channel - 1)].motion);
-        clip.audio = audioModeName(config_.channelList[static_cast<std::size_t>(channel - 1)].audio);
+        // No motion or audio of its own: it plays with the modes of the channel it is on.
         if (!colour.empty())
         {
             clip.colour = colour;
@@ -3141,9 +3160,20 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
         }
     }
     runtime.decodeAhead->plan(cued.data(), count);
+    // A clip's own motion and audio apply while it is on the channel; the channel's modes stay as they are (they
+    // were overwritten until 1.8.7-lm.4, so an upload left its channel interpolating).
     bool ok = false;
-    config_.channelList[static_cast<std::size_t>(channel - 1)].motion = parseMotion(clip.motion, &ok);
-    config_.channelList[static_cast<std::size_t>(channel - 1)].audio = parseAudioMode(clip.audio, &ok);
+    runtime.clipModesFor = clip.id;
+    runtime.clipMotion.reset();
+    runtime.clipAudio.reset();
+    if (auto const motion = parseMotion(clip.motion, &ok); !clip.motion.empty() && ok)
+    {
+        runtime.clipMotion = motion;
+    }
+    if (auto const audio = parseAudioMode(clip.audio, &ok); !clip.audio.empty() && ok)
+    {
+        runtime.clipAudio = audio;
+    }
 }
 
 void Engine::playClip(int channel, std::string const& clipId)
@@ -3746,8 +3776,6 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     clip.id = "upload-" + std::to_string(clipSerial_++);
     clip.name = name.empty() ? clip.id : name;
     clip.speed = 1;
-    clip.motion = "interpolate";
-    clip.audio = "mute";
     clip.library = true;
     clip.end = EndAction::Freeze;
     catalog_.upsertClip(clip);
@@ -4739,7 +4767,6 @@ void Engine::maybeStartTransition(int channel)
     {
         return;
     }
-    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
     ChannelRuntime::Mix mix;
     mix.scheduler = runtime.scheduler;
     mix.outNs = runtime.outNs;
@@ -4747,7 +4774,7 @@ void Engine::maybeStartTransition(int channel)
     mix.audioFrames = plan.audioFrames;
     mix.audioTotal = static_cast<std::int64_t>(std::llround(static_cast<double>(plan.audioFrames) * 48000.0 * config_.format.rateDen / config_.format.rateNum));
     mix.ownAudio = runtime.ownAudio;
-    mix.audio = cfg.audio;
+    mix.audio = audioOf(channel);
     mix.audioNs = runtime.audioNs;
     auto const outgoingClip = runtime.clipId;
     finishClip(channel);
@@ -5070,7 +5097,8 @@ std::string Engine::statusJson() const
             << ",\"playing\":" << (channel.scheduler.playing ? "true" : "false") << ",\"speed\":" << channel.scheduler.speed
             << ",\"target_speed\":" << channel.scheduler.targetSpeed
             << ",\"position_ns\":" << channel.scheduler.positionNs << ",\"camera\":" << channel.scheduler.camera
-            << ",\"motion\":" << jsonString(motionName(cfg.motion)) << ",\"flow\":" << jsonString(flowModuleName(cfg.flow)) << ",\"rate\":" << channel.scheduler.rate << ",\"audio\":" << jsonString(audioModeName(cfg.audio))
+            << ",\"motion\":" << jsonString(motionName(motionOf(static_cast<int>(i) + 1))) << ",\"flow\":" << jsonString(flowModuleName(cfg.flow)) << ",\"rate\":" << channel.scheduler.rate << ",\"audio\":" << jsonString(audioModeName(audioOf(static_cast<int>(i) + 1)))
+            << ",\"channel_motion\":" << jsonString(motionName(cfg.motion)) << ",\"channel_audio\":" << jsonString(audioModeName(cfg.audio))
             << ",\"shot\":" << jsonString(shotStateName(channel.shot.state)) << ",\"clip\":" << jsonString(channel.clipId)
             << ",\"in_ns\":" << channel.inNs << ",\"out_ns\":" << channel.outNs << ",\"lock\":" << (cfg.lockToFirst ? "true" : "false")
             << ",\"has_in\":" << (channel.hasIn ? "true" : "false") << ",\"has_out\":" << (channel.hasOut ? "true" : "false")
