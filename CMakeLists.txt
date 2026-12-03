@@ -101,6 +101,7 @@ add_library(replay-core STATIC
     src/app/jobpolicy.cpp
     src/app/workers.cpp
     src/app/remoterender.cpp
+    src/app/remoteexport.cpp
     src/app/composer.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
@@ -204,6 +205,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_jobs.cpp
         tests/unit/test_worker.cpp
         tests/unit/test_workerclient.cpp
+        tests/unit/test_remoteexport.cpp
         src/worker/worker.cpp
         src/worker/exportjob.cpp
     )

@@ -2,6 +2,8 @@
 
 #include "util/json.hpp"
 
+#include <cstdlib>
+
 namespace replay
 {
 using namespace worker;
@@ -247,5 +249,97 @@ WorkerStreamEnd WorkerClient::results(std::string const& key, std::int64_t from,
 WorkerCall WorkerClient::deleteJob(std::string const& key, std::atomic<bool> const* cancel)
 {
     return call("DELETE", "/v1/jobs/" + key, {}, {}, options_.ioTimeoutMs, cancel);
+}
+WorkerFileAnswer WorkerClient::file(std::string const& key, std::uint64_t from, FileSink const& sink, std::atomic<bool> const* cancel)
+{
+    WorkerFileAnswer answer;
+    HttpClientOptions options;
+    options.connectTimeoutMs = options_.connectTimeoutMs;
+    options.ioTimeoutMs = options_.ioTimeoutMs;
+    HttpClient client(url_, options);
+    std::vector<std::pair<std::string, std::string>> headers{{"Authorization", "Bearer " + token_}};
+    if (from > 0)
+    {
+        headers.emplace_back("Range", "bytes=" + std::to_string(from) + "-");
+    }
+    std::string errorBody;
+    bool stopped = false;
+    auto const result = client.request("GET", "/v1/jobs/" + key + "/file", headers, {},
+        [&](char const* data, std::size_t size) {
+            auto const status = client.responseStatus();
+            if (status != 200 && status != 206)
+            {
+                errorBody.append(data, size);
+                return errorBody.size() < 64 * 1024;
+            }
+            if (!sink(status, data, size))
+            {
+                stopped = true;
+                return false;
+            }
+            answer.bodyBytes += size;
+            return true;
+        },
+        cancel);
+    if (counter_)
+    {
+        if (result.bytesSent > 0)
+        {
+            counter_(true, result.bytesSent);
+        }
+        if (result.bytesReceived > 0)
+        {
+            counter_(false, result.bytesReceived);
+        }
+    }
+    answer.call.status = result.status;
+    answer.call.timedOut = result.timedOut;
+    answer.call.cancelled = result.cancelled;
+    answer.complete = result.complete && !stopped;
+    auto header = [&](char const* name) {
+        auto const it = result.headers.find(name);
+        return it == result.headers.end() ? std::string{} : it->second;
+    };
+    if (auto const digest = header("digest"); digest.rfind("sha-256=", 0) == 0)
+    {
+        answer.sha256 = digest.substr(8);
+    }
+    if (result.status == 200)
+    {
+        answer.totalBytes = std::strtoull(header("content-length").c_str(), nullptr, 10);
+    }
+    else if (result.status == 206 || result.status == 416)
+    {
+        // "bytes a-b/size" or "bytes */size".
+        auto const range = header("content-range");
+        auto const space = range.find(' ');
+        auto const slash = range.find('/');
+        if (space != std::string::npos && slash != std::string::npos)
+        {
+            answer.rangeStart = std::strtoull(range.c_str() + space + 1, nullptr, 10);
+            answer.totalBytes = std::strtoull(range.c_str() + slash + 1, nullptr, 10);
+        }
+    }
+    if (result.status == 0)
+    {
+        answer.call.error = result.error.empty() ? std::string("no answer") : result.error;
+    }
+    else if (result.status != 200 && result.status != 206)
+    {
+        Json json;
+        if (parseJson(errorBody, json) && json.kind == Json::Kind::Object && json.get("error") != nullptr)
+        {
+            answer.call.error = json.get("error")->text;
+        }
+    }
+    else if (stopped)
+    {
+        answer.call.error = "stopped";
+    }
+    else if (!result.complete)
+    {
+        answer.call.error = result.error.empty() ? std::string("the download was cut off") : result.error;
+    }
+    return answer;
 }
 } // namespace replay

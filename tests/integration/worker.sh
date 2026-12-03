@@ -2,8 +2,8 @@
 # Remote RIFE renders (docs/plans/remote-workers.md Phase 1) with the CPU binaries: the replay plus a worker with the
 # fake blend engine (WORKER_FAKE_ENGINE=blend), no NMOS. An uploaded clip is rendered at 25 % on the worker; the worker
 # is killed (SIGKILL) in the middle and started again on the same port; the render completes with every frame (the
-# frame count, and an export of the result clip has as many frames). A second render is cancelled and its job leaves
-# the worker. Then, with REPLAY_LOCAL_JOBS=never and the worker down, a render stays queued.
+# frame count, and an export of the result clip has as many frames). The result clip is exported on the worker and
+# here, and both files are the same. A second render is cancelled and its job leaves the worker. Then, with REPLAY_LOCAL_JOBS=never and the worker down, a render stays queued.
 # Usage: tests/integration/worker.sh [build/mxl-replay] [build/mxl-replay-worker]
 set -euo pipefail
 BIN=${1:-./build/mxl-replay}
@@ -149,21 +149,45 @@ assert frames == int(sys.argv[2]), (frames, sys.argv[2])
 grep -q '"event":"worker_job_resubmitted"' "$DIR/log.txt" || fail "no resubmit after the worker restart"
 api /metrics | grep -q 'mxl_replay_worker_jobs_total{kind="render",result="done",worker="w1"} 1' || fail "metrics"
 
-# The result clip's stored frames, exported as they are: as many as the render made.
-EXPORT=$("$CURL" -sf -X POST -H 'content-type: application/json' -d '{"format":"mp4"}' \
-  "http://127.0.0.1:${PORT}/api/v1/clips/${RESULT}/exports" | field id)
-for _ in $(seq 1 300); do
-  estate=$(api /api/v1/exports | python3 -c 'import json,sys; print([e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]["state"])' "$EXPORT")
-  [[ "$estate" == done || "$estate" == failed ]] && break
-  sleep 0.1
-done
-EXPORTED=$(api /api/v1/exports | python3 -c 'import json,sys; e=[e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]; assert e["where"]=="local" and e["worker"] is None and e["phase"]==e["state"], e; print(e["state"], e["frames_total"])' "$EXPORT")
-[[ "$EXPORTED" == "done $TOTAL" ]] || fail "export: $EXPORTED (want done $TOTAL)"
+# The result clip's stored frames, exported as they are: as many as the render made. Once on the worker (auto) and
+# once here (local): the same file, byte for byte (x264 on both, docs/plans/remote-workers.md phase 2).
+export_clip() {
+  local id estate
+  id=$("$CURL" -sf -X POST -H 'content-type: application/json' -d "{\"format\":\"mp4\",\"where\":\"$1\"}" \
+    "http://127.0.0.1:${PORT}/api/v1/clips/${RESULT}/exports" | field id)
+  for _ in $(seq 1 300); do
+    estate=$(api /api/v1/exports | python3 -c 'import json,sys; print([e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]["state"])' "$id")
+    [[ "$estate" == done || "$estate" == failed ]] && break
+    sleep 0.1
+  done
+  echo "$id"
+}
+export_field() { api /api/v1/exports | python3 -c 'import json,sys; e=[e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]; v=e[sys.argv[2]]; print("null" if v is None else v)' "$1" "$2"; }
+EXPORT=$(export_clip auto)
+[[ "$(export_field "$EXPORT" state)" == done ]] || fail "remote export: $(export_field "$EXPORT" state) $(export_field "$EXPORT" error)"
+[[ "$(export_field "$EXPORT" where)" == w1 && "$(export_field "$EXPORT" worker)" == w1 ]] || fail "remote export where/worker"
+[[ "$(export_field "$EXPORT" phase)" == done ]] || fail "remote export phase"
+[[ "$(export_field "$EXPORT" frames_total)" == "$TOTAL" ]] || fail "remote export frames $(export_field "$EXPORT" frames_total) (want $TOTAL)"
+grep -q '"worker":"w1"' "$DIR/media/exports/${EXPORT}.json" || fail "the sidecar does not name the worker"
+ls "$DIR/media/exports" | grep -q '\.part$' && fail "a .part is left in the archive"
+api /metrics | grep -q 'mxl_replay_worker_jobs_total{kind="export",result="done",worker="w1"} 1' || fail "export metrics"
+LOCAL=$(export_clip local)
+[[ "$(export_field "$LOCAL" state)" == done && "$(export_field "$LOCAL" where)" == local && "$(export_field "$LOCAL" worker)" == null ]] \
+  || fail "local export: $(export_field "$LOCAL" state)/$(export_field "$LOCAL" where)"
+"$CURL" -sf -o "$DIR/remote.mp4" "http://127.0.0.1:${PORT}/api/v1/exports/${EXPORT}/file"
+"$CURL" -sf -o "$DIR/local.mp4" "http://127.0.0.1:${PORT}/api/v1/exports/${LOCAL}/file"
+cmp -s "$DIR/remote.mp4" "$DIR/local.mp4" || fail "the worker's export differs from the local one"
 if command -v ffprobe >/dev/null; then
-  "$CURL" -sf -o "$DIR/result.mp4" "http://127.0.0.1:${PORT}/api/v1/exports/${EXPORT}/file"
-  n=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$DIR/result.mp4")
+  n=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$DIR/remote.mp4")
   [[ "$n" == "$TOTAL" ]] || fail "the exported file has $n frames, not $TOTAL"
 fi
+# Fetched, checked and deleted on the worker: its scratch goes.
+for _ in $(seq 1 50); do
+  ls "$DIR/worker/jobs" 2>/dev/null | grep -q "${EXPORT}\$" || break
+  sleep 0.1
+done
+ls "$DIR/worker/jobs" 2>/dev/null | grep -q "${EXPORT}\$" && fail "the export is still on the worker"
+"$CURL" -sf "http://127.0.0.1:${WPORT}/metrics" | grep -q 'mxl_replay_worker_jobs_total{kind="export",result="done"} 1' || fail "worker export metrics"
 
 # Cancel a render on the worker: its clip goes, the job leaves the worker.
 RENDER=$("$CURL" -sf -X POST -H 'content-type: application/json' -d '{"engine":"rife","speed":0.25}' \

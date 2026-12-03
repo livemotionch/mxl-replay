@@ -3,6 +3,7 @@
 #include "media/timebase.hpp"
 #include "util/logging.hpp"
 
+#include <algorithm>
 #include <sstream>
 
 namespace replay
@@ -103,7 +104,7 @@ void WorkerPool::pollOne(std::size_t index)
     health.failures = answered ? 0 : health.failures + 1;
     bool const everAnswered = health.lastSeenNs != 0 || answered;
     health.state = workerStateAfterPoll(call.status, status.protocol, status.engines, status.accepting, status.runningRenders < status.renderSlots,
-        health.failures, health.state, everAnswered);
+        health.failures, health.state, everAnswered, status.formats);
     health.polled = true;
     if (call.status != 0)
     {
@@ -116,12 +117,16 @@ void WorkerPool::pollOne(std::size_t index)
         health.gpu = status.gpuName;
         health.queueRenders = status.queuedRenders;
         health.queueExports = status.queuedExports;
+        health.offersRife = std::find(status.engines.begin(), status.engines.end(), "rife") != status.engines.end();
+        health.formats = status.formats;
+        health.exportSlots = status.exportSlots;
+        health.exportFree = status.accepting && status.runningExports < status.exportSlots;
         health.error.clear();
         if (health.state == "incompatible")
         {
             auto const major = worker::protocolMajor(status.protocol);
             health.error = !major || *major != worker::kProtocolMajor ? "protocol " + status.protocol + ", this replay speaks " + worker::kProtocolVersion
-                                                                     : std::string("the worker offers no rife engine");
+                                                                     : std::string("the worker offers neither rife nor an export format");
         }
     }
     else

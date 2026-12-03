@@ -1,4 +1,5 @@
 #include "app/engine.hpp"
+#include "app/remoteexport.hpp"
 #include "app/remoterender.hpp"
 
 #include "version.hpp"
@@ -4544,6 +4545,25 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
     return {0, {}};
 }
 
+std::string Engine::admitExportFile(std::uint64_t bytes) const
+{
+    std::uint64_t cameraBytes = 0;
+    for (auto const& camera : config_.cameras)
+    {
+        cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
+    }
+    auto const cameraGrowth = cameraBudgetBytes_ > cameraBytes ? cameraBudgetBytes_ - cameraBytes : 0;
+    auto const need = bytes + cameraGrowth + kUploadReserveBytes;
+    auto const free = freeBytes();
+    if (free < need)
+    {
+        auto const gb = [](std::uint64_t value) { return std::to_string(value / 1000000000ull) + "." + std::to_string(value / 100000000ull % 10); };
+        return "not enough free storage for the exported file: about " + gb(need) + " GB needed (the file, the camera buffers' growth, a reserve), " + gb(free) +
+               " GB free; the worker keeps the file for WORKER_KEEP_FILES_H";
+    }
+    return {};
+}
+
 std::uint64_t Engine::freeBytes() const
 {
     struct statvfs st{};
@@ -6220,8 +6240,10 @@ struct Engine::ExportJob
     std::atomic<bool> cancelled{false};
     // Held back by the on-air policy ("on_air") or not (empty); guarded by exportMutex_.
     std::string held;
-    // As a render's (docs/plans/remote-workers.md §5.1): exports run here for now, so `where` is "local" once it
-    // runs (empty while queued) and `worker` stays empty. phase: queued, encoding, done, failed, cancelled.
+    // As a render's (docs/plans/remote-workers.md §5.1, §7): asked for (auto, local or a worker's name); where it
+    // runs ("local" or a worker's name; empty while queued) and the worker's name. phase: queued, sending, encoding,
+    // fetching (a worker), done, failed, cancelled.
+    std::string requestedWhere = "auto";
     std::string where;
     std::string worker;
     std::string phase = "queued";
@@ -6330,8 +6352,8 @@ void Engine::loadExportArchive()
         }
         job->state = "done";
         job->phase = "done";
-        job->where = "local";
         job->worker = str("worker");
+        job->where = job->worker.empty() ? std::string("local") : job->worker;
         exportSerial_ = std::max<std::uint64_t>(exportSerial_, std::strtoull(job->id.c_str() + std::min<std::size_t>(7, job->id.size()), nullptr, 10) + 1);
         found.push_back(job);
     }
@@ -6372,6 +6394,7 @@ std::string Engine::startExport(std::string const& clipId, std::string const& fo
     job->clipId = clipId;
     job->format = kind;
     job->speed = speed;
+    job->requestedWhere = where.empty() ? std::string("auto") : where;
     job->createdNs = taiNowNs();
     {
         std::lock_guard lock{exportMutex_};
@@ -6404,6 +6427,7 @@ std::string Engine::exportsJson() const
 std::string Engine::exportJson(std::string const& id) const
 {
     std::lock_guard lock{exportMutex_};
+    const_cast<Engine*>(this)->loadExportArchive();
     for (auto const& job : exportJobs_)
     {
         if (job->id == id)
@@ -6495,10 +6519,61 @@ void Engine::exportLoop()
                     break;
                 }
             }
-            job->state = "running";
-            job->where = "local";
-            job->phase = "encoding";
+        }
+        // Where it runs (docs/plans/remote-workers.md §3), as for a render: without workers here, as always. One
+        // that must wait for a worker (REPLAY_LOCAL_JOBS=never) stays queued and asks again every second.
+        JobRoute route;
+        bool waited = false;
+        while (true)
+        {
+            route = routeExport(*job);
+            if (route.kind != JobRoute::Kind::Wait)
+            {
+                break;
+            }
+            if (!waited)
+            {
+                waited = true;
+                logInfo("export_waits_for_worker", {{"id", job->id}, {"reason", route.reason}});
+            }
+            std::unique_lock lock{exportMutex_};
+            exportCv_.wait_for(lock, std::chrono::seconds(1), [&] { return exportStop_ || job->cancelled.load(); });
+            if (exportStop_)
+            {
+                return;
+            }
+            if (job->cancelled.load())
+            {
+                break;
+            }
+        }
+        {
+            std::lock_guard lock{exportMutex_};
             job->started = std::chrono::steady_clock::now();
+            if (job->cancelled.load())
+            {
+                job->state = "cancelled";
+                job->phase = "cancelled";
+                continue;
+            }
+            if (route.kind == JobRoute::Kind::Fail)
+            {
+                job->state = "failed";
+                job->phase = "failed";
+                job->error = route.reason;
+                logWarn("export_failed", {{"id", job->id}, {"error", route.reason}});
+                continue;
+            }
+            bool const remote = route.kind == JobRoute::Kind::Remote;
+            job->state = "running";
+            job->where = remote ? route.worker : std::string("local");
+            job->worker = remote ? route.worker : std::string{};
+            job->phase = remote ? "sending" : "encoding";
+        }
+        if (route.kind == JobRoute::Kind::Local && workers_ && !route.reason.empty())
+        {
+            metrics_.inc("worker_fallbacks_total", {{"kind", "export"}});
+            logInfo("export_runs_here", {{"id", job->id}, {"reason", route.reason}});
         }
         std::string error;
         bool const ok = runExport(*job, error);
@@ -6516,7 +6591,12 @@ void Engine::exportLoop()
             sidecar << "{\"id\":" << jsonString(job->id) << ",\"clip_id\":" << jsonString(job->clipId) << ",\"clip_name\":" << jsonString(job->clipName)
                     << ",\"format\":" << jsonString(exportFormatName(job->format)) << ",\"speed\":" << job->speed << ",\"encoder\":" << jsonString(job->encoder)
                     << ",\"frames\":" << job->framesTotal << ",\"duration_seconds\":" << job->durationSeconds << ",\"seconds\":" << job->seconds
-                    << ",\"created_ns\":" << job->createdNs << "}\n";
+                    << ",\"created_ns\":" << job->createdNs;
+            if (!job->worker.empty())
+            {
+                sidecar << ",\"worker\":" << jsonString(job->worker);
+            }
+            sidecar << "}\n";
             logInfo("export_done", {{"id", job->id}, {"encoder", job->encoder}, {"frames", std::to_string(job->framesTotal)},
                                        {"seconds", std::to_string(job->seconds)}, {"bytes", std::to_string(job->bytes)}});
         }
@@ -6525,6 +6605,179 @@ void Engine::exportLoop()
             logWarn("export_failed", {{"id", job->id}, {"error", error}});
         }
     }
+}
+
+int Engine::runRemoteExportOf(ExportJob& job, ClipRef const& clip, std::uint64_t period, FrameRing const* ring, double step, int frames, bool keepAudio,
+    ClipExporter::Options const& options, std::string worker, std::string& error)
+{
+    // The output frames as the local loop below makes them, from the ring's index (no picture is read here): A is
+    // the stored frame nearest the moment (the last one found when there is none), B the next stored frame. A
+    // frame with B is blended or B at the worker by the same blendPick; A = B is never blended.
+    auto const sourceKey = [&](std::uint64_t tai) { return std::to_string(clip.camera) + ":" + std::to_string(tai); };
+    worker::ExportSpec spec;
+    spec.format = exportFormatName(options.format);
+    spec.width = options.width;
+    spec.height = options.height;
+    spec.fpsNum = options.fpsNum;
+    spec.fpsDen = options.fpsDen;
+    spec.audioChannels = options.audioChannels;
+    spec.allowGpu = options.allowGpu;
+    spec.audio = keepAudio;
+    spec.quality = config_.jpegQuality;
+    spec.codec = pictureCodecName(config_.codec);
+    std::vector<std::uint64_t> audioAt;
+    std::uint64_t lastTai = 0;
+    for (int n = 0; n < frames; ++n)
+    {
+        double const k = n * step;
+        auto const whole = static_cast<std::uint64_t>(std::floor(k + 1e-9));
+        double const phase = k - static_cast<double>(whole);
+        auto const storedTai = ring->nearestNs(clip.inNs + whole * period);
+        auto const aTai = storedTai != 0 ? storedTai : lastTai;
+        if (aTai == 0)
+        {
+            error = "the clip's first frame is not in the buffer any more";
+            return -1;
+        }
+        worker::ExportFrame frame;
+        frame.a = sourceKey(aTai);
+        auto const pick = blendPick(phase);
+        if (pick != BlendPick::A)
+        {
+            auto const nextTai = ring->nearestNs(clip.inNs + (whole + 1) * period);
+            if (nextTai != 0 && pick == BlendPick::B)
+            {
+                frame.a = sourceKey(nextTai);
+            }
+            else if (nextTai != 0 && nextTai != storedTai)
+            {
+                frame.b = sourceKey(nextTai);
+                frame.phase = phase;
+            }
+        }
+        spec.frames.push_back(std::move(frame));
+        audioAt.push_back(clip.inNs + whole * period);
+        if (storedTai != 0)
+        {
+            lastTai = storedTai;
+        }
+    }
+    RemoteExportTask task;
+    task.key = ids_.node + "." + job.id;
+    task.spec = std::move(spec);
+    task.source = [&](std::string const& key, std::vector<std::uint8_t>& picture) {
+        auto const colon = key.find(':');
+        if (colon == std::string::npos)
+        {
+            return false;
+        }
+        auto const tai = std::strtoull(key.c_str() + colon + 1, nullptr, 10);
+        auto stored = ring->findNearest(tai);
+        if (!stored || stored->taiNs != tai || stored->jpeg.empty())
+        {
+            return false;
+        }
+        picture = std::move(stored->jpeg);
+        return true;
+    };
+    task.audio = [&](std::size_t n, std::vector<float>& samples) {
+        if (n >= audioAt.size())
+        {
+            return false;
+        }
+        // Empty (a rendered clip stores none): the worker writes silence, as the local loop does.
+        samples = fitStoredAudio(ring->findNearestAudio(audioAt[n]));
+        return true;
+    };
+    task.admit = [this](std::uint64_t bytes) { return admitExportFile(bytes); };
+    task.partPath = job.file + ".part";
+    task.finalPath = job.file;
+    task.phase = [&](char const* phase) {
+        std::lock_guard lock{exportMutex_};
+        job.phase = phase;
+    };
+    task.progress = [&](std::int64_t done, std::int64_t) {
+        std::lock_guard lock{exportMutex_};
+        job.framesDone = static_cast<int>(std::min<std::int64_t>(done, frames));
+    };
+    task.encoder = [&](std::string const& encoder) {
+        std::lock_guard lock{exportMutex_};
+        job.encoder = encoder;
+    };
+    task.cancel = &job.cancelled;
+    task.backoffMs = workerBackoffMs_;
+    auto setWhere = [&](std::string const& name, char const* phase) {
+        std::lock_guard lock{exportMutex_};
+        job.where = name.empty() ? std::string("local") : name;
+        job.worker = name;
+        job.phase = phase;
+        job.framesDone = 0;
+        job.encoder.clear();
+    };
+    std::vector<std::string> givenUp;
+    while (true)
+    {
+        auto client = workers_ ? workers_->client(worker) : nullptr;
+        if (!client)
+        {
+            error = "unknown worker " + worker;
+            return -1;
+        }
+        logInfo("export_on_worker", {{"id", job.id}, {"worker", worker}, {"job", task.key}, {"frames", std::to_string(frames)}});
+        auto const outcome = runRemoteExport(*client, task);
+        metrics_.inc("worker_jobs_total", {{"worker", worker}, {"kind", "export"}, {"result", remoteOutcomeName(outcome.kind)}});
+        if (outcome.kind == RemoteExportOutcome::Kind::Done)
+        {
+            std::lock_guard lock{exportMutex_};
+            job.framesDone = frames;
+            if (!outcome.encoder.empty())
+            {
+                job.encoder = outcome.encoder;
+            }
+            return 1;
+        }
+        if (outcome.kind == RemoteExportOutcome::Kind::Cancelled || job.cancelled.load())
+        {
+            error = "cancelled";
+            return -1;
+        }
+        if (outcome.kind == RemoteExportOutcome::Kind::Failed)
+        {
+            error = outcome.error;
+            return -1;
+        }
+        // Unavailable: start again elsewhere.
+        logWarn("export_worker_lost", {{"id", job.id}, {"worker", worker}, {"error", outcome.error}});
+        workers_->markUnreachable(worker, outcome.error);
+        givenUp.push_back(worker);
+        auto const route = routeJob("auto", workers_->health(), config_.localJobs, true, givenUp, worker::JobKind::Export, exportFormatName(options.format));
+        if (route.kind == JobRoute::Kind::Remote || route.kind == JobRoute::Kind::Local)
+        {
+            metrics_.inc("worker_fallbacks_total", {{"kind", "export"}});
+        }
+        if (route.kind == JobRoute::Kind::Remote)
+        {
+            worker = route.worker;
+            setWhere(worker, "sending");
+            continue;
+        }
+        if (route.kind == JobRoute::Kind::Local)
+        {
+            setWhere({}, "encoding");
+            return 0;
+        }
+        error = outcome.error + (config_.localJobs == LocalJobs::Never ? "; no other worker, and REPLAY_LOCAL_JOBS=never" : "; no other worker can take it");
+        return -1;
+    }
+}
+
+JobRoute Engine::routeExport(ExportJob const& job, std::vector<std::string> const& exclude) const
+{
+    if (!workers_)
+    {
+        return JobRoute{};
+    }
+    return routeJob(job.requestedWhere, workers_->health(), config_.localJobs, true, exclude, worker::JobKind::Export, exportFormatName(job.format));
 }
 
 bool Engine::runExport(ExportJob& job, std::string& error)
@@ -6578,6 +6831,22 @@ bool Engine::runExport(ExportJob& job, std::string& error)
     }
     options.audioChannels = config_.audioChannels;
     options.allowGpu = config_.previewEncoder != "x264" && gpuPictures(config_);
+    // On a worker while one is there (docs/plans/remote-workers.md §6.3, §7): after its retries run out the export
+    // starts again on the next usable worker, else here (REPLAY_LOCAL_JOBS=fallback), else it fails. A partial MP4
+    // or MOV cannot be continued, so a new place starts from the first frame.
+    std::string worker;
+    {
+        std::lock_guard lock{exportMutex_};
+        worker = job.worker;
+    }
+    if (!worker.empty())
+    {
+        auto const done = runRemoteExportOf(job, clip, period, ring, step, frames, keepAudio, options, worker, error);
+        if (done != 0)
+        {
+            return done > 0;
+        }
+    }
     ClipExporter exporter;
     if (!exporter.open(job.file, options, error))
     {
@@ -6620,7 +6889,8 @@ bool Engine::runExport(ExportJob& job, std::string& error)
             error = "the clip's first frame is not in the buffer any more";
             return false;
         }
-        if (phase > 0.02 && phase < 0.98)
+        auto const pick = blendPick(phase);
+        if (pick == BlendPick::Blend)
         {
             // Between two stored frames: blended, as playout's blend shows it.
             auto next = ring->findNearest(clip.inNs + (whole + 1) * period);
@@ -6637,14 +6907,8 @@ bool Engine::runExport(ExportJob& job, std::string& error)
                 }
                 if (mixed.empty())
                 {
-                    Frame10 a;
-                    Frame10 b;
-                    if (decodePicture422(picture.data(), picture.size(), a) && decodePicture422(next->jpeg.data(), next->jpeg.size(), b) &&
-                        a.width == b.width && a.height == b.height)
-                    {
-                        blendInto(a, b, phase);
-                        mixed = encodePicture422(a, picturesOf(config_));
-                    }
+                    // The CPU blend the worker's exports use too (decode both, blendInto, encode); empty: A stays.
+                    mixed = blendPictures422(picture.data(), picture.size(), next->jpeg.data(), next->jpeg.size(), phase, picturesOf(config_));
                 }
                 if (!mixed.empty())
                 {
@@ -6652,7 +6916,7 @@ bool Engine::runExport(ExportJob& job, std::string& error)
                 }
             }
         }
-        else if (phase >= 0.98)
+        else if (pick == BlendPick::B)
         {
             auto next = ring->findNearest(clip.inNs + (whole + 1) * period);
             if (next && !next->jpeg.empty())

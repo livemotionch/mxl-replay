@@ -9,6 +9,7 @@
 #include "media/frame.hpp"
 #include "media/mosaic.hpp"
 #include "nmos/ids.hpp"
+#include "ops/exporter.hpp"
 #include "ops/metrics.hpp"
 #include "ops/preview.hpp"
 #include "playout/decodeahead.hpp"
@@ -309,6 +310,9 @@ public:
     [[nodiscard]] std::pair<int, std::string> admitUpload(std::uint64_t bytes) const;
     static constexpr std::uint64_t kUploadExpansion = 8;
     static constexpr std::uint64_t kUploadReserveBytes = 1ull << 30;
+    // Whether an export file of `bytes` fetched from a worker may be stored, with admitUpload's reasoning (the file,
+    // the camera buffers' remaining growth and kUploadReserveBytes; no frames): empty, or why not.
+    [[nodiscard]] std::string admitExportFile(std::uint64_t bytes) const;
     // Stops a running upload (shutdown): it fails with "shutting down" after its current frame.
     void stopUploads() { uploadsStopped_.store(true); }
 
@@ -685,6 +689,10 @@ private:
     [[nodiscard]] static std::string exportJobJson(ExportJob const& job);
     void exportLoop();
     bool runExport(ExportJob& job, std::string& error);
+    // The export on `worker` (and on the next ones after a worker is lost): 1 done, -1 failed or cancelled
+    // (`error`), 0 to run it here (REPLAY_LOCAL_JOBS=fallback after the workers gave up).
+    int runRemoteExportOf(ExportJob& job, ClipRef const& clip, std::uint64_t period, FrameRing const* ring, double step, int frames, bool keepAudio,
+        ClipExporter::Options const& options, std::string worker, std::string& error);
     void loadExportArchive();
     [[nodiscard]] std::string exportDir() const { return config_.storageDir + "/exports"; }
     mutable std::mutex exportMutex_;
@@ -708,6 +716,8 @@ private:
     bool runRender(RenderJob& job, std::string& error);
     // Where a queued render runs (routeJob with the workers' health).
     [[nodiscard]] JobRoute routeRender(RenderJob const& job, std::vector<std::string> const& exclude = {}) const;
+    // Where a queued export runs (routeJob for its format; always possible here).
+    [[nodiscard]] JobRoute routeExport(ExportJob const& job, std::vector<std::string> const& exclude = {}) const;
     std::unique_ptr<WorkerPool> workers_;
     std::vector<int> workerBackoffMs_{1000, 4000, 15000};
     // A clip being rendered ahead (by id): where its source is, so playout shows the source beyond the render head.

@@ -3,7 +3,7 @@
 // The replay's client for one render and export worker (docs/worker-protocol.md): the worker's API calls with the
 // bearer token, the source upload at REPLAY_WORKER_MAX_MBPS, and the results stream decoded record by record.
 // Blocking; one call at a time per WorkerClient (the health poll and each job have their own). Exports (phase 2)
-// add `file` here: the calls share `call`, and the record stream is not render specific.
+// download their file with `file` (Range, Digest).
 
 #include "ops/httpclient.hpp"
 #include "worker/protocol.hpp"
@@ -43,6 +43,22 @@ struct WorkerStreamEnd
     bool malformed = false;
 };
 
+// How a file download (GET /v1/jobs/{key}/file) ended.
+struct WorkerFileAnswer
+{
+    WorkerCall call;
+    // 200: the whole file from byte 0; 206: from `rangeStart` (Content-Range); 416: the range is past the end.
+    std::uint64_t rangeStart = 0;
+    // The whole file's size (Content-Length of a 200, the total of Content-Range), 0 when not known.
+    std::uint64_t totalBytes = 0;
+    // `Digest: sha-256=<base64>`: the base64, empty when absent.
+    std::string sha256;
+    // The body arrived in full.
+    bool complete = false;
+    // Body bytes handed to the sink.
+    std::uint64_t bodyBytes = 0;
+};
+
 class WorkerClient
 {
 public:
@@ -79,6 +95,12 @@ public:
     WorkerStreamEnd results(std::string const& key, std::int64_t from, std::function<bool(worker::FrameRecord&&)> const& onRecord,
         std::atomic<bool> const* cancel = nullptr);
     WorkerCall deleteJob(std::string const& key, std::atomic<bool> const* cancel = nullptr);
+    // Takes the body of a file download piece by piece, with the answer's status (200: from byte 0, 206: from the
+    // range asked); false stops the download.
+    using FileSink = std::function<bool(int status, char const* data, std::size_t size)>;
+    // GET /v1/jobs/{key}/file from byte `from` (a `Range: bytes=<from>-` when from > 0): the body of a 200 or a 206
+    // to `sink`; an error's body is kept for the error.
+    WorkerFileAnswer file(std::string const& key, std::uint64_t from, FileSink const& sink, std::atomic<bool> const* cancel = nullptr);
 
     // One call: `path` under the URL, with the token; the body as given. For new endpoints (phase 2).
     WorkerCall call(std::string const& method, std::string const& path, std::string const& body, std::string const& contentType, int ioTimeoutMs,

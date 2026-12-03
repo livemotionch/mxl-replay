@@ -224,8 +224,17 @@ bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, 
     return true;
 }
 
+bool WorkerHealth::offers(worker::JobKind kind, std::string const& format) const
+{
+    if (kind == worker::JobKind::Render)
+    {
+        return offersRife;
+    }
+    return exportSlots > 0 && std::find(formats.begin(), formats.end(), format) != formats.end();
+}
+
 std::string workerStateAfterPoll(int httpStatus, std::string const& protocol, std::vector<std::string> const& engines, bool accepting, bool slotsFree,
-    int failures, std::string const& previous, bool everAnswered)
+    int failures, std::string const& previous, bool everAnswered, std::vector<std::string> const& formats)
 {
     if (httpStatus == 401 || httpStatus == 403)
     {
@@ -241,7 +250,7 @@ std::string workerStateAfterPoll(int httpStatus, std::string const& protocol, st
         return previous;
     }
     auto const major = worker::protocolMajor(protocol);
-    if (!major || *major != worker::kProtocolMajor || std::find(engines.begin(), engines.end(), "rife") == engines.end())
+    if (!major || *major != worker::kProtocolMajor || (std::find(engines.begin(), engines.end(), "rife") == engines.end() && formats.empty()))
     {
         return "incompatible";
     }
@@ -249,8 +258,10 @@ std::string workerStateAfterPoll(int httpStatus, std::string const& protocol, st
 }
 
 JobRoute routeJob(std::string const& where, std::vector<WorkerHealth> const& workers, LocalJobs localJobs, bool localPossible,
-    std::vector<std::string> const& exclude)
+    std::vector<std::string> const& exclude, worker::JobKind kind, std::string const& format)
 {
+    bool const isExport = kind == worker::JobKind::Export;
+    auto const what = isExport ? format + " exports" : std::string("rife renders");
     auto const here = [&](std::string why) {
         JobRoute route;
         if (localPossible)
@@ -298,6 +309,13 @@ JobRoute routeJob(std::string const& where, std::vector<WorkerHealth> const& wor
             route.reason = "worker " + it->name + " is " + it->state + (it->error.empty() ? std::string{} : " (" + it->error + ")");
             return route;
         }
+        if (it->usable() && !it->offers(kind, format))
+        {
+            JobRoute route;
+            route.kind = JobRoute::Kind::Fail;
+            route.reason = "worker " + it->name + " does not offer " + what;
+            return route;
+        }
         if (!excluded(it->name) && it->usable())
         {
             JobRoute route;
@@ -323,11 +341,13 @@ JobRoute routeJob(std::string const& where, std::vector<WorkerHealth> const& wor
             continue;
         }
         unpolled = unpolled || !w.polled;
-        if (!w.usable())
+        if (!w.usable() || !w.offers(kind, format))
         {
             continue;
         }
-        auto const rank = [](WorkerHealth const& h) { return std::make_pair(h.state == "busy" ? 1 : 0, h.queueRenders); };
+        auto const rank = [&](WorkerHealth const& h) {
+            return isExport ? std::make_pair(h.exportFree ? 0 : 1, h.queueExports) : std::make_pair(h.state == "busy" ? 1 : 0, h.queueRenders);
+        };
         if (best == nullptr || rank(w) < rank(*best))
         {
             best = &w;

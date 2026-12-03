@@ -4,6 +4,8 @@
 // policy, the pacing of a throttled job and the lower CPU and I/O priority of the job threads. Pure, except
 // lowerJobPriority.
 
+#include "worker/protocol.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -115,13 +117,22 @@ struct WorkerHealth
     std::uint64_t lastSeenNs = 0; // TAI of the last answer; 0: never
     std::string error;
     int failures = 0;        // polls without an answer in a row
+    // What it offers, from its last answer: rife renders (assumed until a poll says otherwise), the export formats,
+    // and whether an export slot is free (phase 2).
+    bool offersRife = true;
+    std::vector<std::string> formats;
+    int exportSlots = 0;
+    bool exportFree = false;
     [[nodiscard]] bool usable() const { return state == "ok" || state == "busy"; }
+    // It can take a job of this kind (an export in `format`).
+    [[nodiscard]] bool offers(worker::JobKind kind, std::string const& format) const;
 };
 
-// The state after one poll. `httpStatus` 0: no answer. `protocol` and `engines`, `slotsFree` from the answer's
-// status (when it is 200). `failures` counts this poll; `previous` is the state before it.
+// The state after one poll. `httpStatus` 0: no answer. `protocol`, `engines`, `formats` and `slotsFree` (a free
+// render slot) from the answer's status (when it is 200). `failures` counts this poll; `previous` is the state
+// before it. Incompatible: another protocol major, or neither rife nor an export format.
 [[nodiscard]] std::string workerStateAfterPoll(int httpStatus, std::string const& protocol, std::vector<std::string> const& engines, bool accepting,
-    bool slotsFree, int failures, std::string const& previous, bool everAnswered);
+    bool slotsFree, int failures, std::string const& previous, bool everAnswered, std::vector<std::string> const& formats = {});
 
 // Where a job runs, decided when it leaves the queue.
 struct JobRoute
@@ -140,12 +151,15 @@ struct JobRoute
 
 // `where`: "auto", "local" or a worker's name (checked by the API). `workers`: the configured ones and their health;
 // none configured routes everything here, as without workers. `exclude`: workers this job already gave up on.
-// `localPossible`: the job can run here (a RIFE render needs the helper, the model and a GPU).
+// `localPossible`: the job can run here (a RIFE render needs the helper, the model and a GPU). `kind` and `format`:
+// a render needs a worker offering rife; an export one listing `format` with export slots (ranked by a free export
+// slot, then `queue.exports`).
 //  - local: here, even with REPLAY_LOCAL_JOBS=never (the operator asked for it).
 //  - a worker's name: that worker while it is usable; unauthorized or incompatible fails; otherwise as auto finds
 //    no worker.
 //  - auto: the usable worker with a free slot first, then the shortest queue, then the order of REPLAY_WORKERS.
 //    None: here with fallback, else wait. A worker not polled yet makes the job wait for its first poll.
+//  A named worker that answered but does not offer the kind (or format) fails the job.
 [[nodiscard]] JobRoute routeJob(std::string const& where, std::vector<WorkerHealth> const& workers, LocalJobs localJobs, bool localPossible,
-    std::vector<std::string> const& exclude = {});
+    std::vector<std::string> const& exclude = {}, worker::JobKind kind = worker::JobKind::Render, std::string const& format = {});
 } // namespace replay

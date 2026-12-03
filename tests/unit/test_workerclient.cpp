@@ -913,7 +913,7 @@ TEST_CASE("engine: where is checked, exports carry where, worker and phase")
     REQUIRE(parseJson(rig.engine->exportJson(exportId), exported));
     CHECK(exported.get("phase") != nullptr);
     CHECK(exported.get("where") != nullptr);
-    CHECK(exported.get("worker")->kind == Json::Kind::Null);
+    CHECK(exported.get("worker") != nullptr);
     REQUIRE(waitUntil([&] {
         Json j;
         return parseJson(rig.engine->exportJson(exportId), j) && j.get("state") != nullptr && j.get("state")->text != "queued" &&
@@ -921,7 +921,9 @@ TEST_CASE("engine: where is checked, exports carry where, worker and phase")
     }, 20000));
     Json finished;
     REQUIRE(parseJson(rig.engine->exportJson(exportId), finished));
-    CHECK(finished.get("where")->text == "local");
+    // Exports run on the worker now (phase 2; tests/unit/test_remoteexport.cpp has the details).
+    CHECK(finished.get("where")->text == "w1");
+    CHECK(finished.get("worker")->text == "w1");
     CHECK(finished.get("phase")->text == finished.get("state")->text);
 }
 
