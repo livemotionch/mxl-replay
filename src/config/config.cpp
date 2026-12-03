@@ -291,7 +291,7 @@ std::vector<std::string> configKeys()
 {
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
-        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RIFE_PROVIDER", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
+        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RIFE_PROVIDER", "REPLAY_GPU", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
@@ -698,6 +698,11 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     {
         throw ConfigError("REPLAY_RIFE_PROVIDER must be auto, tensorrt or cuda");
     }
+    cfg.gpuUse = lower(take(values, "REPLAY_GPU", "all"));
+    if (cfg.gpuUse != "all" && cfg.gpuUse != "rife")
+    {
+        throw ConfigError("REPLAY_GPU must be all or rife");
+    }
     auto const engines = lower(take(values, "REPLAY_RENDER_ENGINES", "rife"));
     if (engines != "rife" && engines != "all")
     {
@@ -1054,6 +1059,7 @@ std::string exportKeyValue(Config const& config)
         out << "REPLAY_RIFE_MODEL=" << config.rifeModel << "\n";
     }
     out << "REPLAY_RIFE_PROVIDER=" << config.rifeProvider << "\n";
+    out << "REPLAY_GPU=" << config.gpuUse << "\n";
     out << "REPLAY_SLOWMO_AUDIO=" << audioModeName(config.slowmoAudio) << "\n";
     out << "MXL_DOMAIN_SCAN_PATH=" << config.scanPath << "\n";
     out << "MXL_OUTPUT_DOMAIN_DIR=" << config.outputDomainDir << "\n";

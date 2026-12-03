@@ -1910,6 +1910,10 @@ int nvofGridSize()
 
 int cudaFlowDeviceCount()
 {
+    if (replayGpuOff())
+    {
+        return 0;
+    }
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count < 0)
     {

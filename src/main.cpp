@@ -112,6 +112,8 @@ int main(int argc, char** argv)
         auto loaded = replay::loadStartupConfig(env, file, stateDir + "/config.json");
         replay::setLogLevel(replay::parseLogLevel(loaded.config.logLevel));
         replay::setLogFormatJson(loaded.config.logFormat != "text");
+        // REPLAY_GPU=rife: before anything here touches CUDA (the RIFE helper is its own process and keeps the GPU).
+        replay::setReplayGpuOff(loaded.config.gpuUse == "rife");
         auto const flat = loaded.flat;
         // Previews (SPECIFICATION.md §8.6): JPEG on request, or one WebRTC mosaic. In own mode the image's
         // MediaMTX runs as a supervised child, started while this process is still small (fork).

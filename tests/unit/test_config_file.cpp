@@ -201,3 +201,14 @@ TEST_CASE("writeConfigFile writes durably and leaves no temp file")
     CHECK(error.find("cannot write") == 0);
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("REPLAY_GPU is all or rife")
+{
+    std::map<std::string, std::string> const base{{"NMOS_HOST_ADDRESS", "10.0.0.1"}};
+    CHECK(loadConfig(base, {}).config.gpuUse == "all");
+    auto env = base;
+    env["REPLAY_GPU"] = "RIFE";
+    CHECK(loadConfig(env, {}).config.gpuUse == "rife");
+    env["REPLAY_GPU"] = "none";
+    CHECK_THROWS_AS((void)loadConfig(env, {}), ConfigError);
+}

@@ -5352,7 +5352,9 @@ void Engine::removeUnfinishedRenders()
 bool Engine::localRifePossible() const
 {
     std::error_code ec;
-    return gpuPictures(config_) && std::filesystem::exists(kRifeHelper, ec) && std::filesystem::exists(rifeModelPath(config_), ec);
+    // The helper reads the stored pictures itself: with REPLAY_GPU=rife it has the GPU and this process none.
+    bool const gpu = gpuPictures(config_) || (config_.gpuUse == "rife" && config_.codec == PictureCodec::Jpeg);
+    return gpu && std::filesystem::exists(kRifeHelper, ec) && std::filesystem::exists(rifeModelPath(config_), ec);
 }
 
 std::string Engine::workersJson() const

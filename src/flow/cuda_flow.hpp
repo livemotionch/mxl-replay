@@ -15,6 +15,10 @@ namespace replay
 // and the process keeps running (repeat / blend / libjpeg).
 [[nodiscard]] int cudaFlowDeviceCount();
 [[nodiscard]] bool cudaFlowAvailable();
+// REPLAY_GPU=rife: this process uses no GPU (recording, playout, multiviews, previews and exports on the CPU; the
+// device count reads 0), only the RIFE helper does. Set at start, before the first CUDA use.
+void setReplayGpuOff(bool off);
+[[nodiscard]] bool replayGpuOff();
 [[nodiscard]] bool ofaProbe();
 [[nodiscard]] bool ofaAvailable();
 // NVIDIA Optical Flow (libnvidia-opticalflow from the driver, CUDA interface): true when the library

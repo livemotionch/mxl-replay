@@ -119,6 +119,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). The upload rate to workers in Mbit/s (400 is a good value on a shared 1 GbE link) |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_RIFE_PROVIDER` | how the RIFE helper runs the model: `auto` (default: TensorRT FP16 when the image has TensorRT and the GPU is one of its `TENSORRT_SMS`, CUDA otherwise), `tensorrt` or `cuda` |
+| `REPLAY_GPU` | what uses the GPU: `all` (default) or `rife`: only the RIFE helper's clip renders; recording, playout, interpolation (needs `REPLAY_ALLOW_CPU_INTERP=true`), multiviews, previews (x264) and exports run on the CPU, as without a GPU. For a server whose GPU is too small for both (e.g. a GTX 1080 Ti) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
 | `REPLAY_RAMP_FRAMES` | 3 |

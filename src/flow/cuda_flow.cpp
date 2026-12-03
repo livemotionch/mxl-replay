@@ -1,7 +1,24 @@
 #include "flow/cuda_flow.hpp"
 
+#include <atomic>
+
 namespace replay
 {
+namespace
+{
+std::atomic<bool> gpuOff{false};
+} // namespace
+
+void setReplayGpuOff(bool off)
+{
+    gpuOff.store(off);
+}
+
+bool replayGpuOff()
+{
+    return gpuOff.load();
+}
+
 bool cudaFlowAvailable()
 {
 #if defined(REPLAY_WITH_CUDA)
