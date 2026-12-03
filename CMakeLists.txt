@@ -34,7 +34,9 @@ pkg_check_modules(JPEG REQUIRED IMPORTED_TARGET libjpeg)
 pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale libswresample)
 
-add_library(replay-core STATIC
+# The pieces without the engine, MXL or NMOS: utilities, the picture codecs, the HTTP server and metrics. The render
+# worker (mxl-replay-worker) links only these; replay-core links them too.
+add_library(replay-media STATIC
     src/util/sha1.cpp
     src/util/uuid.cpp
     src/util/logging.cpp
@@ -45,6 +47,15 @@ add_library(replay-core STATIC
     src/media/jpeg.cpp
     src/media/picture.cpp
     src/media/vmx.cpp
+    src/ops/httpserver.cpp
+    src/ops/metrics.cpp
+    src/worker/protocol.cpp
+)
+target_include_directories(replay-media PUBLIC src third_party)
+target_link_libraries(replay-media PUBLIC Threads::Threads PkgConfig::JPEG ${CMAKE_DL_LIBS})
+target_compile_options(replay-media PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+
+add_library(replay-core STATIC
     src/media/audio.cpp
     src/media/anc.cpp
     src/media/scale.cpp
@@ -70,8 +81,6 @@ add_library(replay-core STATIC
     src/control/operators.cpp
     src/domain/scan.cpp
     src/nmos/ids.cpp
-    src/ops/metrics.cpp
-    src/ops/httpserver.cpp
     src/ops/api.cpp
     src/ops/preview.cpp
     src/ops/publisher.cpp
@@ -83,7 +92,7 @@ add_library(replay-core STATIC
     src/nmos/node.cpp
 )
 target_include_directories(replay-core PUBLIC src third_party)
-target_link_libraries(replay-core PUBLIC Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
+target_link_libraries(replay-core PUBLIC replay-media Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
 target_compile_options(replay-core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 if(REPLAY_WITH_BLEND2D)
     set(DEJAVU_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/media/dejavu_sans.hpp)
@@ -118,8 +127,8 @@ if(REPLAY_WITH_VMX AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     set_target_properties(vmx PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
     target_compile_options(vmx PRIVATE -O3 -mavx2 -mbmi -mlzcnt -w -include ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libvmx/vmx_gcc.h)
     target_link_libraries(vmx PUBLIC Threads::Threads)
-    target_link_libraries(replay-core PUBLIC vmx)
-    target_compile_definitions(replay-core PUBLIC REPLAY_WITH_VMX=1)
+    target_link_libraries(replay-media PUBLIC vmx)
+    target_compile_definitions(replay-media PUBLIC REPLAY_WITH_VMX=1)
     # libvmx alone, without the replay's conversions (docs/benchmarks).
     add_executable(vmx-probe tests/bench/vmx_probe.cpp)
     target_link_libraries(vmx-probe PRIVATE vmx)
@@ -150,6 +159,11 @@ if(ONNXRUNTIME_ROOT AND EXISTS ${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h
     set_target_properties(mxl-replay-rife PROPERTIES BUILD_RPATH ${ONNXRUNTIME_ROOT}/lib INSTALL_RPATH /usr/local/lib)
 endif()
 
+# The render worker (docs/plans/remote-workers.md, docs/worker-protocol.md): replay-media only, no engine, MXL or NMOS.
+add_executable(mxl-replay-worker src/worker/main.cpp src/worker/worker.cpp)
+target_link_libraries(mxl-replay-worker PRIVATE replay-media)
+target_compile_options(mxl-replay-worker PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
 if(REPLAY_BUILD_TESTS)
     enable_testing()
     add_executable(unit-tests
@@ -170,6 +184,8 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_operators.cpp
         tests/unit/test_multiview.cpp
         tests/unit/test_composer.cpp
+        tests/unit/test_worker.cpp
+        src/worker/worker.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)
     target_compile_options(unit-tests PRIVATE -Wall -Wextra -Wno-unused-parameter)

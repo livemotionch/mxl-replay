@@ -34,6 +34,11 @@ struct HttpResponse
     // A file sent as the body (a download): streamed from disk on a thread of its own, so a large one does not hold
     // the server; `body` is ignored. Content-Length is the file's size.
     std::string filePath;
+    // A body produced while it is sent (the worker's result stream): `stream` runs on a thread of its own and calls
+    // `write` with each piece, sent with Transfer-Encoding: chunked; the body ends when it returns. `write` returns
+    // false once the client is gone (or stopped reading for 30 s). `body` and `filePath` are ignored.
+    using StreamWriter = std::function<bool(char const* data, std::size_t size)>;
+    std::function<void(StreamWriter const& write)> stream;
 };
 
 using HttpHandler = std::function<HttpResponse(HttpRequest const&)>;

@@ -14,6 +14,8 @@ void packV210(Frame10 const& src, std::uint8_t* dst, int dstRowBytes);
 // out = a·(1024−w) + b·w >> 10 for every 10-bit sample of two v210 pictures of `bytes` each, straight on
 // the packed words: the same samples as unpackV210, blendInto and packV210 (padding stays 0), without the
 // 16-bit frames. `out` may be `a` or `b`. `weight1024` is 0–1024 (blendWeight1024).
+// a = a·(1−phase) + b·phase in place, in 1/1024 steps: the CPU blend of slow motion (and of the worker's fake engine).
+void blendInto(Frame10& a, Frame10 const& b, double phase);
 void blendV210(std::uint8_t const* a, std::uint8_t const* b, std::uint8_t* out, std::size_t bytes, std::uint32_t weight1024);
 
 // Interlaced video in MXL (the shared MXL interlaced convention): one field per grain, grain 2k the

@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: agreed design (decisions in §11), not built. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11). Phase 1's worker side is built (`mxl-replay-worker`, `src/worker/`); the wire protocol as implemented, with its small additions, is in `docs/worker-protocol.md`. The replay's client is not built yet. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the
