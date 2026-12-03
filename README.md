@@ -160,6 +160,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `MEDIAMTX_WHEP_PORT` / `MEDIAMTX_HLS_PORT` | 8689 / 8688 (own MediaMTX) |
 | `MEDIAMTX_ICE_UDP_PORT` | 8489, WebRTC ICE of the own MediaMTX, UDP and TCP |
 | `PREVIEW_BITRATE_KBPS` | 5000. The mosaic's H.264 bitrate (CBR, 500–50000) |
+| `PREVIEW_OPERATOR_MOSAIC` | `false`. `true`: one mosaic per operator (`<prefix>/mosaic-op<n>`, in the map's `operators`) instead of the shared one, its camera tiles at the operator's synced pick while its channel is not live |
 | `PREVIEW_MOSAIC_SCALE` | 1. `2` doubles every mosaic tile (channels 1280×720, cameras 960×540, within 3840×2160) for large camera pictures; raise `PREVIEW_BITRATE_KBPS` with it (about 4×) |
 | `PREVIEW_MULTIVIEW_BITRATE_KBPS` | 10000. Each multiview stream's H.264 bitrate (CBR, 500–50000) |
 | `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 1080. A multiview stream fits into a 16:9 box this many lines high (even, 360–2160), its aspect kept, never larger than the house raster |

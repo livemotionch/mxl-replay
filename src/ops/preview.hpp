@@ -43,6 +43,16 @@ struct PreviewPlan
     std::string publishUrl;
     // webrtc: one stream per operator with OP<n>_MULTIVIEW, in operator order.
     std::vector<MultiviewStreamPlan> multiview;
+    // webrtc with operators and PREVIEW_OPERATOR_MOSAIC: each operator's mosaic (<prefix>/mosaic-op<n>), in operator
+    // order. The shared mosaic is then not published (`path` names operator 1's).
+    struct OperatorMosaicPlan
+    {
+        int op = 0;
+        std::string path;
+        std::string publishUrl;
+    };
+    std::vector<OperatorMosaicPlan> operatorMosaics;
+    [[nodiscard]] bool sharedPublished() const { return operatorMosaics.empty(); }
 };
 [[nodiscard]] PreviewPlan previewPlan(Config const& cfg);
 
@@ -88,6 +98,8 @@ struct PreviewStatus
         std::string encoder;
         std::uint64_t frames = 0;
     };
+    // The operators' mosaics (PreviewPlan::operatorMosaics), by operator.
+    std::vector<Stream> operatorMosaics;
     std::vector<Stream> multiview;
 };
 

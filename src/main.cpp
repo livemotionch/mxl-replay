@@ -1,4 +1,5 @@
 #include "app/composer.hpp"
+#include "app/operator_mosaic.hpp"
 #include "app/engine.hpp"
 #include "config/config.hpp"
 #include "domain/scan.hpp"
@@ -137,6 +138,9 @@ int main(int argc, char** argv)
             throw replay::StartupError(78, "REPLAY_CODEC=vmx needs an x86-64 CPU with AVX2 and BMI2 (and a build with VMX)");
         }
         replay::Engine engine(std::move(loaded.config), flat, loaded.state);
+        // The camera tiles' decoded stored frames, shared by the multiview composers and the operators' mosaics; made
+        // before them, so it outlives both.
+        replay::MultiviewTileCache tileCache;
         // The mosaic and its encoder outlive the reader and playout threads that draw into it.
         std::unique_ptr<replay::PreviewMosaic> mosaic;
         std::unique_ptr<replay::PreviewPublisher> publisher;
@@ -150,6 +154,15 @@ int main(int argc, char** argv)
             std::unique_ptr<replay::PreviewPublisher> publisher;
         };
         std::vector<MultiviewStream> multiviewStreams;
+        // Each operator's mosaic (PREVIEW_OPERATOR_MOSAIC): the shared canvas with its camera tiles at the operator's
+        // synced pick, published instead of the shared mosaic. Declared after the mosaic: destroyed before it.
+        struct OperatorMosaicStream
+        {
+            int op = 0;
+            std::unique_ptr<replay::OperatorMosaic> source;
+            std::unique_ptr<replay::PreviewPublisher> publisher;
+        };
+        std::vector<OperatorMosaicStream> operatorMosaics;
         if (preview.webrtc)
         {
             auto const& cfg = engine.config();
@@ -158,15 +171,37 @@ int main(int argc, char** argv)
             replay::PreviewPublisher::Options options;
             options.bitrate = std::int64_t{cfg.previewBitrateKbps} * 1000;
             options.encoder = cfg.previewEncoder;
-            publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
             engine.setPreviewMosaic(mosaic.get());
-            publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
+            if (preview.sharedPublished())
+            {
+                publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
+                publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
+            }
+            for (auto const& planned : preview.operatorMosaics)
+            {
+                OperatorMosaicStream made;
+                made.op = planned.op;
+                made.source = std::make_unique<replay::OperatorMosaic>(engine, planned.op, *mosaic, tileCache);
+                auto own = options;
+                own.threadName = "rp-ompub-" + std::to_string(planned.op);
+                made.publisher = std::make_unique<replay::PreviewPublisher>(*made.source, planned.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), own);
+                replay::Labels const labels{{"operator", std::to_string(planned.op)}};
+                made.publisher->start([&engine, labels](double seconds) { engine.metrics().observe("preview_encode_seconds", labels, seconds); });
+                replay::logInfo("preview_operator_mosaic", {{"operator", std::to_string(planned.op)}, {"url", planned.publishUrl}});
+                operatorMosaics.push_back(std::move(made));
+            }
             replay::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.ownMediamtx ? "own" : "shared"}, {"url", preview.publishUrl},
                                            {"canvas", std::to_string(mosaic->layout().width) + "x" + std::to_string(mosaic->layout().height)},
                                            {"composed_on", mosaic->onDevice() ? "gpu" : "cpu"}});
         }
-        engine.setPreviewStatus([&publisher, &mediamtx, &multiviewStreams] {
-            auto status = publisher ? publisher->status() : replay::PreviewStatus{};
+        engine.setPreviewStatus([&publisher, &mediamtx, &multiviewStreams, &operatorMosaics] {
+            // Without the shared mosaic's publisher: operator 1's mosaic stands for "the mosaic".
+            auto status = publisher ? publisher->status() : !operatorMosaics.empty() ? operatorMosaics.front().publisher->status() : replay::PreviewStatus{};
+            for (auto const& stream : operatorMosaics)
+            {
+                auto const published = stream.publisher->status();
+                status.operatorMosaics.push_back({stream.op, published.state, published.error, published.encoder, published.frames});
+            }
             status.mediamtxRunning = mediamtx.running();
             status.mediamtxRestarts = mediamtx.restarts();
             for (auto const& stream : multiviewStreams)
@@ -214,6 +249,11 @@ int main(int argc, char** argv)
         }
         engine.openBuffer();
         engine.startRenderWorker();
+        // The operators' mosaics refresh their synced tiles once the buffer is open.
+        for (auto& stream : operatorMosaics)
+        {
+            stream.source->start();
+        }
         // TSL UMD 5.0 tally (SPECIFICATION.md §8.8): a rising red plays a Cued or Paused channel.
         replay::TslListener tsl;
         if (engine.config().tslEnable)
@@ -237,7 +277,6 @@ int main(int argc, char** argv)
         // playout (docs/plans/multiview.md §3): nobody waits for it, it waits for nobody. The decoded camera tiles are
         // shared between the operators. Made before any thread starts: an exception here must not unwind past
         // joinable threads (std::terminate).
-        replay::MultiviewTileCache tileCache;
         std::vector<std::shared_ptr<replay::MultiviewComposer>> composers;
         for (auto const& op : engine.config().operators.list())
         {
@@ -485,6 +524,11 @@ int main(int argc, char** argv)
         {
             stream.publisher->stop();
         }
+        for (auto& stream : operatorMosaics)
+        {
+            stream.publisher->stop();
+        }
+        operatorMosaics.clear();
         mediamtx.stop();
         if (gSignal.load() == SIGTERM)
         {

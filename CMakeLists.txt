@@ -104,6 +104,7 @@ add_library(replay-core STATIC
     src/app/remoterender.cpp
     src/app/remoteexport.cpp
     src/app/composer.cpp
+    src/app/operator_mosaic.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
 )

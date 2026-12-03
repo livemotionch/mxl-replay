@@ -1108,6 +1108,7 @@ grain's wait for the recorder).
 | `MEDIAMTX_RTSP_PORT` / `_WHEP_PORT` / `_HLS_PORT` / `_ICE_UDP_PORT` | 8854 / 8689 / 8688 / 8489 |
 | `PREVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 5000 / 10000 / 1080 |
 | `PREVIEW_MOSAIC_SCALE` | 1 (2: twice the mosaic tiles) |
+| `PREVIEW_OPERATOR_MOSAIC` | false (true: a mosaic per operator, camera tiles at its synced pick) |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
 | `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
 | `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |

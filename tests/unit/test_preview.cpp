@@ -1,7 +1,9 @@
 // Previews (SPECIFICATION.md §8.6), widgets (§8.7), the playout resync counter and the audio stall watch.
 #include <doctest/doctest.h>
 
+#include "app/composer.hpp"
 #include "app/engine.hpp"
+#include "app/operator_mosaic.hpp"
 #include "config/config.hpp"
 #include "media/mosaic.hpp"
 #include "media/timebase.hpp"
@@ -784,4 +786,78 @@ TEST_CASE("a live channel on the CPU shows the camera's grain as it arrived, not
     REQUIRE(last.audio.size() == pcm.size());
     CHECK(last.audio == pcm);
     CHECK(get(*engine, "/metrics").body.find("mxl_replay_live_wait_seconds_count{channel=\"1\",source=\"raw\"}") != std::string::npos);
+}
+
+TEST_CASE("operator mosaics: one stream per operator instead of the shared mosaic, in the plan, the map and the status")
+{
+    std::map<std::string, std::string> const ops{{"REPLAY_FORMAT", "1920x1080p50"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_OPERATORS", "2"},
+        {"OP1_CHANNELS", "1"}, {"OP2_CHANNELS", "2"}, {"REPLAY_PREVIEW_MODE", "webrtc"}};
+    // Off by default: the shared mosaic.
+    auto const off = previewPlan(configOf(ops));
+    CHECK(off.operatorMosaics.empty());
+    CHECK(off.sharedPublished());
+    CHECK(off.path == "mxl-replay/mosaic");
+
+    auto on = ops;
+    on["PREVIEW_OPERATOR_MOSAIC"] = "true";
+    auto const cfg = configOf(on);
+    auto const plan = previewPlan(cfg);
+    REQUIRE(plan.operatorMosaics.size() == 2);
+    CHECK_FALSE(plan.sharedPublished());
+    CHECK(plan.operatorMosaics[0].op == 1);
+    CHECK(plan.operatorMosaics[0].path == "mxl-replay/mosaic-op1");
+    CHECK(plan.operatorMosaics[0].publishUrl == "rtsp://127.0.0.1:8854/mxl-replay/mosaic-op1");
+    CHECK(plan.operatorMosaics[1].path == "mxl-replay/mosaic-op2");
+    // Readers that know one mosaic get operator 1's.
+    CHECK(plan.path == "mxl-replay/mosaic-op1");
+
+    Json map;
+    REQUIRE(parseJson(previewMapJson(cfg), map));
+    CHECK(map.get("path")->text == "mxl-replay/mosaic-op1");
+    auto const& mosaics = map.get("operators")->items;
+    REQUIRE(mosaics.size() == 2);
+    CHECK(mosaics[1].get("operator")->text == "2");
+    CHECK(mosaics[1].get("path")->text == "mxl-replay/mosaic-op2");
+    CHECK(mosaics[1].get("whep")->text == "http://10.4.4.4:8689/mxl-replay/mosaic-op2/whep");
+
+    PreviewStatus status;
+    status.state = "publishing";
+    status.operatorMosaics.push_back({1, "publishing", "", "x264", 5});
+    Json shown;
+    REQUIRE(parseJson(previewStatusJson(cfg, status), shown));
+    auto const& items = shown.get("streams")->items;
+    REQUIRE(items.size() == 3);
+    CHECK(items[1].get("kind")->text == "operator-mosaic");
+    CHECK(items[1].get("operator")->text == "1");
+    CHECK(items[1].get("frames")->text == "5");
+    CHECK(items[2].get("operator")->text == "2");
+    CHECK(items[2].get("state")->text == "connecting");
+}
+
+TEST_CASE("operator mosaic: the shared picture while the followed channel is live")
+{
+    auto dir = std::filesystem::temp_directory_path() / "mxl-replay-operator-mosaic";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig(settings({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"PREVIEW_OPERATOR_MOSAIC", "true"},
+                                               {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}}),
+        {});
+    Engine engine(loaded.config, loaded.flat);
+    engine.openBuffer();
+    PreviewMosaic shared(mosaicLayout(engine.config()), false);
+    MultiviewTileCache cache;
+    OperatorMosaic mosaic(engine, 1, shared, cache, 0);
+    CHECK(mosaic.width() == shared.width());
+    CHECK(mosaic.height() == shared.height());
+    CHECK_FALSE(mosaic.onDevice());
+    mosaic.refresh();
+    CHECK_FALSE(mosaic.synced());
+    auto const w = static_cast<std::size_t>(shared.width());
+    auto const h = static_cast<std::size_t>(shared.height());
+    std::vector<std::uint8_t> a(w * h * 3 / 2, 1);
+    std::vector<std::uint8_t> b(w * h * 3 / 2, 2);
+    REQUIRE(shared.copyTo(a.data(), shared.width(), a.data() + w * h, shared.width(), false));
+    REQUIRE(mosaic.copyTo(b.data(), shared.width(), b.data() + w * h, shared.width(), false));
+    CHECK(a == b);
+    CHECK(mosaic.shownFrame(1) == 0);
+    std::filesystem::remove_all(dir);
 }

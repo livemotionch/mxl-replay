@@ -41,6 +41,23 @@ PreviewPlan previewPlan(Config const& cfg)
                 plan.multiview.push_back(std::move(stream));
             }
         }
+        if (cfg.previewOperatorMosaic)
+        {
+            for (auto const& op : cfg.operators.list())
+            {
+                PreviewPlan::OperatorMosaicPlan mosaic;
+                mosaic.op = op.index;
+                mosaic.path = cfg.previewPathPrefix + "/mosaic-op" + std::to_string(op.index);
+                mosaic.publishUrl = plan.publishBase + "/" + mosaic.path;
+                plan.operatorMosaics.push_back(std::move(mosaic));
+            }
+        }
+        if (!plan.operatorMosaics.empty())
+        {
+            // Readers that know one mosaic only get operator 1's.
+            plan.path = plan.operatorMosaics.front().path;
+            plan.publishUrl = plan.operatorMosaics.front().publishUrl;
+        }
     }
     return plan;
 }
@@ -169,6 +186,19 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
                 << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames
                 << ",\"width\":" << stream.width << ",\"height\":" << stream.height << "}";
         }
+        for (auto const& mosaic : plan.operatorMosaics)
+        {
+            PreviewStatus::Stream shown;
+            for (auto const& s : status.operatorMosaics)
+            {
+                if (s.op == mosaic.op)
+                {
+                    shown = s;
+                }
+            }
+            out << ",{\"kind\":\"operator-mosaic\",\"operator\":" << mosaic.op << ",\"path\":" << quote(mosaic.path) << ",\"state\":" << quote(shown.state)
+                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames << "}";
+        }
         out << "]";
     }
     out << "}";
@@ -199,6 +229,14 @@ std::string previewMapJson(Config const& cfg)
         out << (i > 0 ? "," : "") << "{\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"whep\":" << quote(previewWhepUrl(cfg, stream.path))
             << ",\"hls\":" << quote(previewHlsUrl(cfg, stream.path)) << ",\"width\":" << stream.width << ",\"height\":" << stream.height << ",\"fps\":" << fps
             << "}";
+    }
+    // Each operator's mosaic (PREVIEW_OPERATOR_MOSAIC): the layout above, its camera tiles at the operator's synced pick.
+    out << "],\"operators\":[";
+    for (std::size_t i = 0; i < plan.operatorMosaics.size(); ++i)
+    {
+        auto const& mosaic = plan.operatorMosaics[i];
+        out << (i > 0 ? "," : "") << "{\"operator\":" << mosaic.op << ",\"path\":" << quote(mosaic.path) << ",\"whep\":" << quote(previewWhepUrl(cfg, mosaic.path))
+            << ",\"hls\":" << quote(previewHlsUrl(cfg, mosaic.path)) << "}";
     }
     out << "]}";
     return out.str();

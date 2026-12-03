@@ -299,7 +299,7 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -864,6 +864,14 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.mediamtxIcePort = parseInt("MEDIAMTX_ICE_UDP_PORT", take(values, "MEDIAMTX_ICE_UDP_PORT", "8489"), 1, 65535);
     cfg.previewBitrateKbps = parseInt("PREVIEW_BITRATE_KBPS", take(values, "PREVIEW_BITRATE_KBPS", "5000"), 500, 50000);
     cfg.previewMosaicScale = parseInt("PREVIEW_MOSAIC_SCALE", take(values, "PREVIEW_MOSAIC_SCALE", "1"), 1, 2);
+    {
+        bool operatorMosaic = false;
+        if (!parseBool(take(values, "PREVIEW_OPERATOR_MOSAIC", "false"), &operatorMosaic))
+        {
+            throw ConfigError("PREVIEW_OPERATOR_MOSAIC must be a boolean");
+        }
+        cfg.previewOperatorMosaic = operatorMosaic;
+    }
     cfg.previewMultiviewBitrateKbps = parseInt("PREVIEW_MULTIVIEW_BITRATE_KBPS", take(values, "PREVIEW_MULTIVIEW_BITRATE_KBPS", "10000"), 500, 50000);
     cfg.previewEncoder = lower(take(values, "REPLAY_PREVIEW_ENCODER", "auto"));
     if (cfg.previewEncoder != "auto" && cfg.previewEncoder != "nvenc" && cfg.previewEncoder != "x264")
