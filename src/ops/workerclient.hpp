@@ -57,6 +57,8 @@ struct WorkerFileAnswer
     bool complete = false;
     // Body bytes handed to the sink.
     std::uint64_t bodyBytes = 0;
+    // A 206 whose Content-Range does not start at `from`: nothing was handed to the sink (the caller starts over).
+    bool rangeMismatch = false;
 };
 
 class WorkerClient

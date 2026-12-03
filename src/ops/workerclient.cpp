@@ -272,6 +272,18 @@ WorkerFileAnswer WorkerClient::file(std::string const& key, std::uint64_t from, 
                 errorBody.append(data, size);
                 return errorBody.size() < 64 * 1024;
             }
+            if (status == 206 && answer.bodyBytes == 0 && !answer.rangeMismatch)
+            {
+                // The part must continue exactly where the local one ends ("bytes <from>-…/size").
+                auto const range = client.responseHeader("content-range");
+                auto const space = range.find(' ');
+                if (space == std::string::npos || std::strtoull(range.c_str() + space + 1, nullptr, 10) != from || range.find('*') != std::string::npos)
+                {
+                    answer.rangeMismatch = true;
+                    stopped = true;
+                    return false;
+                }
+            }
             if (!sink(status, data, size))
             {
                 stopped = true;
@@ -331,6 +343,10 @@ WorkerFileAnswer WorkerClient::file(std::string const& key, std::uint64_t from, 
         {
             answer.call.error = json.get("error")->text;
         }
+    }
+    else if (answer.rangeMismatch)
+    {
+        answer.call.error = "the range answered does not start at byte " + std::to_string(from) + " (" + header("content-range") + ")";
     }
     else if (stopped)
     {

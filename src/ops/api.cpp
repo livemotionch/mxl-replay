@@ -937,6 +937,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                                                   : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem);
         if (id.empty())
         {
+            if (problem.rfind(kUploadBusy, 0) == 0)
+            {
+                return failed(409, problem.substr(std::strlen(kUploadBusy)));
+            }
             return problem.rfind(kUploadTooLarge, 0) == 0 ? failed(413, problem.substr(std::strlen(kUploadTooLarge))) : failed(400, problem);
         }
         auto const convertMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun).count();

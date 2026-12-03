@@ -146,6 +146,9 @@ struct UploadResult
 // A still image is decoded whole: one larger than this is refused (an error starting with kUploadTooLarge).
 inline constexpr std::size_t kMaxStillBytes = 64u * 1024u * 1024u;
 inline constexpr char const kUploadTooLarge[] = "too large: ";
+// An upload that could not start because a render held back by the on-air policy keeps the library (an error starting
+// with kUploadBusy; the API answers 409).
+inline constexpr char const kUploadBusy[] = "busy: ";
 
 // JPEG, or any container FFmpeg can open, scaled to the house raster and converted to the house rate,
 // one house frame at a time (1.8.2): memory does not grow with the length of the file. The audio is read

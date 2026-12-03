@@ -331,6 +331,7 @@ HttpClientResult HttpClient::request(std::string const& method, std::string cons
 {
     HttpClientResult result;
     responseStatus_ = 0;
+    responseHeaders_.clear();
     bool const reused = fd_ >= 0;
     if (fd_ < 0)
     {
@@ -508,6 +509,7 @@ HttpClientResult HttpClient::request(std::string const& method, std::string cons
         break;
     }
     responseStatus_ = result.status;
+    responseHeaders_ = result.headers;
     auto header = [&](char const* name) {
         auto const it = result.headers.find(name);
         return it == result.headers.end() ? std::string{} : it->second;

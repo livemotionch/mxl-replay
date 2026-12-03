@@ -146,6 +146,18 @@ public:
     [[nodiscard]] Config const& config() const { return config_; }
     [[nodiscard]] Metrics& metrics() { return metrics_; }
     [[nodiscard]] NmosIds const& ids() const { return ids_; }
+    // Tests: takes the library as a render does, held by the on-air policy when `onAir`, until the result goes.
+    [[nodiscard]] std::shared_ptr<void> holdLibraryForTests(bool onAir)
+    {
+        uploadMutex_.lock();
+        libraryHeld_.store(onAir);
+        return std::shared_ptr<void>(nullptr, [this](void*) {
+            libraryHeld_.store(false);
+            uploadMutex_.unlock();
+        });
+    }
+    // A job's key on a worker (docs/worker-protocol.md "Job keys").
+    [[nodiscard]] std::string remoteJobKey(std::string const& jobId) const { return ids_.node + "." + bootNonce_ + "." + jobId; }
 
     void ingestVideo(int camera, int phase, std::uint64_t taiNs, Frame10 frame);
     // Packed v210 from an MXL grain. One device upload when nvJPEG is active.
@@ -422,6 +434,8 @@ public:
     // once OUT is kReadAheadLeadNs (plus the playlist's longest transition) away.
     static constexpr std::uint64_t kReadAheadNs = 1'000'000'000;
     static constexpr std::uint64_t kReadAheadLeadNs = 2'000'000'000;
+    // An upload waits this long for a render that the on-air policy holds, then gives up with 409 (kUploadBusy).
+    static constexpr std::chrono::seconds kUploadHeldWait{5};
     // Called on the loader thread after each read-ahead with the request and the bytes read (tests).
     void setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer);
 
@@ -674,6 +688,10 @@ private:
     std::map<std::string, std::string> settings_;
     std::map<std::string, std::string> effective_;
     NmosIds ids_;
+    // Random hex made at start: a job key on a worker is `<node>.<boot nonce>.<job id>`, so a job of this run never
+    // meets a job of an earlier run with the same id (render-1 again after a restart) that a worker still holds.
+    // Stable within the run, so a job's resubmissions are idempotent.
+    std::string bootNonce_;
     Metrics metrics_;
     Catalog catalog_;
     mutable std::recursive_mutex mutex_;
@@ -682,7 +700,11 @@ private:
     // One black grain, made once (idle and black channels).
     std::shared_ptr<std::vector<std::uint8_t> const> blackV210_;
     // One upload at a time: each starts after the library's newest frame.
-    std::mutex uploadMutex_;
+    // A render takes it for the whole render (it appends to the library), timed so an upload can give up while the
+    // on-air policy holds that render (libraryHeld_).
+    std::timed_mutex uploadMutex_;
+    // The render holding uploadMutex_ is held by the on-air policy right now (paused or throttled).
+    std::atomic<bool> libraryHeld_{false};
     std::atomic<bool> uploadsStopped_{false};
 
     struct ExportJob;

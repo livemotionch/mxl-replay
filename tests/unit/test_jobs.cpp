@@ -4,12 +4,17 @@
 #include "app/jobpolicy.hpp"
 #include "config/config.hpp"
 #include "library/catalog.hpp"
+#include "media/convert.hpp"
+#include "media/picture.hpp"
 
 #include <doctest/doctest.h>
 
 #include <sqlite3.h>
 
+#include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <thread>
 
 using namespace replay;
 
@@ -252,6 +257,110 @@ TEST_CASE("the replay removes a render clip that did not finish when it starts")
         CHECK(engine.clip("render-clip-1").id == "render-clip-1");
         // No job runs: nothing is held.
         CHECK(engine.rendersJson() == "[]");
+    }
+    std::filesystem::remove_all(dir);
+}
+
+namespace
+{
+std::map<std::string, std::string> engineEnv(std::filesystem::path const& dir)
+{
+    return {{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
+        {"REPLAY_PROTECT_MAX_PCT", "90"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
+}
+
+template <typename F>
+bool eventually(F const& done, int ms)
+{
+    auto const until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!done())
+    {
+        if (std::chrono::steady_clock::now() >= until)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+} // namespace
+
+TEST_CASE("worker job keys carry a nonce of the run, so a restart does not reuse render-1's key")
+{
+    auto const dir = freshDir("mxl-replay-job-keys");
+    auto const loaded = loadConfig(engineEnv(dir), {});
+    std::string first;
+    {
+        Engine engine(loaded.config, loaded.flat, {});
+        first = engine.remoteJobKey("render-1");
+        // Stable within a run: a resubmission is the same job.
+        CHECK(engine.remoteJobKey("render-1") == first);
+        CHECK(first.rfind(engine.ids().node + ".", 0) == 0);
+        CHECK(first.size() == engine.ids().node.size() + 1 + 16 + 1 + 8);
+        CHECK(first.ends_with(".render-1"));
+    }
+    Engine again(loaded.config, loaded.flat, {});
+    auto const second = again.remoteJobKey("render-1");
+    CHECK(second != first);
+    CHECK(second.rfind(again.ids().node + ".", 0) == 0);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("the replay removes remote exports' partial downloads when it starts")
+{
+    auto const dir = freshDir("mxl-replay-export-parts");
+    std::filesystem::create_directories(dir / "media" / "exports");
+    std::ofstream(dir / "media" / "exports" / "export-3.mp4.part") << "partial";
+    std::ofstream(dir / "media" / "exports" / "export-2.mp4") << "kept";
+    auto const loaded = loadConfig(engineEnv(dir), {});
+    {
+        Engine engine(loaded.config, loaded.flat, {});
+        engine.openBuffer();
+    }
+    CHECK_FALSE(std::filesystem::exists(dir / "media" / "exports" / "export-3.mp4.part"));
+    CHECK(std::filesystem::exists(dir / "media" / "exports" / "export-2.mp4"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("an upload gives up with busy while a held render keeps the library, and waits for one that runs")
+{
+    // A local render takes the library for its whole run (uploads append to it too). The CPU build has no render
+    // engine, so the render's hold is taken directly, as runRender takes it.
+    auto const dir = freshDir("mxl-replay-upload-held");
+    auto const loaded = loadConfig(engineEnv(dir), {});
+    {
+        Engine engine(loaded.config, loaded.flat, {});
+        engine.openBuffer();
+        Frame10 still;
+        still.allocate(64, 32);
+        still.fill(500, 512, 512);
+        PictureSettings settings;
+        auto const jpeg = encodePicture422(still, settings);
+
+        // Held by the on-air policy (a channel plays): the upload gives up after kUploadHeldWait.
+        {
+            auto const hold = engine.holdLibraryForTests(true);
+            auto const started = std::chrono::steady_clock::now();
+            std::string error;
+            CHECK(engine.upload(jpeg.data(), jpeg.size(), "still", error).empty());
+            auto const waited = std::chrono::steady_clock::now() - started;
+            CHECK(error.rfind(kUploadBusy, 0) == 0);
+            CHECK(waited >= Engine::kUploadHeldWait);
+            CHECK(waited < Engine::kUploadHeldWait + std::chrono::seconds(2));
+        }
+
+        // A render that runs (not held) keeps the library longer than that: the upload waits for it, as before.
+        std::shared_ptr<void> hold = engine.holdLibraryForTests(false);
+        std::thread release([&] {
+            std::this_thread::sleep_for(Engine::kUploadHeldWait + std::chrono::seconds(1));
+            hold.reset();
+        });
+        std::string error;
+        auto const stored = engine.upload(jpeg.data(), jpeg.size(), "still", error);
+        release.join();
+        INFO(error);
+        CHECK_FALSE(stored.empty());
     }
     std::filesystem::remove_all(dir);
 }

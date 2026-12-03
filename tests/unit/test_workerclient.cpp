@@ -17,6 +17,8 @@
 #include "worker/protocol.hpp"
 #include "worker/worker.hpp"
 
+#include <dirent.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -993,4 +995,88 @@ TEST_CASE("engine: a worker lost in the middle hands the rest of the render to t
     CHECK(metrics.find("mxl_replay_worker_fallbacks_total{kind=\"render\"} 1") != std::string::npos);
     CHECK(metrics.find("mxl_replay_worker_jobs_total{kind=\"render\",result=\"unavailable\",worker=\"w1\"} 1") != std::string::npos);
     CHECK(metrics.find("mxl_replay_worker_jobs_total{kind=\"render\",result=\"done\",worker=\"w2\"} 1") != std::string::npos);
+}
+
+TEST_CASE("http server: the listening socket and accepted connections are close-on-exec")
+{
+    // The open descriptors, without the one that reads the directory.
+    auto openFds = [] {
+        std::set<int> fds;
+        DIR* dir = ::opendir("/proc/self/fd");
+        REQUIRE(dir != nullptr);
+        while (auto const* entry = ::readdir(dir))
+        {
+            if (entry->d_name[0] != '.' && std::atoi(entry->d_name) != ::dirfd(dir))
+            {
+                fds.insert(std::atoi(entry->d_name));
+            }
+        }
+        ::closedir(dir);
+        return fds;
+    };
+    auto const before = openFds();
+    std::atomic<bool> release{false};
+    TestServer server([&](HttpRequest const&) {
+        HttpResponse response;
+        // Holds the connection open while the test looks at the descriptors.
+        response.stream = [&](HttpResponse::StreamWriter const& write) {
+            while (!release.load())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            write("x", 1);
+        };
+        return response;
+    });
+    std::thread client([&] {
+        HttpClient http(localUrl(server.port()));
+        (void)http.request("GET", "/hold");
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    int checked = 0;
+    for (int fd : openFds())
+    {
+        if (before.count(fd) != 0U)
+        {
+            continue;
+        }
+        char link[256] = {};
+        auto const n = ::readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), link, sizeof(link) - 1);
+        if (n <= 0 || std::string(link, static_cast<std::size_t>(n)).rfind("socket:", 0) != 0)
+        {
+            continue;
+        }
+        int const flags = ::fcntl(fd, F_GETFD);
+        CAPTURE(fd);
+        CHECK((flags >= 0 && (flags & FD_CLOEXEC) != 0));
+        ++checked;
+    }
+    // The listening socket, the client's and the accepted connection.
+    CHECK(checked >= 3);
+    release.store(true);
+    client.join();
+}
+
+TEST_CASE("worker client: a 206 that does not continue the part is not written, the caller starts over")
+{
+    std::string const file = "0123456789abcdefghij";
+    TestServer server([&](HttpRequest const& request) {
+        HttpResponse response;
+        response.status = 206;
+        // Asked from byte 10, answers from byte 5.
+        response.headers.emplace_back("Content-Range", "bytes 5-19/20");
+        response.body = file.substr(5);
+        (void)request;
+        return response;
+    });
+    WorkerClient client("w1", localUrl(server.port()), "secret-a");
+    std::size_t written = 0;
+    auto const answer = client.file("n.export-1", 10, [&](int, char const*, std::size_t size) {
+        written += size;
+        return true;
+    });
+    CHECK(answer.rangeMismatch);
+    CHECK(written == 0);
+    CHECK(answer.bodyBytes == 0);
+    CHECK(answer.call.error.find("does not start at byte 10") != std::string::npos);
 }

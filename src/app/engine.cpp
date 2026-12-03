@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -38,6 +39,7 @@
 #include <future>
 #include <limits>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -256,6 +258,13 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     , operators_(config_.operators)
     , startedNs_(taiNowNs())
 {
+    {
+        std::random_device random;
+        auto const nonce = (static_cast<std::uint64_t>(random()) << 32) ^ static_cast<std::uint64_t>(random()) ^ static_cast<std::uint64_t>(startedNs_);
+        char text[17];
+        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(nonce));
+        bootNonce_ = text;
+    }
     std::error_code ec;
     std::filesystem::create_directories(config_.stateDir, ec);
     if (ec)
@@ -463,6 +472,19 @@ void Engine::openBuffer()
     library_ = std::move(library);
     // Renders cut off by the last stop leave nothing behind (docs/plans/remote-workers.md §5.3).
     removeUnfinishedRenders();
+    // Nor do remote exports' downloads (exports are kept in memory: none of them continues after a restart).
+    {
+        std::error_code ec;
+        for (auto const& entry : std::filesystem::directory_iterator(exportDir(), ec))
+        {
+            if (entry.path().extension() == ".part")
+            {
+                std::error_code removeError;
+                std::filesystem::remove(entry.path(), removeError);
+                logInfo("export_part_removed", {{"file", entry.path().filename().string()}});
+            }
+        }
+    }
     // Clips keep their frames: protect them again before old segments expire. A clip
     // consolidated out of a camera buffer released its range.
     for (auto const& clip : catalog_.clips())
@@ -3571,7 +3593,34 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     // One upload at a time: its frames go to the library ring while the file is read (1.8.2), on the
     // frame grid after the ring's newest frame (a camera ring only appends, so frames older than its
     // live recording would be refused).
-    std::lock_guard serial{uploadMutex_};
+    // A render takes the library for as long as it runs, and uploads wait for it (66). While the on-air policy holds that
+    // render (a channel plays), it may not end for a long time: the upload gives up after kUploadHeldWait of that.
+    std::unique_lock serial{uploadMutex_, std::defer_lock};
+    {
+        std::optional<std::chrono::steady_clock::time_point> heldSince;
+        while (!serial.try_lock_for(std::chrono::milliseconds(50)))
+        {
+            if (uploadsStopped_.load())
+            {
+                error = "shutting down";
+                return {};
+            }
+            auto const now = std::chrono::steady_clock::now();
+            if (!libraryHeld_.load())
+            {
+                heldSince.reset();
+            }
+            else if (!heldSince)
+            {
+                heldSince = now;
+            }
+            else if (now - *heldSince >= kUploadHeldWait)
+            {
+                error = std::string(kUploadBusy) + "a render held back while a channel plays (REPLAY_JOBS_ON_AIR) holds the library; try again when it is done or nothing plays";
+                return {};
+            }
+        }
+    }
     auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
     auto const origin = (library_->newestNs() / period + 1) * period;
     // Protected from the first frame on (the library keeps only segments a clip touches); the end is
@@ -5694,6 +5743,12 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     // library only appends, so uploads wait for the render (they take the same lock).
     auto const periodNs = static_cast<std::uint64_t>(period);
     std::unique_lock serial{uploadMutex_};
+    // Cleared when the render lets the library go (declared after `serial`: before the unlock).
+    struct LibraryHeldReset
+    {
+        std::atomic<bool>& held;
+        ~LibraryHeldReset() { held.store(false); }
+    } const libraryHeldReset{libraryHeld_};
     auto const origin = (library_->newestNs() / periodNs + 1) * periodNs;
     constexpr std::uint64_t kOpenEnd = std::numeric_limits<std::uint64_t>::max();
     library_->protect(origin, kOpenEnd);
@@ -5772,6 +5827,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     HoldWatch holdWatch([this, id = result.id] { return jobHold(id); }, config_.renderMaxFps);
     JobPacer pacer(config_.renderMaxFps);
     auto setHeld = [&](bool held) {
+        libraryHeld_.store(held);
         std::lock_guard lock{renderMutex_};
         job.held = held ? "on_air" : "";
     };
@@ -5885,17 +5941,27 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             }
             if (remaining > 0)
             {
+                // Close-on-exec: another child forked meanwhile (MediaMTX, a second helper) does not keep the write end
+                // open (dup2 clears the flag on the helper's stdout).
                 int pipeFd[2];
-                if (::pipe(pipeFd) != 0)
+                if (::pipe2(pipeFd, O_CLOEXEC) != 0)
                 {
                     return fail("pipe failed");
                 }
                 auto const model = rifeModelPath(config_);
                 auto const manifestPath = dir + "/manifest.txt";
                 auto const qualityText = std::to_string(quality);
+                pid_t const parent = ::getpid();
                 pid_t const pid = ::fork();
                 if (pid == 0)
                 {
+                    // Dies with the replay, also while the on-air policy holds it with SIGSTOP (SIGKILL ends a stopped
+                    // process; SIGTERM would wait for a SIGCONT that never comes).
+                    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+                    if (::getppid() != parent)
+                    {
+                        ::_exit(127);
+                    }
                     lowerChildPriority();
                     ::dup2(pipeFd[1], STDOUT_FILENO);
                     ::close(pipeFd[0]);
@@ -6045,7 +6111,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
                 return fail("unknown worker " + worker);
             }
             RemoteRenderTask task;
-            task.key = ids_.node + "." + job.id;
+            task.key = remoteJobKey(job.id);
             task.spec.engine = "rife";
             // The helper writes JPEG at REPLAY_JPEG_QUALITY here; the worker's the same.
             task.spec.codec = "jpeg";
@@ -6663,7 +6729,7 @@ int Engine::runRemoteExportOf(ExportJob& job, ClipRef const& clip, std::uint64_t
         }
     }
     RemoteExportTask task;
-    task.key = ids_.node + "." + job.id;
+    task.key = remoteJobKey(job.id);
     task.spec = std::move(spec);
     task.source = [&](std::string const& key, std::vector<std::uint8_t>& picture) {
         auto const colon = key.find(':');

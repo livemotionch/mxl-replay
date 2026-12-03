@@ -403,6 +403,13 @@ RemoteExportOutcome runRemoteExport(WorkerClient& client, RemoteExportTask const
                 removePart();
                 continue;
             }
+            if (answer.rangeMismatch)
+            {
+                // Not the bytes after the part: the part is dropped and the file fetched from its start.
+                logWarn("export_download_range", {{"worker", worker}, {"job", task.key}, {"error", answer.call.error}});
+                removePart();
+                continue;
+            }
             if (answer.call.status == 200 || answer.call.status == 206)
             {
                 if (!answer.complete)

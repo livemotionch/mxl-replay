@@ -82,12 +82,19 @@ public:
     [[nodiscard]] HttpClientOptions const& options() const { return options_; }
     // The status of the response being read: set before its body reaches the sink (0 before a head).
     [[nodiscard]] int responseStatus() const { return responseStatus_; }
+    // A header of the response being read (lower-case name), also before its body reaches the sink; empty when absent.
+    [[nodiscard]] std::string responseHeader(std::string const& name) const
+    {
+        auto const it = responseHeaders_.find(name);
+        return it == responseHeaders_.end() ? std::string{} : it->second;
+    }
 
 private:
     HttpUrl url_;
     HttpClientOptions options_;
     int fd_ = -1;
     int responseStatus_ = 0;
+    std::map<std::string, std::string> responseHeaders_;
 };
 
 // Decodes a chunked body cut anywhere: each piece of data comes out through `sink` as it is complete.
