@@ -49,6 +49,8 @@ add_library(replay-media STATIC
     src/media/vmx.cpp
     src/ops/httpserver.cpp
     src/ops/metrics.cpp
+    src/ops/httpclient.cpp
+    src/ops/workerclient.cpp
     src/worker/protocol.cpp
 )
 target_include_directories(replay-media PUBLIC src third_party)
@@ -88,6 +90,8 @@ add_library(replay-core STATIC
     src/ops/child.cpp
     src/app/engine.cpp
     src/app/jobpolicy.cpp
+    src/app/workers.cpp
+    src/app/remoterender.cpp
     src/app/composer.cpp
     src/mxl/io.cpp
     src/nmos/node.cpp
@@ -187,6 +191,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_composer.cpp
         tests/unit/test_jobs.cpp
         tests/unit/test_worker.cpp
+        tests/unit/test_workerclient.cpp
         src/worker/worker.cpp
     )
     target_link_libraries(unit-tests PRIVATE replay-core)

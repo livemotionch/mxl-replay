@@ -118,6 +118,14 @@ struct Config
     // pause; default throttle). REPLAY_RENDER_MAX_FPS: a throttled render's output pictures a second (0: no cap).
     JobsOnAir jobsOnAir = JobsOnAir::Throttle;
     double renderMaxFps = 4;
+    // Render and export workers (docs/plans/remote-workers.md, docs/worker-protocol.md). REPLAY_WORKERS: name=url,…
+    // (empty: every job runs here, as without workers). REPLAY_WORKER_TOKEN: the bearer token for every worker (a
+    // secret: write-only, never logged or exported). REPLAY_LOCAL_JOBS: fallback (run here when no worker can) or
+    // never. REPLAY_WORKER_MAX_MBPS: the upload cap to workers in Mbit/s (0: none).
+    std::vector<WorkerEndpoint> workers;
+    std::string workerToken;
+    LocalJobs localJobs = LocalJobs::Fallback;
+    double workerMaxMbps = 0;
     AudioMode slowmoAudio = AudioMode::Mute;
     // REPLAY_AUDIO_CHANNELS: audio channels per camera and per channel, recorded, played and sent (1–16).
     int audioChannels = 2;

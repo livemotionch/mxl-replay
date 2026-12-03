@@ -1030,6 +1030,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         }
         return error(404, "not found");
     }
+    if (path == "/api/v1/workers" && method == "GET")
+    {
+        return json(200, engine.workersJson());
+    }
     if (path == "/api/v1/renders" && method == "GET")
     {
         return json(200, engine.rendersJson());
@@ -1252,8 +1256,15 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 speed = 0;
             }
+            // where: auto | local | a worker's name (docs/plans/remote-workers.md §3). Exports run here for now.
+            std::string where = "auto";
+            fields.string("where", where);
+            if (!fields.error().empty())
+            {
+                return error(400, fields.error());
+            }
             std::string problem;
-            auto const job = engine.startExport(id, format, speed, problem);
+            auto const job = engine.startExport(id, format, speed, problem, where);
             if (job.empty())
             {
                 return error(problem.rfind("not found", 0) == 0 ? 404 : 400, problem);
@@ -1282,6 +1293,12 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
                 {
                     return error(400, "preset must be fast, balanced or quality");
                 }
+            }
+            // where: auto (default) | local | a worker's name (docs/plans/remote-workers.md §3).
+            fields.string("where", render.where);
+            if (!fields.error().empty())
+            {
+                return error(400, fields.error());
             }
             std::string problem;
             auto const job = engine.startRender(render, problem);

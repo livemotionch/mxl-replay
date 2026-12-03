@@ -113,6 +113,10 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
 | `REPLAY_JOBS_ON_AIR` | `throttle` (default): while a channel plays a clip or a playlist, local renders are paced to `REPLAY_RENDER_MAX_FPS` and exports to real time; `pause`: they wait (the RIFE helper is stopped); `run`: no change. Playing a render's own clip does not hold that render |
 | `REPLAY_RENDER_MAX_FPS` | 4. Output pictures a second of a throttled render (0: no cap) |
+| `REPLAY_WORKERS` | empty: every render and export runs here. `name=http://host:port,…`: `mxl-replay-worker`s that run RIFE renders (plain HTTP, same LAN or host) |
+| `REPLAY_WORKER_TOKEN` | the bearer token for the workers (required with `REPLAY_WORKERS`; must match one in the worker's `WORKER_TOKENS`). Secret: never logged, not in the config export |
+| `REPLAY_LOCAL_JOBS` | `fallback` (default): a job no worker can take runs here; `never`: it waits for a worker (protects the outputs), and a render whose worker is lost fails |
+| `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). The upload rate to workers in Mbit/s (400 is a good value on a shared 1 GbE link) |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2. Audio channels per camera and per channel (1–16): read from each camera's audio flow (more dropped, missing silent, mono on 1 and 2), stored, played and sent on each channel's audio flow. Recordings made with another number play with the channels they have |
@@ -234,6 +238,19 @@ or `dis` (the preset, default `quality`), both bidirectional. One job runs at a 
 - `GET /api/v1/renders` → jobs, newest first: `state` (`queued`, `running`, `done`, `failed`, `cancelled`),
   `progress`, `frames_done`, `frames_total`, `fps`, `result_clip_id`, `error`
 - `DELETE /api/v1/renders/{id}` → 204; cancels a queued or running job
+
+With `REPLAY_WORKERS`, RIFE renders run on a render worker (`mxl-replay-worker`, docs/worker-protocol.md):
+
+- `POST /api/v1/clips/{id}/render` and `…/exports` take `"where": "auto" | "local" | "<worker name>"` (default `auto`;
+  an unknown name is 400). Exports still run here.
+- Jobs show `where` (`"local"`, the worker's name, or `null` while queued), `worker` (name or `null`) and `phase`
+  (`queued`, `sending`, `rendering`, `encoding`, `fetching`, `done`, `failed`, `cancelled`).
+- `GET /api/v1/workers` → `[{name, url, state, protocol, version, gpu, queue: {renders, exports}, last_seen_ns, error}]`,
+  state `ok`, `busy`, `unreachable`, `unauthorized` or `incompatible`; the status has the same `workers` and
+  `local_jobs`.
+- The worker gets only the in-betweens' sources and sends back the in-betweens; the clip plays while it renders as
+  before. A worker that restarts gets the rest of the job again; one that is gone for about 30 s hands the rest of the
+  render to the next worker, or to this server with `REPLAY_LOCAL_JOBS=fallback`.
 
 Renders and exports run below the live work: their threads and the RIFE helper at nice 10 and I/O priority
 best-effort 7. While a channel plays a clip or a playlist, `REPLAY_JOBS_ON_AIR` holds them back (default

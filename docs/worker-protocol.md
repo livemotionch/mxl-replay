@@ -170,4 +170,4 @@ A client therefore reads records until the connection closes:
   offers no formats.
 - **Writing the manifest while sources arrive.** The worker waits for every source, which the plan allows.
 - **The GPU's memory** in the status.
-- **The replay side:** `WorkerClient`, `RemoteRenderer`, `REPLAY_WORKERS` and the rest. Another agent builds these.
+- **The replay side** is built (IMPLEMENTATION_PLAN.md deviation 68): `src/ops/httpclient`, `src/ops/workerclient`, `src/app/workers` and `src/app/remoterender`, for renders. Remote exports are not.

@@ -291,7 +291,7 @@ std::vector<std::string> configKeys()
 {
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
-        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
+        "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
@@ -706,6 +706,28 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         throw ConfigError("REPLAY_JOBS_ON_AIR must be run, throttle or pause");
     }
     cfg.renderMaxFps = parseDouble("REPLAY_RENDER_MAX_FPS", take(values, "REPLAY_RENDER_MAX_FPS", "4"), 0, 1000);
+    if (std::string problem; !parseWorkerList(take(values, "REPLAY_WORKERS", ""), cfg.workers, problem))
+    {
+        throw ConfigError(problem);
+    }
+    // The token is never part of an error message.
+    cfg.workerToken = take(values, "REPLAY_WORKER_TOKEN", "");
+    if (cfg.workerToken.find_first_of(" \t\r\n,") != std::string::npos ||
+        std::any_of(cfg.workerToken.begin(), cfg.workerToken.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+    {
+        throw ConfigError("REPLAY_WORKER_TOKEN must not contain spaces, commas or control characters");
+    }
+    if (!cfg.workers.empty() && cfg.workerToken.empty())
+    {
+        throw ConfigError("REPLAY_WORKER_TOKEN is required with REPLAY_WORKERS");
+    }
+    bool localJobsOk = false;
+    cfg.localJobs = parseLocalJobs(lower(take(values, "REPLAY_LOCAL_JOBS", "fallback")), &localJobsOk);
+    if (!localJobsOk)
+    {
+        throw ConfigError("REPLAY_LOCAL_JOBS must be fallback or never");
+    }
+    cfg.workerMaxMbps = parseDouble("REPLAY_WORKER_MAX_MBPS", take(values, "REPLAY_WORKER_MAX_MBPS", "0"), 0, 1000000);
     bool presetOk = false;
     cfg.preset = parsePreset(lower(take(values, "REPLAY_INTERP_PRESET", "balanced")), &presetOk);
     if (!presetOk)
@@ -1008,6 +1030,18 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_RENDER_ENGINES=" << (config.offerNvof ? "all" : "rife") << "\n";
     out << "REPLAY_JOBS_ON_AIR=" << jobsOnAirName(config.jobsOnAir) << "\n";
     out << "REPLAY_RENDER_MAX_FPS=" << config.renderMaxFps << "\n";
+    // REPLAY_WORKER_TOKEN is a secret: never exported.
+    if (!config.workers.empty())
+    {
+        std::string list;
+        for (auto const& endpoint : config.workers)
+        {
+            list += (list.empty() ? "" : ",") + endpoint.name + "=" + endpoint.url;
+        }
+        out << "REPLAY_WORKERS=" << list << "\n";
+    }
+    out << "REPLAY_LOCAL_JOBS=" << localJobsName(config.localJobs) << "\n";
+    out << "REPLAY_WORKER_MAX_MBPS=" << config.workerMaxMbps << "\n";
     out << "REPLAY_PREVIEW_ENCODER=" << config.previewEncoder << "\n";
     if (!config.rifeModel.empty())
     {

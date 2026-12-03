@@ -1,4 +1,5 @@
 #include "app/engine.hpp"
+#include "app/remoterender.hpp"
 
 #include "version.hpp"
 
@@ -315,6 +316,22 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
     loadRoutes();
+    if (!config_.workers.empty())
+    {
+        // Render and export workers (REPLAY_WORKERS): their health from here on. Without any, nothing of this runs.
+        WorkerPool::Options workers;
+        workers.workers = config_.workers;
+        workers.token = config_.workerToken;
+        workers.maxUploadBytesPerSecond = config_.workerMaxMbps * 1e6 / 8;
+        workers_ = std::make_unique<WorkerPool>(std::move(workers), metrics_);
+        workers_->start();
+        std::string names;
+        for (auto const& endpoint : config_.workers)
+        {
+            names += (names.empty() ? "" : ",") + endpoint.name + "=" + endpoint.url;
+        }
+        logInfo("workers", {{"workers", names}, {"local_jobs", localJobsName(config_.localJobs)}, {"max_mbps", std::to_string(config_.workerMaxMbps)}});
+    }
     gpu_ = gpuPictures(config_);
     auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     if (config_.odirect)
@@ -404,6 +421,10 @@ Engine::~Engine()
 {
     stopRenders();
     stopExports();
+    if (workers_)
+    {
+        workers_->stop();
+    }
 }
 
 void Engine::setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer)
@@ -3946,6 +3967,10 @@ std::string Engine::exportConfigJson() const
     bool first = true;
     for (auto const& [key, value] : effective_)
     {
+        if (key == "REPLAY_WORKER_TOKEN")
+        {
+            continue; // a secret: write-only (docs/plans/remote-workers.md §6.4)
+        }
         if (!first)
         {
             out << ',';
@@ -4035,7 +4060,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
             "PREVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT",
-            "TSL_TCP_PORT"};
+            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};
@@ -5023,7 +5048,8 @@ std::string Engine::statusJson() const
         out << (op.index > 1 ? "," : "");
         writeOperator(out, op);
     }
-    out << "],\"preview\":" << previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{}) << '}';
+    out << "],\"preview\":" << previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{})
+        << ",\"workers\":" << workersJson() << ",\"local_jobs\":" << jsonString(localJobsName(config_.localJobs)) << '}';
     return out.str();
 }
 // ------------------------------------------------------------------------------------------- render ahead
@@ -5053,6 +5079,14 @@ struct Engine::RenderJob
     bool childStopped = false;
     // Held back by the on-air policy ("on_air") or not (empty); guarded by renderMutex_.
     std::string held;
+    // Where it was asked to run: auto, local or a worker's name.
+    std::string requestedWhere = "auto";
+    // Where it runs: "local", a worker's name, or empty while queued; `worker` the worker's name or empty. Guarded by
+    // renderMutex_.
+    std::string where;
+    std::string worker;
+    // queued, sending, rendering, done, failed, cancelled; guarded by renderMutex_.
+    std::string phase = "queued";
 };
 
 namespace
@@ -5206,17 +5240,63 @@ void Engine::removeUnfinishedRenders()
     }
 }
 
+bool Engine::localRifePossible() const
+{
+    std::error_code ec;
+    return gpuPictures(config_) && std::filesystem::exists(kRifeHelper, ec) && std::filesystem::exists(rifeModelPath(config_), ec);
+}
+
+std::string Engine::workersJson() const
+{
+    return workers_ ? workers_->json() : std::string("[]");
+}
+
+bool Engine::validWhere(std::string const& where) const
+{
+    return where == "auto" || where == "local" || (workers_ && workers_->has(where));
+}
+
+void Engine::pollWorkers()
+{
+    if (workers_)
+    {
+        workers_->pollNow();
+    }
+}
+
+std::vector<StoredFrame> Engine::storedFrames(int camera, std::uint64_t fromNs, std::uint64_t toNs) const
+{
+    std::vector<StoredFrame> out;
+    auto const* ring = ringOf(camera);
+    if (ring == nullptr)
+    {
+        return out;
+    }
+    auto found = ring->findAtOrBefore(fromNs);
+    if (!found || found->taiNs < fromNs)
+    {
+        found = ring->findAfter(fromNs > 0 ? fromNs - 1 : 0);
+    }
+    while (found && found->taiNs <= toNs)
+    {
+        auto const tai = found->taiNs;
+        out.push_back(std::move(*found));
+        found = ring->findAfter(tai);
+    }
+    return out;
+}
+
 std::vector<std::string> Engine::renderEngines() const
 {
     std::vector<std::string> engines;
+    // RIFE renders run on a worker too (docs/plans/remote-workers.md): offered when one is configured.
+    if (localRifePossible() || workers_)
+    {
+        engines.emplace_back("rife");
+    }
     if (!gpuPictures(config_))
     {
         return engines;
-    }
-    std::error_code ec;
-    if (std::filesystem::exists(kRifeHelper, ec) && std::filesystem::exists(rifeModelPath(config_), ec))
-    {
-        engines.emplace_back("rife");
     }
     // NVOF and DIS renders are kept for comparison only (REPLAY_RENDER_ENGINES=all): next to RIFE their pictures
     // were not worth the render on the A4000 test (DIS soft and wrong at edges, NVOF no better).
@@ -5251,7 +5331,24 @@ std::string Engine::startRender(RenderRequest const& request, std::string& error
         error = "speed must be 0.05 to 1";
         return {};
     }
+    auto const where = request.where.empty() ? std::string("auto") : request.where;
+    if (!validWhere(where))
+    {
+        error = "unknown worker " + where + " (where is auto, local or a worker's name)";
+        return {};
+    }
+    if (request.engine != "rife" && where != "auto" && where != "local")
+    {
+        error = "only rife renders run on a worker";
+        return {};
+    }
+    if (request.engine == "rife" && where == "local" && !localRifePossible())
+    {
+        error = "this server cannot render rife itself (no RIFE helper, model or GPU)";
+        return {};
+    }
     auto job = std::make_shared<RenderJob>();
+    job->requestedWhere = where;
     {
         std::lock_guard lock{mutex_};
         auto const clip = catalog_.clip(request.clipId);
@@ -5300,6 +5397,7 @@ bool Engine::cancelRender(std::string const& id)
         return false;
     }
     (*it)->cancelled.store(true);
+    (*it)->phase = "cancelled";
     if ((*it)->child > 0)
     {
         // A helper the on-air policy stopped takes the SIGTERM only once it runs again.
@@ -5329,7 +5427,9 @@ std::string Engine::renderJobJson(RenderJob const& job)
         << ",\"state\":" << jsonString(job.state) << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone
         << ",\"frames_total\":" << job.framesTotal << ",\"result_clip_id\":" << (job.resultClipId.empty() ? "null" : jsonString(job.resultClipId))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
-        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held)) << '}';
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held))
+        << ",\"where\":" << (job.where.empty() ? "null" : jsonString(job.where)) << ",\"worker\":" << (job.worker.empty() ? "null" : jsonString(job.worker))
+        << ",\"phase\":" << jsonString(job.phase) << '}';
     return out.str();
 }
 
@@ -5406,8 +5506,64 @@ void Engine::renderLoop()
                     break;
                 }
             }
-            job->state = "running";
+        }
+        // Where it runs (docs/plans/remote-workers.md §3). Without workers: here, as always. A job that must wait for a
+        // worker (REPLAY_LOCAL_JOBS=never) stays queued and asks again every second; the jobs behind it wait too,
+        // since the library takes one appending render at a time.
+        JobRoute route;
+        bool waited = false;
+        while (true)
+        {
+            route = routeRender(*job);
+            if (route.kind != JobRoute::Kind::Wait)
+            {
+                break;
+            }
+            if (!waited)
+            {
+                waited = true;
+                logInfo("render_waits_for_worker", {{"id", job->id}, {"reason", route.reason}});
+            }
+            std::unique_lock lock{renderMutex_};
+            renderCv_.wait_for(lock, std::chrono::seconds(1), [&] { return renderStop_ || job->cancelled.load(); });
+            if (renderStop_)
+            {
+                return;
+            }
+            if (job->cancelled.load())
+            {
+                break;
+            }
+        }
+        {
+            std::lock_guard lock{renderMutex_};
             job->started = std::chrono::steady_clock::now();
+            if (job->cancelled.load())
+            {
+                job->state = "cancelled";
+                job->phase = "cancelled";
+                job->finished = job->started;
+                continue;
+            }
+            if (route.kind == JobRoute::Kind::Fail)
+            {
+                job->state = "failed";
+                job->phase = "failed";
+                job->error = route.reason;
+                job->finished = job->started;
+                logWarn("render_failed", {{"id", job->id}, {"error", route.reason}});
+                continue;
+            }
+            job->state = "running";
+            job->where = route.kind == JobRoute::Kind::Remote ? route.worker : std::string("local");
+            job->worker = route.kind == JobRoute::Kind::Remote ? route.worker : std::string{};
+            job->phase = route.kind == JobRoute::Kind::Remote ? "sending" : "rendering";
+        }
+        if (route.kind == JobRoute::Kind::Local && workers_ && !route.reason.empty())
+        {
+            // A worker was wanted but none could take it: here instead (REPLAY_LOCAL_JOBS=fallback).
+            metrics_.inc("worker_fallbacks_total", {{"kind", "render"}});
+            logInfo("render_runs_here", {{"id", job->id}, {"reason", route.reason}});
         }
         std::string error;
         bool const ok = runRender(*job, error);
@@ -5415,6 +5571,7 @@ void Engine::renderLoop()
             std::lock_guard lock{renderMutex_};
             job->finished = std::chrono::steady_clock::now();
             job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+            job->phase = job->state;
             job->held.clear();
             job->error = ok ? std::string{} : error;
         }
@@ -5428,6 +5585,16 @@ void Engine::renderLoop()
             logWarn("render_failed", {{"id", job->id}, {"error", error}});
         }
     }
+}
+
+JobRoute Engine::routeRender(RenderJob const& job, std::vector<std::string> const& exclude) const
+{
+    if (!workers_ || job.engine != "rife")
+    {
+        // As without workers: here (DIS and NVOF renders always).
+        return JobRoute{};
+    }
+    return routeJob(job.requestedWhere, workers_->health(), config_.localJobs, localRifePossible(), exclude);
 }
 
 bool Engine::runRender(RenderJob& job, std::string& error)
@@ -5591,211 +5758,370 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     auto addHeld = [&](double seconds) { metrics_.inc("jobs_held_seconds_total", {{"kind", "render"}}, seconds); };
     if (job.engine == "rife")
     {
-        // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them in order.
-        auto const dir = config_.storageDir + "/render-tmp/" + job.id;
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
-        std::filesystem::create_directories(dir, ec);
-        if (ec)
-        {
-            return fail("cannot create " + dir);
-        }
-        struct Cleanup
-        {
-            std::string dir;
-            ~Cleanup()
-            {
-                std::error_code ignored;
-                std::filesystem::remove_all(dir, ignored);
-            }
-        } cleanup{dir};
-        auto const sourcePath = [&](std::uint64_t tai) { return dir + "/s" + std::to_string(tai) + ".pic"; };
-        for (auto const& [tai, frame] : frames)
-        {
-            std::ofstream out(sourcePath(tai), std::ios::binary);
-            out.write(reinterpret_cast<char const*>(frame.jpeg.data()), static_cast<std::streamsize>(frame.jpeg.size()));
-        }
-        // For each pick: its place among the in-betweens (-1: a stored frame as it is).
+        // For each pick: its place among the in-betweens (-1: a stored frame as it is). The in-betweens are made here
+        // (the RIFE helper) or on a worker (docs/plans/remote-workers.md §6.2), in this order either way.
         std::vector<int> order(picks.size(), -1);
         int interpolated = 0;
+        for (std::size_t i = 0; i < picks.size(); ++i)
         {
-            std::ofstream manifest(dir + "/manifest.txt");
-            for (std::size_t i = 0; i < picks.size(); ++i)
+            if (picks[i].phase > 0.f)
             {
-                if (picks[i].phase > 0.f)
-                {
-                    manifest << sourcePath(picks[i].a) << ' ' << sourcePath(picks[i].b) << ' ' << picks[i].phase << ' ' << dir << "/o" << i << ".pic\n";
-                    order[i] = interpolated++;
-                }
+                order[i] = interpolated++;
             }
         }
-        // Everything ready (stored frames, and in-betweens the helper finished: `done` of them) into the library, in order.
-        auto pushReady = [&](int done) {
-            while (pushed < picks.size())
+        // The next in-between the library needs: the render head.
+        auto headIndex = [&] {
+            for (auto i = pushed; i < picks.size(); ++i)
             {
-                auto const i = pushed;
-                if (order[i] < 0)
+                if (order[i] >= 0)
                 {
-                    if (!push(frames[picks[i].a].jpeg))
-                    {
-                        return false;
-                    }
-                    continue;
+                    return order[i];
                 }
-                if (order[i] >= done)
-                {
-                    return true;
-                }
-                std::ifstream in(dir + "/o" + std::to_string(i) + ".pic", std::ios::binary);
-                std::vector<std::uint8_t> picture((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-                if (picture.empty() || !push(std::move(picture)))
+            }
+            return interpolated;
+        };
+        // The stored frames up to the next in-between.
+        auto pushStored = [&] {
+            while (pushed < picks.size() && order[pushed] < 0)
+            {
+                if (!push(frames[picks[pushed].a].jpeg))
                 {
                     return false;
                 }
             }
             return true;
         };
-        if (!pushReady(0))
-        {
-            return fail("the rendered clip could not be stored");
-        }
-        if (interpolated > 0)
-        {
-            int pipeFd[2];
-            if (::pipe(pipeFd) != 0)
+        // The in-betweens from `startIndex` on, here: the stored pictures to a scratch directory, a manifest, the
+        // helper. False after fail().
+        auto runLocalRife = [&](int startIndex) -> bool {
+            // The stored pictures to a scratch directory, a manifest of the in-betweens, the helper renders them in order.
+            auto const dir = config_.storageDir + "/render-tmp/" + job.id;
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+            std::filesystem::create_directories(dir, ec);
+            if (ec)
             {
-                return fail("pipe failed");
+                return fail("cannot create " + dir);
             }
-            auto const model = rifeModelPath(config_);
-            auto const manifestPath = dir + "/manifest.txt";
-            auto const qualityText = std::to_string(quality);
-            pid_t const pid = ::fork();
-            if (pid == 0)
+            struct Cleanup
             {
-                lowerChildPriority();
-                ::dup2(pipeFd[1], STDOUT_FILENO);
-                ::close(pipeFd[0]);
-                ::close(pipeFd[1]);
-                ::execl(kRifeHelper, kRifeHelper, "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", qualityText.c_str(),
-                    static_cast<char*>(nullptr));
-                ::_exit(127);
+                std::string dir;
+                ~Cleanup()
+                {
+                    std::error_code ignored;
+                    std::filesystem::remove_all(dir, ignored);
+                }
+            } cleanup{dir};
+            auto const sourcePath = [&](std::uint64_t tai) { return dir + "/s" + std::to_string(tai) + ".pic"; };
+            for (auto const& [tai, frame] : frames)
+            {
+                std::ofstream out(sourcePath(tai), std::ios::binary);
+                out.write(reinterpret_cast<char const*>(frame.jpeg.data()), static_cast<std::streamsize>(frame.jpeg.size()));
             }
-            ::close(pipeFd[1]);
-            if (pid < 0)
+            // The in-betweens from `startIndex` on (all of them, or the rest after a worker gave up).
+            int remaining = 0;
             {
-                ::close(pipeFd[0]);
-                return fail("fork failed");
-            }
-            {
-                std::lock_guard lock{renderMutex_};
-                job.child = pid;
-            }
-            // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
-            // frames up to the next one), so the clip plays up to there. The on-air policy stops the helper (SIGSTOP)
-            // while it must wait, and lets it go on (SIGCONT) when it may: paused while a channel plays, or throttled
-            // as long as the pictures stored run ahead of REPLAY_RENDER_MAX_FPS.
-            auto stopChild = [&](bool stop) {
-                std::lock_guard lock{renderMutex_};
-                if (job.child <= 0 || job.childStopped == stop || (stop && job.cancelled.load()))
+                std::ofstream manifest(dir + "/manifest.txt");
+                for (std::size_t i = 0; i < picks.size(); ++i)
                 {
-                    return;
-                }
-                ::kill(job.child, stop ? SIGSTOP : SIGCONT);
-                job.childStopped = stop;
-            };
-            auto childStopped = [&] {
-                std::lock_guard lock{renderMutex_};
-                return job.childStopped;
-            };
-            std::string buffer;
-            char chunk[256];
-            bool stored = true;
-            JobClock::time_point resumeAt{};
-            auto lastTick = JobClock::now();
-            while (true)
-            {
-                auto const now = JobClock::now();
-                if (childStopped())
-                {
-                    addHeld(std::chrono::duration<double>(now - lastTick).count());
-                }
-                lastTick = now;
-                auto const hold = holdWatch.at(now);
-                if (hold != JobHold::Throttle)
-                {
-                    pacer.reset();
-                    resumeAt = {};
-                }
-                setHeld(hold != JobHold::None);
-                stopChild(hold == JobHold::Pause || (hold == JobHold::Throttle && now < resumeAt));
-                auto timeout = std::chrono::milliseconds(100);
-                if (hold == JobHold::Throttle && now < resumeAt)
-                {
-                    timeout = std::min(timeout, std::chrono::ceil<std::chrono::milliseconds>(resumeAt - now));
-                }
-                pollfd watched{pipeFd[0], POLLIN, 0};
-                int const ready = ::poll(&watched, 1, static_cast<int>(std::max<std::int64_t>(1, timeout.count())));
-                if (ready < 0 && errno != EINTR)
-                {
-                    break;
-                }
-                if (ready <= 0)
-                {
-                    continue;
-                }
-                ssize_t const got = ::read(pipeFd[0], chunk, sizeof(chunk));
-                if (got < 0 && errno == EINTR)
-                {
-                    continue;
-                }
-                if (got <= 0)
-                {
-                    break;
-                }
-                buffer.append(chunk, static_cast<std::size_t>(got));
-                std::size_t nl = 0;
-                while ((nl = buffer.find('\n')) != std::string::npos)
-                {
-                    std::istringstream line(buffer.substr(0, nl));
-                    buffer.erase(0, nl + 1);
-                    std::string word;
-                    int done = 0;
-                    if (line >> word >> done && word == "progress" && stored)
+                    if (order[i] >= startIndex)
                     {
-                        auto const before = pushed;
-                        stored = pushReady(done);
-                        if (hold == JobHold::Throttle)
+                        manifest << sourcePath(picks[i].a) << ' ' << sourcePath(picks[i].b) << ' ' << picks[i].phase << ' ' << dir << "/o" << i << ".pic\n";
+                        ++remaining;
+                    }
+                }
+            }
+            // Everything ready (stored frames, and in-betweens the helper finished: `done` of them after `startIndex`) into
+            // the library, in order.
+            auto pushReady = [&](int doneSince) {
+                int const done = startIndex + doneSince;
+                while (pushed < picks.size())
+                {
+                    auto const i = pushed;
+                    if (order[i] < 0)
+                    {
+                        if (!push(frames[picks[i].a].jpeg))
                         {
-                            // Each picture stored takes its slot of the pace; the helper waits until the last one's.
-                            auto const at = JobClock::now();
-                            for (auto k = before; k < pushed; ++k)
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (order[i] >= done)
+                    {
+                        return true;
+                    }
+                    std::ifstream in(dir + "/o" + std::to_string(i) + ".pic", std::ios::binary);
+                    std::vector<std::uint8_t> picture((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    if (picture.empty() || !push(std::move(picture)))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!pushReady(0))
+            {
+                return fail("the rendered clip could not be stored");
+            }
+            if (remaining > 0)
+            {
+                int pipeFd[2];
+                if (::pipe(pipeFd) != 0)
+                {
+                    return fail("pipe failed");
+                }
+                auto const model = rifeModelPath(config_);
+                auto const manifestPath = dir + "/manifest.txt";
+                auto const qualityText = std::to_string(quality);
+                pid_t const pid = ::fork();
+                if (pid == 0)
+                {
+                    lowerChildPriority();
+                    ::dup2(pipeFd[1], STDOUT_FILENO);
+                    ::close(pipeFd[0]);
+                    ::close(pipeFd[1]);
+                    ::execl(kRifeHelper, kRifeHelper, "--model", model.c_str(), "--manifest", manifestPath.c_str(), "--quality", qualityText.c_str(),
+                        static_cast<char*>(nullptr));
+                    ::_exit(127);
+                }
+                ::close(pipeFd[1]);
+                if (pid < 0)
+                {
+                    ::close(pipeFd[0]);
+                    return fail("fork failed");
+                }
+                {
+                    std::lock_guard lock{renderMutex_};
+                    job.child = pid;
+                }
+                // "progress <done> <total>" lines: each finished in-between goes into the library at once (with the stored
+                // frames up to the next one), so the clip plays up to there. The on-air policy stops the helper (SIGSTOP)
+                // while it must wait, and lets it go on (SIGCONT) when it may: paused while a channel plays, or throttled
+                // as long as the pictures stored run ahead of REPLAY_RENDER_MAX_FPS.
+                auto stopChild = [&](bool stop) {
+                    std::lock_guard lock{renderMutex_};
+                    if (job.child <= 0 || job.childStopped == stop || (stop && job.cancelled.load()))
+                    {
+                        return;
+                    }
+                    ::kill(job.child, stop ? SIGSTOP : SIGCONT);
+                    job.childStopped = stop;
+                };
+                auto childStopped = [&] {
+                    std::lock_guard lock{renderMutex_};
+                    return job.childStopped;
+                };
+                std::string buffer;
+                char chunk[256];
+                bool stored = true;
+                JobClock::time_point resumeAt{};
+                auto lastTick = JobClock::now();
+                while (true)
+                {
+                    auto const now = JobClock::now();
+                    if (childStopped())
+                    {
+                        addHeld(std::chrono::duration<double>(now - lastTick).count());
+                    }
+                    lastTick = now;
+                    auto const hold = holdWatch.at(now);
+                    if (hold != JobHold::Throttle)
+                    {
+                        pacer.reset();
+                        resumeAt = {};
+                    }
+                    setHeld(hold != JobHold::None);
+                    stopChild(hold == JobHold::Pause || (hold == JobHold::Throttle && now < resumeAt));
+                    auto timeout = std::chrono::milliseconds(100);
+                    if (hold == JobHold::Throttle && now < resumeAt)
+                    {
+                        timeout = std::min(timeout, std::chrono::ceil<std::chrono::milliseconds>(resumeAt - now));
+                    }
+                    pollfd watched{pipeFd[0], POLLIN, 0};
+                    int const ready = ::poll(&watched, 1, static_cast<int>(std::max<std::int64_t>(1, timeout.count())));
+                    if (ready < 0 && errno != EINTR)
+                    {
+                        break;
+                    }
+                    if (ready <= 0)
+                    {
+                        continue;
+                    }
+                    ssize_t const got = ::read(pipeFd[0], chunk, sizeof(chunk));
+                    if (got < 0 && errno == EINTR)
+                    {
+                        continue;
+                    }
+                    if (got <= 0)
+                    {
+                        break;
+                    }
+                    buffer.append(chunk, static_cast<std::size_t>(got));
+                    std::size_t nl = 0;
+                    while ((nl = buffer.find('\n')) != std::string::npos)
+                    {
+                        std::istringstream line(buffer.substr(0, nl));
+                        buffer.erase(0, nl + 1);
+                        std::string word;
+                        int done = 0;
+                        if (line >> word >> done && word == "progress" && stored)
+                        {
+                            auto const before = pushed;
+                            stored = pushReady(done);
+                            if (hold == JobHold::Throttle)
                             {
-                                resumeAt = at + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(at))));
+                                // Each picture stored takes its slot of the pace; the helper waits until the last one's.
+                                auto const at = JobClock::now();
+                                for (auto k = before; k < pushed; ++k)
+                                {
+                                    resumeAt = at + std::chrono::duration_cast<JobClock::duration>(std::chrono::duration<double>(pacer.next(clockSeconds(at))));
+                                }
                             }
                         }
                     }
                 }
+                stopChild(false);
+                ::close(pipeFd[0]);
+                int status = 0;
+                ::waitpid(pid, &status, 0);
+                {
+                    std::lock_guard lock{renderMutex_};
+                    job.child = 0;
+                }
+                if (job.cancelled.load())
+                {
+                    return fail("cancelled");
+                }
+                if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                {
+                    return fail("the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)");
+                }
+                if (!stored || !pushReady(remaining))
+                {
+                    return fail("the rendered clip could not be stored");
+                }
             }
-            stopChild(false);
-            ::close(pipeFd[0]);
-            int status = 0;
-            ::waitpid(pid, &status, 0);
+            return true;
+        };
+        auto setWhere = [&](std::string const& worker, char const* phase) {
+            std::lock_guard lock{renderMutex_};
+            job.where = worker.empty() ? std::string("local") : worker;
+            job.worker = worker;
+            job.phase = phase;
+        };
+        // On a worker while one is there (§6.3): after its retries run out, the next healthy worker, else here from the
+        // render head (REPLAY_LOCAL_JOBS=fallback), else the render fails.
+        std::string worker;
+        {
+            std::lock_guard lock{renderMutex_};
+            worker = job.worker;
+        }
+        std::vector<std::string> givenUp;
+        while (!worker.empty())
+        {
+            auto client = workers_ ? workers_->client(worker) : nullptr;
+            if (!client)
             {
+                return fail("unknown worker " + worker);
+            }
+            RemoteRenderTask task;
+            task.key = ids_.node + "." + job.id;
+            task.spec.engine = "rife";
+            // The helper writes JPEG at REPLAY_JPEG_QUALITY here; the worker's the same.
+            task.spec.codec = "jpeg";
+            task.spec.quality = quality;
+            task.spec.width = config_.format.width;
+            task.spec.height = config_.format.height;
+            auto const sourceKey = [&](std::uint64_t tai) { return std::to_string(clip.camera) + ":" + std::to_string(tai); };
+            for (std::size_t i = 0; i < picks.size(); ++i)
+            {
+                if (order[i] >= 0)
+                {
+                    task.spec.items.push_back(worker::RenderItem{order[i], sourceKey(picks[i].a), sourceKey(picks[i].b), static_cast<double>(picks[i].phase)});
+                }
+            }
+            task.spec.startIndex = headIndex();
+            task.source = [&](std::string const& key, std::vector<std::uint8_t>& picture) {
+                auto const colon = key.find(':');
+                if (colon == std::string::npos)
+                {
+                    return false;
+                }
+                auto const it = frames.find(std::strtoull(key.c_str() + colon + 1, nullptr, 10));
+                if (it == frames.end())
+                {
+                    return false;
+                }
+                picture = it->second.jpeg;
+                return true;
+            };
+            task.result = [&](std::int64_t index, std::vector<std::uint8_t>&& picture) {
+                if (!pushStored() || pushed >= picks.size() || order[pushed] != index || picture.empty())
+                {
+                    return false;
+                }
+                return push(std::move(picture));
+            };
+            task.phase = [&](char const* phase) {
                 std::lock_guard lock{renderMutex_};
-                job.child = 0;
-            }
-            if (job.cancelled.load())
-            {
-                return fail("cancelled");
-            }
-            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-            {
-                return fail("the RIFE helper failed (exit " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + "; see the replay log)");
-            }
-            if (!stored || !pushReady(interpolated))
+                job.phase = phase;
+            };
+            task.cancel = &job.cancelled;
+            task.backoffMs = workerBackoffMs_;
+            if (!pushStored())
             {
                 return fail("the rendered clip could not be stored");
             }
+            logInfo("render_on_worker", {{"id", job.id}, {"worker", worker}, {"job", task.key}, {"start_index", std::to_string(task.spec.startIndex)},
+                                            {"items", std::to_string(task.spec.items.size())}});
+            auto const outcome = runRemoteRender(*client, task);
+            metrics_.inc("worker_jobs_total", {{"worker", worker}, {"kind", "render"}, {"result", remoteOutcomeName(outcome.kind)}});
+            if (outcome.kind == RemoteRenderOutcome::Kind::Done)
+            {
+                break;
+            }
+            if (outcome.kind == RemoteRenderOutcome::Kind::Cancelled || job.cancelled.load())
+            {
+                return fail("cancelled");
+            }
+            if (outcome.kind == RemoteRenderOutcome::Kind::Failed)
+            {
+                return fail(outcome.error);
+            }
+            // Unavailable: elsewhere from the render head.
+            logWarn("render_worker_lost", {{"id", job.id}, {"worker", worker}, {"error", outcome.error}, {"head", std::to_string(headIndex())}});
+            workers_->markUnreachable(worker, outcome.error);
+            givenUp.push_back(worker);
+            auto route = routeJob("auto", workers_->health(), config_.localJobs, localRifePossible(), givenUp);
+            if (route.kind == JobRoute::Kind::Remote || route.kind == JobRoute::Kind::Local)
+            {
+                metrics_.inc("worker_fallbacks_total", {{"kind", "render"}});
+            }
+            if (route.kind == JobRoute::Kind::Remote)
+            {
+                worker = route.worker;
+                setWhere(worker, "sending");
+                continue;
+            }
+            if (route.kind == JobRoute::Kind::Local)
+            {
+                worker.clear();
+                setWhere({}, "rendering");
+                break;
+            }
+            return fail(outcome.error + (config_.localJobs == LocalJobs::Never ? "; no other worker, and REPLAY_LOCAL_JOBS=never" : "; no other worker can take it"));
+        }
+        if (worker.empty())
+        {
+            // Here: all of it, or the rest from the render head after a worker gave up.
+            if (!runLocalRife(headIndex()))
+            {
+                return false;
+            }
+        }
+        if (!pushStored())
+        {
+            return fail("the rendered clip could not be stored");
         }
     }
     else
@@ -5894,6 +6220,11 @@ struct Engine::ExportJob
     std::atomic<bool> cancelled{false};
     // Held back by the on-air policy ("on_air") or not (empty); guarded by exportMutex_.
     std::string held;
+    // As a render's (docs/plans/remote-workers.md §5.1): exports run here for now, so `where` is "local" once it
+    // runs (empty while queued) and `worker` stays empty. phase: queued, encoding, done, failed, cancelled.
+    std::string where;
+    std::string worker;
+    std::string phase = "queued";
 };
 
 namespace
@@ -5942,7 +6273,9 @@ std::string Engine::exportJobJson(ExportJob const& job)
         << (job.state == "done" ? jsonString(exportFileName(job.clipName, job.speed, job.format)) : std::string("null"))
         << ",\"download\":" << (job.state == "done" ? jsonString("/api/v1/exports/" + job.id + "/file") : std::string("null"))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
-        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held)) << '}';
+        << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held))
+        << ",\"where\":" << (job.where.empty() ? "null" : jsonString(job.where)) << ",\"worker\":" << (job.worker.empty() ? "null" : jsonString(job.worker))
+        << ",\"phase\":" << jsonString(job.phase) << '}';
     return out.str();
 }
 
@@ -5996,6 +6329,9 @@ void Engine::loadExportArchive()
             continue;
         }
         job->state = "done";
+        job->phase = "done";
+        job->where = "local";
+        job->worker = str("worker");
         exportSerial_ = std::max<std::uint64_t>(exportSerial_, std::strtoull(job->id.c_str() + std::min<std::size_t>(7, job->id.size()), nullptr, 10) + 1);
         found.push_back(job);
     }
@@ -6003,8 +6339,13 @@ void Engine::loadExportArchive()
     exportJobs_.insert(exportJobs_.end(), found.begin(), found.end());
 }
 
-std::string Engine::startExport(std::string const& clipId, std::string const& format, double speed, std::string& error)
+std::string Engine::startExport(std::string const& clipId, std::string const& format, double speed, std::string& error, std::string const& where)
 {
+    if (!validWhere(where.empty() ? std::string("auto") : where))
+    {
+        error = "unknown worker " + where + " (where is auto, local or a worker's name)";
+        return {};
+    }
     bool ok = false;
     auto const kind = parseExportFormat(format, &ok);
     if (!ok)
@@ -6099,6 +6440,10 @@ bool Engine::deleteExport(std::string const& id)
         return false;
     }
     (*it)->cancelled.store(true);
+    if ((*it)->state == "queued" || (*it)->state == "running")
+    {
+        (*it)->phase = "cancelled";
+    }
     if ((*it)->state == "done" || (*it)->state == "failed")
     {
         std::error_code ec;
@@ -6151,6 +6496,8 @@ void Engine::exportLoop()
                 }
             }
             job->state = "running";
+            job->where = "local";
+            job->phase = "encoding";
             job->started = std::chrono::steady_clock::now();
         }
         std::string error;
@@ -6158,6 +6505,7 @@ void Engine::exportLoop()
         std::lock_guard lock{exportMutex_};
         job->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - job->started).count();
         job->state = job->cancelled.load() ? "cancelled" : ok ? "done" : "failed";
+        job->phase = job->state;
         job->held.clear();
         job->error = ok ? std::string{} : error;
         if (ok)

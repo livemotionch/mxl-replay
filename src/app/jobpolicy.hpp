@@ -74,4 +74,78 @@ private:
 void lowerJobPriority(char const* what);
 // The same for the calling process right after fork(), before exec: async-signal-safe, failures ignored.
 void lowerChildPriority() noexcept;
+
+// ------------------------------------------------------------------------------- render and export workers
+// docs/plans/remote-workers.md §3 and §6.3, docs/worker-protocol.md.
+
+// REPLAY_LOCAL_JOBS: whether a job runs here when no worker can take it.
+enum class LocalJobs
+{
+    Fallback, // run it here (the default)
+    Never     // keep it queued; a render cut off on its worker fails
+};
+[[nodiscard]] char const* localJobsName(LocalJobs mode);
+[[nodiscard]] LocalJobs parseLocalJobs(std::string const& text, bool* ok = nullptr);
+
+// One entry of REPLAY_WORKERS (`name=url`).
+struct WorkerEndpoint
+{
+    std::string name;
+    std::string url;
+    bool operator==(WorkerEndpoint const&) const = default;
+};
+// "name=url,name=url" (empty: none). A name is 1–64 of A–Z a–z 0–9 _ -, unique, not "auto" or "local"; a URL is
+// http://host[:port][/path]. False and `error` otherwise.
+[[nodiscard]] bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
+
+// What the replay knows of one worker from its health poll.
+struct WorkerHealth
+{
+    std::string name;
+    std::string url;
+    // ok, busy (no free render slot), unreachable (3 failed polls, or never answered), unauthorized (401),
+    // incompatible (protocol major mismatch, or no rife).
+    std::string state = "unreachable";
+    bool polled = false;     // at least one poll finished
+    std::string protocol;    // empty: unknown
+    std::string version;
+    std::string gpu;         // empty: none or unknown
+    int queueRenders = 0;
+    int queueExports = 0;
+    std::uint64_t lastSeenNs = 0; // TAI of the last answer; 0: never
+    std::string error;
+    int failures = 0;        // polls without an answer in a row
+    [[nodiscard]] bool usable() const { return state == "ok" || state == "busy"; }
+};
+
+// The state after one poll. `httpStatus` 0: no answer. `protocol` and `engines`, `slotsFree` from the answer's
+// status (when it is 200). `failures` counts this poll; `previous` is the state before it.
+[[nodiscard]] std::string workerStateAfterPoll(int httpStatus, std::string const& protocol, std::vector<std::string> const& engines, bool accepting,
+    bool slotsFree, int failures, std::string const& previous, bool everAnswered);
+
+// Where a job runs, decided when it leaves the queue.
+struct JobRoute
+{
+    enum class Kind
+    {
+        Local,
+        Remote, // on `worker`
+        Wait,   // stay queued and ask again
+        Fail    // `reason`
+    };
+    Kind kind = Kind::Local;
+    std::string worker;
+    std::string reason;
+};
+
+// `where`: "auto", "local" or a worker's name (checked by the API). `workers`: the configured ones and their health;
+// none configured routes everything here, as without workers. `exclude`: workers this job already gave up on.
+// `localPossible`: the job can run here (a RIFE render needs the helper, the model and a GPU).
+//  - local: here, even with REPLAY_LOCAL_JOBS=never (the operator asked for it).
+//  - a worker's name: that worker while it is usable; unauthorized or incompatible fails; otherwise as auto finds
+//    no worker.
+//  - auto: the usable worker with a free slot first, then the shortest queue, then the order of REPLAY_WORKERS.
+//    None: here with fallback, else wait. A worker not polled yet makes the job wait for its first poll.
+[[nodiscard]] JobRoute routeJob(std::string const& where, std::vector<WorkerHealth> const& workers, LocalJobs localJobs, bool localPossible,
+    std::vector<std::string> const& exclude = {});
 } // namespace replay
