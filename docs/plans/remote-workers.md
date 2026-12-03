@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-Status: agreed design (decisions in §11). Phase 0 built (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks). Phase 1's worker side is built (`mxl-replay-worker`, `src/worker/`, deviation 67; the wire protocol as implemented is in `docs/worker-protocol.md`), and so is the replay's side (`WorkerClient`, remote RIFE renders, `REPLAY_WORKERS`, `GET /api/v1/workers`; deviation 68). Remote exports (phase 2) are not built yet. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
+Status: agreed design (decisions in §11). Phases 0–2 are built in mxl-replay: phase 0 (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks); phase 1, remote RIFE renders, on the worker (`mxl-replay-worker`, `src/worker/`, deviation 67; the wire protocol as implemented is in `docs/worker-protocol.md`) and on the replay (`WorkerClient`, `REPLAY_WORKERS`, `GET /api/v1/workers`; deviation 68); phase 2, remote exports, on the worker (deviation 69) and on the replay (`runRemoteExport`, the download with Range and SHA-256 into the archive, `worker` in the sidecar; deviation 70). The stack and UI (phase 3, `lm-mxl-stack` and `ui-services/replay`) are pending, as is phase 4. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`.
 
 RIFE clip renders and archive exports run in a **worker**: a separate process (its own container) on another
 host or on another GPU of the same host. The replay keeps the library, the catalog, the archive and the

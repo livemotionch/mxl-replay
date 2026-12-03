@@ -1,8 +1,8 @@
 # Worker protocol v1 (as implemented)
 
 `mxl-replay-worker` runs RIFE clip renders and clip exports for one or more replays. The design and its reasons are
-in `docs/plans/remote-workers.md`. This page describes what the worker answers today: phase 1 (renders) and the
-worker side of phase 2 (exports). The code is `src/worker/protocol.{hpp,cpp}` (shared with the replay's client),
+in `docs/plans/remote-workers.md`. This page describes what the worker answers today: phase 1 (renders) and
+phase 2 (exports). The code is `src/worker/protocol.{hpp,cpp}` (shared with the replay's client),
 `src/worker/worker.{hpp,cpp}` and `src/worker/exportjob.{hpp,cpp}`.
 
 ## Running it
@@ -238,6 +238,11 @@ Digest: sha-256=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
 
 - **Writing the manifest while sources arrive.** The worker waits for every source, which the plan allows.
 - **The GPU's memory** in the status.
-- **The replay side** is built (IMPLEMENTATION_PLAN.md deviation 68): `src/ops/httpclient`, `src/ops/workerclient`, `src/app/workers` and `src/app/remoterender`, for renders. Remote exports are not.
-- **`Engine::runExport` on the shared `blendPick`/`blendPictures422`**: it still has its own copy of the rule.
 - **The content-hash cache** (phase 4): an export uploads every picture again.
+- **A replay restart in the middle of a remote job.** The replay's jobs are in memory: the job is lost, the worker
+  cancels it when its lease runs out, or keeps a done export's file until `file_expires_ns`, and nobody fetches it.
+- **The stack and UI** (phase 3): the "Where" choice, the badges and the worker health strip.
+
+The replay's side is built for both kinds (IMPLEMENTATION_PLAN.md deviations 68 and 70): `src/ops/httpclient`,
+`src/ops/workerclient` (with `file`: Range and Digest), `src/app/workers`, `src/app/remoterender` and
+`src/app/remoteexport`. `Engine::runExport` uses the shared `blendPick`/`blendPictures422`.

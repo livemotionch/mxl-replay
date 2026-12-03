@@ -2,8 +2,17 @@
 
 ## Unreleased
 
+- Clip exports on a worker (docs/plans/remote-workers.md, phase 2, the replay's side; IMPLEMENTATION_PLAN.md deviation 70). With `REPLAY_WORKERS` set, `POST /api/v1/clips/{id}/exports` runs where `where` says (`auto` by default) on a worker that lists the format and has export slots, else here as `REPLAY_LOCAL_JOBS` says.
+  - The replay picks each output frame as a local export does and sends each picture once and each frame's audio (or silence); the worker blends, encodes and muxes with the same `REPLAY_JPEG_QUALITY`, `REPLAY_CODEC` and encoder choice, so an x264 export on a worker is byte for byte the local one.
+  - Jobs show `phase` `sending`, `encoding` (with `frames_done` from the worker) and `fetching`, `where` and `worker`.
+  - Before the download the replay checks its free space for the file (as for uploads); not enough fails the export with the reason, and the worker keeps the file for `WORKER_KEEP_FILES_H`. The file comes to `<storage>/exports/<id>.<ext>.part`, resumes with `Range` when cut off, and must match its size and SHA-256 before it is renamed and deleted on the worker.
+  - The sidecar has `"worker"`, and an archived export reads back with its worker after a restart. `GET /api/v1/exports/{id}` answers for archived exports after a restart too.
+  - A worker lost mid-export: the export starts again on the next worker, else here (`fallback`), else it fails. Cancel deletes the job on the worker.
+  - A worker that offers export formats but no RIFE is `ok` now (`incompatible` only for another protocol, or neither rife nor a format); renders skip it.
+  - Metrics `worker_jobs_total{kind="export"}`, `worker_bytes_total` with the file, `worker_fallbacks_total{kind="export"}`.
+  - Local exports use the shared `blendPick` and `blendPictures422` (the same bytes; an encode that throws now keeps the stored frame instead of failing the export).
 - RIFE renders on a render worker (docs/plans/remote-workers.md, phase 1, the replay's side). `REPLAY_WORKERS=name=http://host:port,…`, `REPLAY_WORKER_TOKEN` (secret: never logged or exported), `REPLAY_LOCAL_JOBS` (`fallback` default, `never`) and `REPLAY_WORKER_MAX_MBPS` (0: no cap); an invalid value exits 78. Without `REPLAY_WORKERS` everything runs here as before.
-  - `POST /api/v1/clips/{id}/render` and `…/exports` take `"where": "auto" | "local" | "<worker>"`; jobs show `where`, `worker` and `phase` (`queued`, `sending`, `rendering`, `encoding`, `fetching`, `done`, `failed`, `cancelled`). Exports still run here.
+  - `POST /api/v1/clips/{id}/render` and `…/exports` take `"where": "auto" | "local" | "<worker>"`; jobs show `where`, `worker` and `phase` (`queued`, `sending`, `rendering`, `encoding`, `fetching`, `done`, `failed`, `cancelled`).
   - `GET /api/v1/workers` and `workers` plus `local_jobs` in the status: each worker's `state` (`ok`, `busy`, `unreachable`, `unauthorized`, `incompatible`), polled every 5 s.
   - The replay keeps the picking, the result clip and the library; only the in-betweens' sources go up and the in-betweens come back, in order, so the clip plays while it renders. Retries after 1 s, 4 s, 15 s; a restarted worker gets the rest of the job from the render head; a lost one hands it to the next worker or to this server (`fallback`), else the render fails.
   - Metrics `worker_up{worker}`, `worker_jobs_total{worker,kind,result}`, `worker_bytes_total{worker,direction}`, `worker_fallbacks_total{kind}`.
