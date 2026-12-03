@@ -188,6 +188,10 @@ struct Config
     // auto (NVENC where a GPU is, else x264), nvenc (NVENC, x264 with a warning when it cannot open), x264.
     std::string previewEncoder = "auto";
     int previewMultiviewMaxHeight = 1080;
+    // PREVIEW_MULTIVIEW_STREAMS: each operator's multiview also as a WebRTC stream (multiview-<n>, the default). false:
+    // none; the multiview stays an MXL sender (OP<n>_MULTIVIEW), which a platform's own preview service can show (the
+    // built-in page shows its JPEG preview then). Saves an encode (an NVENC session) per operator.
+    bool previewMultiviewStreams = true;
     // The built-in MediaMTX: RTSP ingest on 127.0.0.1, WHEP, HLS and ICE (UDP and TCP).
     int mediamtxRtspPort = 8854;
     int mediamtxWhepPort = 8689;

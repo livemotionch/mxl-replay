@@ -25,7 +25,7 @@ PreviewPlan previewPlan(Config const& cfg)
     plan.path = cfg.previewPathPrefix + "/mosaic";
     plan.publishBase = cfg.previewPublishUrl.empty() ? "rtsp://127.0.0.1:" + std::to_string(cfg.mediamtxRtspPort) : cfg.previewPublishUrl;
     plan.publishUrl = plan.publishBase + "/" + plan.path;
-    if (plan.webrtc)
+    if (plan.webrtc && cfg.previewMultiviewStreams)
     {
         auto const [width, height] = multiviewStreamSize(cfg.format.width, cfg.format.height, cfg.previewMultiviewMaxHeight);
         for (auto const& op : cfg.operators.list())

@@ -299,7 +299,7 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -871,6 +871,14 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         throw ConfigError("REPLAY_PREVIEW_ENCODER must be auto, nvenc or x264");
     }
     cfg.previewMultiviewMaxHeight = parseInt("PREVIEW_MULTIVIEW_MAX_HEIGHT", take(values, "PREVIEW_MULTIVIEW_MAX_HEIGHT", "1080"), 360, 2160);
+    {
+        bool streams = true;
+        if (!parseBool(take(values, "PREVIEW_MULTIVIEW_STREAMS", "true"), &streams))
+        {
+            throw ConfigError("PREVIEW_MULTIVIEW_STREAMS must be a boolean");
+        }
+        cfg.previewMultiviewStreams = streams;
+    }
     if (cfg.previewMultiviewMaxHeight % 2 != 0)
     {
         throw ConfigError("PREVIEW_MULTIVIEW_MAX_HEIGHT must be even");

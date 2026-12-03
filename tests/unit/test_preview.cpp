@@ -118,6 +118,11 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK(previewWhepUrl(publicUrls) == "https://whep.example/mxl-replay/mosaic/whep");
     CHECK(previewHlsUrl(publicUrls) == "https://hls.example/mxl-replay/mosaic/index.m3u8");
 
+    // An operator multiview is a stream of its own unless PREVIEW_MULTIVIEW_STREAMS=false.
+    CHECK(previewPlan(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}})).multiview.size() == 1);
+    CHECK(previewPlan(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"OP1_MULTIVIEW", "true"}, {"PREVIEW_MULTIVIEW_STREAMS", "false"}})).multiview.empty());
+    CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_STREAMS", "maybe"}}), ConfigError);
+
     CHECK_THROWS_AS(configOf({{"REPLAY_PREVIEW_MODE", "both"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "http://mediamtx:8554"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "rtsp://user:pw@mediamtx:8554"}}), ConfigError);

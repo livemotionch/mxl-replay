@@ -163,6 +163,7 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `PREVIEW_MOSAIC_SCALE` | 1. `2` doubles every mosaic tile (channels 1280×720, cameras 960×540, within 3840×2160) for large camera pictures; raise `PREVIEW_BITRATE_KBPS` with it (about 4×) |
 | `PREVIEW_MULTIVIEW_BITRATE_KBPS` | 10000. Each multiview stream's H.264 bitrate (CBR, 500–50000) |
 | `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 1080. A multiview stream fits into a 16:9 box this many lines high (even, 360–2160), its aspect kept, never larger than the house raster |
+| `PREVIEW_MULTIVIEW_STREAMS` | `true` (default): each operator's multiview also as a WebRTC stream (`multiview-<n>`); `false`: none, the multiview stays an MXL sender (`OP<n>_MULTIVIEW`) for a platform's preview service, and the built-in page shows its JPEG preview |
 | `WIDGET_FRAME_ANCESTORS` | `'self'`. CSP `frame-ancestors` of the widget pages; `/widgets` answers these origins with CORS |
 | `TSL_ENABLE` | `false`. The TSL UMD 5.0 tally receiver ("Tally" below) |
 | `TSL_UDP_PORT` / `TSL_TCP_PORT` | 8914 / 8915 |
