@@ -3,6 +3,10 @@
 #include "flow/cuda_flow.hpp"
 #include "media/v210.hpp"
 
+#include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -47,29 +51,90 @@ MosaicLayout mosaicLayout(std::vector<std::string> const& channels, std::vector<
     return layout;
 }
 
-void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12)
+namespace
+{
+// Where output column ox reads its samples (point-sampled, as before): a byte offset into the source row and a shift,
+// worked out once per (source width, tile width) instead of a 64-bit division and a modulo per pixel.
+struct V210Columns
+{
+    int width = 0;
+    int w = 0;
+    std::vector<std::uint32_t> yAt;
+    std::vector<std::uint8_t> yShift;
+    std::vector<std::uint32_t> cbAt;
+    std::vector<std::uint8_t> cbShift;
+    std::vector<std::uint32_t> crAt;
+    std::vector<std::uint8_t> crShift;
+};
+
+V210Columns const& v210Columns(int width, int w)
 {
     // Where pixel 0..5 of a v210 group keeps its Y, and pair 0..2 its Cb and Cr: {word, shift}.
     static constexpr int kY[6][2] = {{0, 10}, {1, 0}, {1, 20}, {2, 10}, {3, 0}, {3, 20}};
     static constexpr int kCb[3][2] = {{0, 0}, {1, 10}, {2, 20}};
     static constexpr int kCr[3][2] = {{0, 20}, {2, 0}, {3, 10}};
+    thread_local V210Columns columns;
+    if (columns.width == width && columns.w == w)
+    {
+        return columns;
+    }
+    columns.width = width;
+    columns.w = w;
+    auto const n = static_cast<std::size_t>(w);
+    columns.yAt.resize(n);
+    columns.yShift.resize(n);
+    columns.cbAt.resize((n + 1) / 2);
+    columns.cbShift.resize((n + 1) / 2);
+    columns.crAt.resize((n + 1) / 2);
+    columns.crShift.resize((n + 1) / 2);
+    for (int ox = 0; ox < w; ++ox)
+    {
+        int const x = static_cast<int>(static_cast<long long>(ox) * width / w);
+        auto const group = static_cast<std::uint32_t>(x / 6) * 16u;
+        auto const i = static_cast<std::size_t>(ox);
+        columns.yAt[i] = group + static_cast<std::uint32_t>(kY[x % 6][0]) * 4u;
+        columns.yShift[i] = static_cast<std::uint8_t>(kY[x % 6][1]);
+        if ((ox & 1) == 0)
+        {
+            auto const pair = (x % 6) / 2;
+            columns.cbAt[i / 2] = group + static_cast<std::uint32_t>(kCb[pair][0]) * 4u;
+            columns.cbShift[i / 2] = static_cast<std::uint8_t>(kCb[pair][1]);
+            columns.crAt[i / 2] = group + static_cast<std::uint32_t>(kCr[pair][0]) * 4u;
+            columns.crShift[i / 2] = static_cast<std::uint8_t>(kCr[pair][1]);
+        }
+    }
+    return columns;
+}
+
+inline std::uint8_t v210Sample(std::uint8_t const* line, std::uint32_t at, std::uint8_t shift)
+{
+    std::uint32_t word = 0;
+    std::memcpy(&word, line + at, sizeof(word));
+    return static_cast<std::uint8_t>(((word >> shift) & 0x3ffu) >> 2);
+}
+} // namespace
+
+void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12)
+{
+    auto const& columns = v210Columns(width, w);
     auto const rowBytes = v210RowBytes(width);
-    std::uint8_t* chroma = nv12 + static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    auto const tileW = static_cast<std::size_t>(w);
+    std::uint8_t* chroma = nv12 + tileW * static_cast<std::size_t>(h);
     for (int oy = 0; oy < h; ++oy)
     {
         auto const* line = v210 + static_cast<std::size_t>(oy) * static_cast<std::size_t>(height) / static_cast<std::size_t>(h) * rowBytes;
-        for (int ox = 0; ox < w; ++ox)
+        auto* luma = nv12 + static_cast<std::size_t>(oy) * tileW;
+        for (std::size_t ox = 0; ox < tileW; ++ox)
         {
-            int const x = static_cast<int>(static_cast<long long>(ox) * width / w);
-            std::uint32_t words[4];
-            std::memcpy(words, line + static_cast<std::size_t>(x / 6) * 16u, sizeof(words));
-            auto const sample = [&](int const (&at)[2]) { return static_cast<std::uint8_t>(((words[at[0]] >> at[1]) & 0x3ffu) >> 2); };
-            nv12[static_cast<std::size_t>(oy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox)] = sample(kY[x % 6]);
-            if ((ox & 1) == 0 && (oy & 1) == 0)
+            luma[ox] = v210Sample(line, columns.yAt[ox], columns.yShift[ox]);
+        }
+        if ((oy & 1) == 0)
+        {
+            auto* pairs = chroma + static_cast<std::size_t>(oy / 2) * tileW;
+            for (std::size_t c = 0; c < (tileW + 1) / 2; ++c)
             {
-                auto* pair = chroma + static_cast<std::size_t>(oy / 2) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox);
-                pair[0] = sample(kCb[(x % 6) / 2]);
-                pair[1] = sample(kCr[(x % 6) / 2]);
+                pairs[2 * c] = v210Sample(line, columns.cbAt[c], columns.cbShift[c]);
+                pairs[2 * c + 1] = v210Sample(line, columns.crAt[c], columns.crShift[c]);
             }
         }
     }
@@ -79,20 +144,32 @@ void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12)
 {
     std::uint8_t* chroma = nv12 + static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     int const chromaWidth = frame.width / 2;
+    // The source column of each output column, once (no division per pixel).
+    thread_local std::vector<std::size_t> xs;
+    xs.resize(static_cast<std::size_t>(w));
+    for (int ox = 0; ox < w; ++ox)
+    {
+        xs[static_cast<std::size_t>(ox)] = static_cast<std::size_t>(static_cast<long long>(ox) * frame.width / w);
+    }
     for (int oy = 0; oy < h; ++oy)
     {
         auto const y = static_cast<std::size_t>(static_cast<long long>(oy) * frame.height / h);
+        auto const* in = frame.y.data() + y * static_cast<std::size_t>(frame.width);
+        auto* out = nv12 + static_cast<std::size_t>(oy) * static_cast<std::size_t>(w);
         for (int ox = 0; ox < w; ++ox)
         {
-            auto const x = static_cast<std::size_t>(static_cast<long long>(ox) * frame.width / w);
-            nv12[static_cast<std::size_t>(oy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox)] =
-                static_cast<std::uint8_t>(frame.y[y * static_cast<std::size_t>(frame.width) + x] >> 2);
-            if ((ox & 1) == 0 && (oy & 1) == 0)
+            out[ox] = static_cast<std::uint8_t>(in[xs[static_cast<std::size_t>(ox)]] >> 2);
+        }
+        if ((oy & 1) == 0)
+        {
+            auto const* cb = frame.cb.data() + y * static_cast<std::size_t>(chromaWidth);
+            auto const* cr = frame.cr.data() + y * static_cast<std::size_t>(chromaWidth);
+            auto* pair = chroma + static_cast<std::size_t>(oy / 2) * static_cast<std::size_t>(w);
+            for (int ox = 0; ox < w; ox += 2)
             {
-                auto const c = y * static_cast<std::size_t>(chromaWidth) + x / 2;
-                auto* pair = chroma + static_cast<std::size_t>(oy / 2) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox);
-                pair[0] = static_cast<std::uint8_t>(frame.cb[c] >> 2);
-                pair[1] = static_cast<std::uint8_t>(frame.cr[c] >> 2);
+                auto const c = xs[static_cast<std::size_t>(ox)] / 2;
+                pair[ox] = static_cast<std::uint8_t>(cb[c] >> 2);
+                pair[ox + 1] = static_cast<std::uint8_t>(cr[c] >> 2);
             }
         }
     }
@@ -147,7 +224,87 @@ PreviewMosaic::PreviewMosaic(MosaicLayout layout, bool device)
 
 PreviewMosaic::~PreviewMosaic()
 {
+    {
+        std::lock_guard lock{laterMutex_};
+        laterStop_ = true;
+    }
+    laterWake_.notify_all();
+    if (laterThread_.joinable())
+    {
+        laterThread_.join();
+    }
     gpuCanvasDestroy(device_);
+}
+
+void PreviewMosaic::drawV210Later(int tile, std::uint8_t const* v210, int width, int height)
+{
+    if (tile < 0 || tile >= static_cast<int>(layout_.tiles.size()) || v210 == nullptr || width < 2 || height < 1)
+    {
+        return;
+    }
+    auto const& t = layout_.tiles[static_cast<std::size_t>(tile)];
+    // The rows the tile samples (as v210ToNv12 picks them), into this thread's buffer, then swapped in: the copy is not
+    // under the lock, and the buffer swapped out (an older picture's) keeps its memory for the next one.
+    auto const rowBytes = v210RowBytes(width);
+    thread_local std::vector<std::uint8_t> rows;
+    rows.resize(static_cast<std::size_t>(t.h) * rowBytes);
+    for (int oy = 0; oy < t.h; ++oy)
+    {
+        auto const source = static_cast<std::size_t>(oy) * static_cast<std::size_t>(height) / static_cast<std::size_t>(t.h);
+        std::memcpy(rows.data() + static_cast<std::size_t>(oy) * rowBytes, v210 + source * rowBytes, rowBytes);
+    }
+    {
+        std::lock_guard lock{laterMutex_};
+        if (laterStop_)
+        {
+            return;
+        }
+        if (later_.empty())
+        {
+            later_.resize(layout_.tiles.size());
+            laterThread_ = std::thread([this] { drawLater(); });
+        }
+        auto& pending = later_[static_cast<std::size_t>(tile)];
+        std::swap(pending.rows, rows);
+        pending.width = width;
+        pending.ready = true;
+    }
+    laterWake_.notify_one();
+}
+
+void PreviewMosaic::drawLater()
+{
+    pthread_setname_np(pthread_self(), "rp-mosaic-tile");
+    // Below the playout and the recording, like the operator multiviews' composers.
+    (void)setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);
+    std::vector<std::uint8_t> rows;
+    std::vector<std::uint8_t> nv12;
+    std::unique_lock lock{laterMutex_};
+    while (true)
+    {
+        laterWake_.wait(lock, [&] { return laterStop_ || std::any_of(later_.begin(), later_.end(), [](LaterTile const& t) { return t.ready; }); });
+        if (laterStop_)
+        {
+            return;
+        }
+        for (std::size_t i = 0; i < later_.size(); ++i)
+        {
+            if (!later_[i].ready)
+            {
+                continue;
+            }
+            std::swap(rows, later_[i].rows);
+            int const width = later_[i].width;
+            later_[i].ready = false;
+            lock.unlock();
+            auto const& t = layout_.tiles[i];
+            nv12.resize(static_cast<std::size_t>(t.w) * static_cast<std::size_t>(t.h) * 3 / 2);
+            // One sampled row per tile row: the rows map one to one.
+            v210ToNv12(rows.data(), width, t.h, t.w, t.h, nv12.data());
+            put(t, nv12.data());
+            lock.lock();
+        }
+    }
 }
 
 void PreviewMosaic::put(MosaicTile const& tile, std::uint8_t const* nv12)

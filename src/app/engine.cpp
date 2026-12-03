@@ -1597,7 +1597,8 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         lock.unlock();
         if (!devicePicture || !mosaic_->drawGpuPicture(channel - 1))
         {
-            mosaic_->drawV210(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
+            // On the mosaic's thread: the conversion never delays this channel's grain.
+            mosaic_->drawV210Later(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
         }
     }
     return rendered;

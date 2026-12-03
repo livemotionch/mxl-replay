@@ -13,6 +13,11 @@
 #include "version.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <random>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
@@ -376,9 +381,19 @@ TEST_CASE("the engine draws its channels and cameras into the mosaic on every se
     engine->setAngle(2, 2);
     engine->setPosition(2, grain(1002));
     (void)engine->render(2, grain(1004));
-    REQUIRE(mosaic.copyTo(luma.data(), layout.width, chroma.data(), layout.width, false));
+    // A channel's tile is drawn on the mosaic's thread (not the playout's): shortly after.
     auto const& ch2 = layout.tiles[1];
-    CHECK(std::abs(pixelAt(luma, chroma, layout.width, ch2.x + 8, ch2.y + 8).y - 150) <= 2);
+    bool drawn = false;
+    for (int wait = 0; wait < 200 && !drawn; ++wait)
+    {
+        REQUIRE(mosaic.copyTo(luma.data(), layout.width, chroma.data(), layout.width, false));
+        drawn = std::abs(pixelAt(luma, chroma, layout.width, ch2.x + 8, ch2.y + 8).y - 150) <= 2;
+        if (!drawn)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    CHECK(drawn);
     engine->setPreviewMosaic(nullptr);
 }
 
@@ -617,4 +632,88 @@ TEST_CASE("preview bitrates and the multiview stream height are settings")
     CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_BITRATE_KBPS", "ten"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "721"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_MULTIVIEW_MAX_HEIGHT", "4320"}}), ConfigError);
+}
+
+namespace
+{
+// v210ToNv12 as it was before the column tables (a division and a modulo per pixel): the reference.
+void referenceV210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, std::uint8_t* nv12)
+{
+    static constexpr int kY[6][2] = {{0, 10}, {1, 0}, {1, 20}, {2, 10}, {3, 0}, {3, 20}};
+    static constexpr int kCb[3][2] = {{0, 0}, {1, 10}, {2, 20}};
+    static constexpr int kCr[3][2] = {{0, 20}, {2, 0}, {3, 10}};
+    auto const rowBytes = v210RowBytes(width);
+    std::uint8_t* chroma = nv12 + static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    for (int oy = 0; oy < h; ++oy)
+    {
+        auto const* line = v210 + static_cast<std::size_t>(oy) * static_cast<std::size_t>(height) / static_cast<std::size_t>(h) * rowBytes;
+        for (int ox = 0; ox < w; ++ox)
+        {
+            int const x = static_cast<int>(static_cast<long long>(ox) * width / w);
+            std::uint32_t words[4];
+            std::memcpy(words, line + static_cast<std::size_t>(x / 6) * 16u, sizeof(words));
+            auto const sample = [&](int const (&at)[2]) { return static_cast<std::uint8_t>(((words[at[0]] >> at[1]) & 0x3ffu) >> 2); };
+            nv12[static_cast<std::size_t>(oy) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox)] = sample(kY[x % 6]);
+            if ((ox & 1) == 0 && (oy & 1) == 0)
+            {
+                auto* pair = chroma + static_cast<std::size_t>(oy / 2) * static_cast<std::size_t>(w) + static_cast<std::size_t>(ox);
+                pair[0] = sample(kCb[(x % 6) / 2]);
+                pair[1] = sample(kCr[(x % 6) / 2]);
+            }
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("mosaic: the column-table v210 conversion gives the same tile as the per-pixel one")
+{
+    std::mt19937 random(7);
+    for (auto const [width, height, w, h] : std::vector<std::array<int, 4>>{{1920, 1080, 1280, 720}, {1920, 1080, 960, 540}, {1280, 720, 640, 360}, {96, 54, 62, 34}, {100, 50, 100, 50}})
+    {
+        std::vector<std::uint8_t> v210(v210Size(width, height));
+        for (auto& b : v210)
+        {
+            b = static_cast<std::uint8_t>(random());
+        }
+        std::vector<std::uint8_t> expected(static_cast<std::size_t>(w * h * 3 / 2), 0);
+        std::vector<std::uint8_t> got(expected.size(), 0);
+        referenceV210ToNv12(v210.data(), width, height, w, h, expected.data());
+        v210ToNv12(v210.data(), width, height, w, h, got.data());
+        CHECK(got == expected);
+    }
+}
+
+TEST_CASE("mosaic: a tile drawn later (on the mosaic's thread) is the tile drawn at once")
+{
+    auto const layout = mosaicLayout({"LSM A", "LSM B"}, {"Cam 1"});
+    PreviewMosaic now(layout, false);
+    PreviewMosaic later(layout, false);
+    std::mt19937 random(11);
+    std::vector<std::uint8_t> v210(v210Size(192, 108));
+    std::vector<std::uint8_t> lumaNow(static_cast<std::size_t>(layout.width * layout.height));
+    std::vector<std::uint8_t> chromaNow(lumaNow.size() / 2);
+    auto lumaLater = lumaNow;
+    auto chromaLater = chromaNow;
+    for (int picture = 0; picture < 3; ++picture)
+    {
+        for (auto& b : v210)
+        {
+            b = static_cast<std::uint8_t>(random());
+        }
+        now.drawV210(1, v210.data(), 192, 108);
+        later.drawV210Later(1, v210.data(), 192, 108);
+        later.drawV210Later(9, v210.data(), 192, 108); // no such tile: ignored
+    }
+    REQUIRE(now.copyTo(lumaNow.data(), layout.width, chromaNow.data(), layout.width, false));
+    bool same = false;
+    for (int wait = 0; wait < 200 && !same; ++wait)
+    {
+        REQUIRE(later.copyTo(lumaLater.data(), layout.width, chromaLater.data(), layout.width, false));
+        same = lumaLater == lumaNow && chromaLater == chromaNow;
+        if (!same)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    CHECK(same);
 }

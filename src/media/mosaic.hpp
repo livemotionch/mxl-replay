@@ -2,8 +2,10 @@
 
 #include "media/frame.hpp"
 
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -76,6 +78,10 @@ public:
     [[nodiscard]] bool onDevice() const override { return device_ != nullptr; }
     // A picture in host memory into tile `tile`, point-sampled on the CPU.
     void drawV210(int tile, std::uint8_t const* v210, int width, int height);
+    // The same, converted on the mosaic's own thread (started with the first call): only the rows the tile samples are
+    // copied here. For the channels' playout threads, which must not wait for a conversion (on the CPU about 9 ms
+    // for a 1280x720 tile before the column tables, every second grain). A newer picture replaces one not yet drawn.
+    void drawV210Later(int tile, std::uint8_t const* v210, int width, int height);
     void drawFrame(int tile, Frame10 const& frame);
     // The picture the calling thread last moved through the GPU (gpuEncodeV210, gpuRenderFromJpeg),
     // scaled on the GPU. False without a device canvas or such a picture.
@@ -86,11 +92,25 @@ public:
 private:
     // A tile-sized NV12 picture from the host.
     void put(MosaicTile const& tile, std::uint8_t const* nv12);
+    void drawLater();
+
+    // drawV210Later: per tile, its sampled rows (one row of the tile each) waiting for the thread.
+    struct LaterTile
+    {
+        std::vector<std::uint8_t> rows;
+        int width = 0;
+        bool ready = false;
+    };
 
     MosaicLayout layout_;
     std::uint8_t* device_ = nullptr;
     int pitch_ = 0;
     mutable std::mutex mutex_;
     std::vector<std::uint8_t> host_;
+    std::mutex laterMutex_;
+    std::condition_variable laterWake_;
+    std::vector<LaterTile> later_;
+    bool laterStop_ = false;
+    std::thread laterThread_;
 };
 } // namespace replay
