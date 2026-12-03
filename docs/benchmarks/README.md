@@ -206,3 +206,34 @@ The whole process ran without MXL. Every camera recorded real 1080p50 pictures a
 
 - Slow motion on the CPU now keeps up with 8 channels on 4 cameras and takes about a quarter less CPU. Before, 4 channels fell behind, and the 8-channel run that kept up had 17.6 ms renders, close to the limit.
 - Playout at 1× is unchanged. It takes the same path, and the few resyncs at 12 cameras and 8 channels occur before and after.
+
+## Lab run 2026-12-03: RIFE renders under full load (RTX A4000)
+
+Paperspace VM, RTX A4000 (16 GB, power-capped at 87 °C), 8 vCPUs, 44 GB RAM; the stack's replay instance with the
+TensorRT RIFE helper (1.8.7-lm.3-slowmo, commit bafa23a). Load during every window:
+
+- 12 cameras recording 1080p50 JPEG (nvJPEG), from `REPLAY_SYNTHETIC_FILE` (553 real bike and hockey pictures;
+  each camera its own thread, no MXL reading),
+- LSM A playing a looping playlist at 50 % and LSM B at 33 %, both with live interpolation (DIS on the GPU), to their
+  MXL outputs,
+- the operator screen (`/operator?operator=1`) open in a browser on another machine, receiving the WebRTC multiview.
+
+Each render is the same 10 s clip from camera 3 with RIFE; 30 s windows without a render in between.
+
+| Window | Rendered frames | Render time | Frames/s | Grains > 20 ms (A / B) | Live interpolation fallbacks | Resyncs | GPU SM (mean / max) | Host CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No render | – | – | – | 0.07 % / 0 % | 0–1 | 0 | 48 % / 61 % | 43 % |
+| 50 % | 1,001 | 24.4 s | 41.1 | 9.4 % / 9.9 % | 22 | 0 | 93 % / 100 % | 61 % |
+| 33 % | 1,501 | 48.0 s | 31.3 | 11.6 % / 12.7 % | 58 | 2 | 94 % / 100 % | 56 % |
+| 25 % | 2,001 | 72.6 s | 27.6 | 10.8 % / 10.3 % | 59 | 0 | 94 % / 100 % | 55 % |
+| 10 % | 5,001 | 211.6 s | 23.6 | 11.9 % / 13.0 % | 465 | 3 | 96 % / 100 % | 57 % |
+
+- Recording was not affected: no dropped frames on any camera (camera 1 also had an MXL feed and was left out).
+- Playout kept 50 grains/s, but the time to make a grain rose from about 6.7 to 11 ms on average, a tenth of the
+  grains took over 20 ms, live interpolation fell back to blending tens to hundreds of times per render, and 5
+  resyncs (a jump of a grain on air) happened during the 33 % and 10 % renders. RIFE takes every free GPU cycle:
+  CUDA stream priorities do not reach across processes, so the playout's streams cannot win against the helper.
+- The multiview was the bottleneck already without a render: composing a mosaic of 12 cameras and 2 channels took
+  35 ms on average, so it made about 13 new pictures a second of its 25 (the browser got 25, with repeats). It got
+  slightly worse during renders (over 40 ms for 40–47 % of the pictures instead of 3–15 %).
+- Without load the same renders run at 57–59 frames/s (50 %) and 45–48 (33 %).

@@ -76,6 +76,9 @@ bool RifeWorker::spawnLocked()
     {
         ::dup2(commands[1], STDIN_FILENO);
         ::dup2(replies[1], STDOUT_FILENO);
+        // Nothing else of the replay's (its listening sockets, recordings, pipes): a helper that held the web port
+        // would keep it after the replay ends.
+        ::close_range(3, ~0U, 0);
         // Goes when the replay goes; its CPU work (decoding, encoding) yields to playout.
         ::prctl(PR_SET_PDEATHSIG, SIGTERM);
         ::setpriority(PRIO_PROCESS, 0, 10);
