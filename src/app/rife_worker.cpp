@@ -10,6 +10,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -79,10 +80,21 @@ bool RifeWorker::spawnLocked()
     pid_t const pid = ::fork();
     if (pid == 0)
     {
-        // Only async-signal-safe calls until exec. dup2 clears close-on-exec on the helper's stdin and stdout; every
-        // other descriptor of the parent (sockets, pipes, other helpers' ends) is close-on-exec.
+        // Only async-signal-safe calls until exec. The helper gets its stdin and stdout and nothing else of the
+        // replay's: the replay's own descriptors (sockets, pipes, other helpers' ends) are close-on-exec, and every
+        // descriptor above 2 is closed here too, for those a library opened without it (a helper that held the web
+        // port would keep it after the replay ends). The same as the MediaMTX child (ops/child.cpp).
         ::dup2(commands[1], STDIN_FILENO);
         ::dup2(replies[1], STDOUT_FILENO);
+#ifdef SYS_close_range
+        if (::syscall(SYS_close_range, 3U, ~0U, 0U) != 0)
+#endif
+        {
+            for (int fd = 3; fd < 1024; ++fd)
+            {
+                ::close(fd);
+            }
+        }
         // Goes when its parent goes (SIGTERM works: the on-air policy holds the helper with "pause", never with
         // SIGSTOP); a parent that died before the prctl is caught by the check after it.
         ::prctl(PR_SET_PDEATHSIG, SIGTERM);

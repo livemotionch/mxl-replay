@@ -9,6 +9,7 @@
 - The render and export workers verified on the GPU (IMPLEMENTATION_PLAN.md deviation 75; docs/benchmarks "Lab run: render and export workers on the GPU"):
   - MP4 exports with x264 are the same file every time on a CPU with AVX-512: x264's AVX-512 functions are left out there (they gave the same frames another rate-control decision now and then, so a worker's export and a local one could differ).
   - A stalled upload's file is gone by the time its connection closes.
+  - The RIFE helper inherits none of the replay's descriptors, also none a library opened without close-on-exec (on the slow-motion branch it held the web port open after the replay ended).
   - Unit tests that only passed on a host without a GPU (remote exports with the GPU blend) now pass on the GPU VM too. The unit tests compare x264 exports from a worker and from here byte for byte again: the runs that differed now and then on the dev VM (EPYC Genoa, AVX-512) were x264's AVX-512 code.
 - The render workers' branch takes the faster RIFE helper (the `--serve` pipeline below; IMPLEMENTATION_PLAN.md deviation 72):
   - The on-air policy (`REPLAY_JOBS_ON_AIR`) no longer stops the helper with SIGSTOP: the replay keeps one helper for every render, so it holds the running render with the helper's new `pause` and `resume` commands (between pictures; the helper keeps its model and still takes a cancel, and a render that ends releases the hold). `throttle` paces the same way, in 20 ms steps.

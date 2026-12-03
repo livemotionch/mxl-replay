@@ -4,6 +4,9 @@
 
 #include <unistd.h>
 
+#include <fcntl.h>
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -22,8 +25,8 @@ std::string fakeHelper(std::filesystem::path const& dir)
 {
     auto const path = dir / "fake-rife.sh";
     std::ofstream out(path);
-    out << R"(#!/bin/sh
-echo "ready fake"
+    out << "#!/bin/sh\nls /proc/$$/fd > " << (dir / "fds.txt").string() << "\n";
+    out << R"(echo "ready fake"
 while read cmd arg; do
   case "$cmd" in
     render)
@@ -267,4 +270,23 @@ TEST_CASE("RIFE worker: a render that ends held releases the hold, so the next o
     CHECK(lines[1] == "pause");
     CHECK(lines[2] == "resume");
     CHECK(lines[3] == "render " + (dir.path / "b.txt").string());
+}
+
+TEST_CASE("RIFE worker: the helper does not inherit the replay's descriptors")
+{
+    TempDir dir;
+    int const held = ::open((dir.path / "held").c_str(), O_CREAT | O_WRONLY, 0600); // not close-on-exec
+    REQUIRE(held > 2);
+    RifeWorker worker({fakeHelper(dir.path)});
+    REQUIRE(worker.render(manifest(dir.path, "a.txt", {"a b 0.5 o0"}), nullptr).outcome == RifeWorker::Outcome::Done);
+    std::ifstream in(dir.path / "fds.txt");
+    std::vector<int> fds;
+    for (int fd = 0; in >> fd;)
+    {
+        fds.push_back(fd);
+    }
+    // 0-2, and the shell's own (it keeps its script open); not the replay's.
+    CHECK(fds.size() >= 3);
+    CHECK(std::find(fds.begin(), fds.end(), held) == fds.end());
+    ::close(held);
 }
