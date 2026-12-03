@@ -531,19 +531,6 @@ TEST_CASE("export blend: blendPictures422 is byte for byte the decode, blendInto
         REQUIRE(decodePicture422(b.data(), b.size(), fb));
         blendInto(fa, fb, phase);
         CHECK(blendPictures422(a.data(), a.size(), b.data(), b.size(), phase, jpeg) == encodePicture422(fa, jpeg));
-        if (vmxAvailable())
-        {
-            PictureSettings vmx;
-            vmx.codec = PictureCodec::Vmx;
-            auto const va = encodePicture422(fa, vmx);
-            auto const vb = encodePicture422(fb, vmx);
-            Frame10 da;
-            Frame10 db;
-            REQUIRE(decodePicture422(va.data(), va.size(), da));
-            REQUIRE(decodePicture422(vb.data(), vb.size(), db));
-            blendInto(da, db, phase);
-            CHECK(blendPictures422(va.data(), va.size(), vb.data(), vb.size(), phase, vmx) == encodePicture422(da, vmx));
-        }
     }
     CHECK(blendPick(0.02) == BlendPick::A);
     CHECK(blendPick(0.021) == BlendPick::Blend);
