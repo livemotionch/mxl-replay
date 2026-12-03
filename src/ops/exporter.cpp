@@ -39,6 +39,26 @@ std::string avText(int code)
     av_strerror(code, text, sizeof(text));
     return text;
 }
+
+// x264's instruction sets, without AVX-512, on a CPU that has it; nullptr elsewhere (x264 detects them itself).
+// x264 (core 164 r3108, Ubuntu 24.04) does not always code the same pictures the same way with its AVX-512
+// functions: on the Xeon Gold 5315Y of the GPU test VM the same frames gave another I-frame QP now and then, depending
+// on what the thread had run before (the exports of a worker and of the replay differed). Without AVX-512 every
+// export of the same frames is the same file. The names are what x264 reports on that CPU minus AVX512; a CPU with
+// AVX-512 has all of them. (x264 sets the named flags as given, so the list must not name one the CPU lacks.)
+char const* x264AsmFlags()
+{
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    static bool const avx512 = [] {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx2") &&
+               __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2");
+    }();
+    return avx512 ? "asm=MMX2,SSE2Fast,SSSE3,SSE4.2,AVX,FMA3,BMI2,AVX2" : nullptr;
+#else
+    return nullptr;
+#endif
+}
 } // namespace
 
 char const* exportFormatName(ExportFormat format)
@@ -240,6 +260,10 @@ struct ClipExporter::Impl
         AVDictionary* dict = nullptr;
         av_dict_set(&dict, "preset", "veryfast", 0);
         av_dict_set(&dict, "crf", "18", 0);
+        if (char const* const asmFlags = x264AsmFlags())
+        {
+            av_dict_set(&dict, "x264-params", asmFlags, 0);
+        }
         int const rc = avcodec_open2(video, codec, &dict);
         av_dict_free(&dict);
         if (rc < 0)

@@ -504,12 +504,13 @@ Decoded decodeFile(std::string const& path)
     return out;
 }
 
-// The same export made by the worker's own code here (what a local export of these frames writes).
+// The same export made by the worker's own code here (what a local export of these frames writes). It blends where the
+// worker does: on the GPU when one is visible (Worker::runExport passes exportGpuAvailable()), else on the CPU.
 std::string localExport(ExportFixture const& fixture, std::filesystem::path const& dir)
 {
     auto const path = (dir / "local.mp4").string();
     std::string error;
-    REQUIRE_MESSAGE(runExportJob(fixture.spec, path, fixture.reader(), false, "local", ExportRun{}, error), error);
+    REQUIRE_MESSAGE(runExportJob(fixture.spec, path, fixture.reader(), exportGpuAvailable(), "local", ExportRun{}, error), error);
     return path;
 }
 } // namespace
@@ -542,7 +543,15 @@ TEST_CASE("export blend: blendPictures422 is byte for byte the decode, blendInto
             REQUIRE(decodePicture422(va.data(), va.size(), da));
             REQUIRE(decodePicture422(vb.data(), vb.size(), db));
             blendInto(da, db, phase);
-            CHECK(blendPictures422(va.data(), va.size(), vb.data(), vb.size(), phase, vmx) == encodePicture422(da, vmx));
+            // VMX's encoder (the hq profile, no quality set) has rate control: a picture's bytes depend on what the
+            // thread's encoder coded before. Each side on a new thread, so both start from a new encoder, as the
+            // first blend of a worker's export and of the replay's do.
+            std::vector<std::uint8_t> blended;
+            std::vector<std::uint8_t> reference;
+            std::thread([&] { blended = blendPictures422(va.data(), va.size(), vb.data(), vb.size(), phase, vmx); }).join();
+            std::thread([&] { reference = encodePicture422(da, vmx); }).join();
+            CHECK_FALSE(blended.empty());
+            CHECK(blended == reference);
         }
     }
     CHECK(blendPick(0.02) == BlendPick::A);
