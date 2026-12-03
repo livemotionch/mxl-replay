@@ -151,14 +151,18 @@ if(REPLAY_WITH_VMX AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
 endif()
 
 # One binary: nvcc + nvJPEG when the toolkit is installed, CPU fallback when it is not.
-# sm_75 (Turing), sm_86 (A4000), sm_89 (L4). The runtime image does not ship a
-# driver; the NVIDIA container toolkit injects libcuda at start.
+# sm_61 (Pascal: GTX 1080 Ti, P4000), sm_75 (Turing), sm_86 (A4000), sm_89 (L4).
+# Without a matching kernel the optical flow fails on that GPU and every
+# interpolated grain is blended. CUDA 12 is the last toolkit that builds sm_61.
+# The runtime image does not ship a driver; the NVIDIA container toolkit injects
+# libcuda at start.
+set(REPLAY_CUDA_ARCHITECTURES "61;75;86;89" CACHE STRING "CUDA architectures of the replay's kernels")
 find_package(CUDAToolkit QUIET)
 if(CUDAToolkit_FOUND)
-    set(CMAKE_CUDA_ARCHITECTURES 75 86 89)
+    set(CMAKE_CUDA_ARCHITECTURES ${REPLAY_CUDA_ARCHITECTURES})
     enable_language(CUDA)
     target_sources(replay-export PRIVATE src/flow/dis_cuda.cu)
-    set_target_properties(replay-export PROPERTIES CUDA_ARCHITECTURES "75;86;89" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    set_target_properties(replay-export PROPERTIES CUDA_ARCHITECTURES "${REPLAY_CUDA_ARCHITECTURES}" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
     target_link_libraries(replay-export PUBLIC CUDA::cudart CUDA::nvjpeg ${CMAKE_DL_LIBS})
     # NVIDIA Optical Flow SDK interface headers (BSD-3-Clause), loaded at run time from the driver.
     target_include_directories(replay-export PRIVATE third_party/nvof)
@@ -172,7 +176,7 @@ endif()
 set(ONNXRUNTIME_ROOT "" CACHE PATH "ONNX Runtime (GPU) with include/ and lib/")
 if(CUDAToolkit_FOUND AND ONNXRUNTIME_ROOT AND EXISTS ${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h)
     add_executable(mxl-replay-rife src/tools/rife_main.cpp src/tools/rife_cuda.cu)
-    set_target_properties(mxl-replay-rife PROPERTIES CUDA_ARCHITECTURES "75;86;89" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    set_target_properties(mxl-replay-rife PROPERTIES CUDA_ARCHITECTURES "${REPLAY_CUDA_ARCHITECTURES}" CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
     target_include_directories(mxl-replay-rife PRIVATE ${ONNXRUNTIME_ROOT}/include)
     target_link_libraries(mxl-replay-rife PRIVATE replay-core ${ONNXRUNTIME_ROOT}/lib/libonnxruntime.so)
     set_target_properties(mxl-replay-rife PROPERTIES BUILD_RPATH ${ONNXRUNTIME_ROOT}/lib INSTALL_RPATH /usr/local/lib)

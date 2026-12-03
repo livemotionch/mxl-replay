@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The CUDA kernels are built for Pascal too (sm_61: GTX 1080 Ti, Quadro P4000), besides sm_75, sm_86 and sm_89. Without them the optical flow failed on a Pascal GPU and every interpolated grain was blended (`interpolation_fallbacks_total`, `flow_ms` 0); on a GTX 1080 Ti it now takes about 5–15 ms per pair with `REPLAY_INTERP_PRESET=fast` and 40–80 ms with `balanced`. The list is the CMake cache variable `REPLAY_CUDA_ARCHITECTURES` (default `61;75;86;89`) for all CUDA targets. NVOF (Turing and newer) is not there on Pascal (`REPLAY_FLOW_MODULE=nvof` falls back to DIS), and the RIFE helper's TensorRT libraries stay limited to `TENSORRT_SMS`.
 - The render workers' branch takes the faster RIFE helper (the `--serve` pipeline below; IMPLEMENTATION_PLAN.md deviation 72):
   - The on-air policy (`REPLAY_JOBS_ON_AIR`) no longer stops the helper with SIGSTOP: the replay keeps one helper for every render, so it holds the running render with the helper's new `pause` and `resume` commands (between pictures; the helper keeps its model and still takes a cancel, and a render that ends releases the hold). `throttle` paces the same way, in 20 ms steps.
   - A cancel set before the render reaches the helper is no longer lost: the render does not start.
