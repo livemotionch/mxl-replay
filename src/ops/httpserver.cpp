@@ -740,16 +740,18 @@ struct HttpServer::Impl
                     conn.websocket = true;
                 }
             }
-            for (int fd : drop)
-            {
-                ::close(fd);
-            }
+            // The connections first (a dropped body's file goes with its BodyFile), then the sockets: a client that sees
+            // the connection close finds the file gone (a stalled upload's file outlived the close before).
             conns.erase(std::remove_if(conns.begin(), conns.end(),
                             [&](Conn const& conn) {
                                 return std::find(drop.begin(), drop.end(), conn.fd) != drop.end() ||
                                        std::find(handedOff.begin(), handedOff.end(), conn.fd) != handedOff.end();
                             }),
                 conns.end());
+            for (int fd : drop)
+            {
+                ::close(fd);
+            }
         }
     }
 };
