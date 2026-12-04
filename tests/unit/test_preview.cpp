@@ -3,6 +3,7 @@
 
 #include "app/composer.hpp"
 #include "app/engine.hpp"
+#include "app/mosaic_output.hpp"
 #include "app/operator_mosaic.hpp"
 #include "config/config.hpp"
 #include "media/mosaic.hpp"
@@ -925,4 +926,22 @@ TEST_CASE("PREVIEW_MOSAIC_OUTPUT=mxl: the mosaics as MXL senders, no MediaMTX, n
     CHECK(previewMapJson(perOperator).find("\"sender\":\"" + ids.mosaicSender(1) + "\"") != std::string::npos);
     CHECK(mosaicSenderLabel(perOperator, 1) == "Operator 1 Mosaic");
     CHECK(ids.mosaicSender(1) != ids.mosaicSender(0));
+}
+
+TEST_CASE("mosaic MXL output: every grain, also when a write takes more than half a grain")
+{
+    using replay::MosaicMxlOutput;
+    std::uint64_t const period = 40'000'000; // 25/s
+    std::uint64_t const n = 1'000'000;       // some grain
+    // Started mid-grain: the next boundary.
+    CHECK(MosaicMxlOutput::nextGrain(0, n * period + 30'000'000, 25, 1) == n + 1);
+    // Grain n written, the write ended 22 ms in (past the half, where timestampToIndex rounds up): still n + 1.
+    CHECK(MosaicMxlOutput::nextGrain(n, n * period + 22'000'000, 25, 1) == n + 1);
+    CHECK(MosaicMxlOutput::nextGrain(n, n * period + 39'000'000, 25, 1) == n + 1);
+    // The write overran into grain n + 1: n + 1 at once (late), not skipped.
+    CHECK(MosaicMxlOutput::nextGrain(n, (n + 1) * period + 5'000'000, 25, 1) == n + 1);
+    // More than a grain behind: the next boundary.
+    CHECK(MosaicMxlOutput::nextGrain(n, (n + 3) * period + 5'000'000, 25, 1) == n + 4);
+    // 50/2 is the same grid.
+    CHECK(MosaicMxlOutput::nextGrain(n, n * period + 22'000'000, 50, 2) == n + 1);
 }

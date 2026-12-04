@@ -38,6 +38,10 @@ public:
     [[nodiscard]] int op() const { return op_; }
     // For /statusz: "publishing" once a grain went out, encoder "mxl".
     [[nodiscard]] PreviewStatus status() const;
+    // The grain to write next, after grain `last` (0: none yet), at TAI `nowNs`: the one after `last`, or the current
+    // one when that is later. timestampToIndex rounds to the nearest grain, so taking its index + 1 skipped a grain
+    // whenever a write took more than half a grain (the 4K mosaic: ~22 ms of 40, so ~14 of 25 grains a second).
+    [[nodiscard]] static std::uint64_t nextGrain(std::uint64_t last, std::uint64_t nowNs, int rateNum, int rateDen);
 
 private:
     void run();
@@ -52,6 +56,7 @@ private:
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<bool> failed_{false};
     std::atomic<bool> stop_{false};
+    std::uint64_t last_ = 0;
     std::thread thread_;
 };
 } // namespace replay

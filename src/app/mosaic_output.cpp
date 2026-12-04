@@ -82,7 +82,7 @@ void MosaicMxlOutput::run()
     {
         // Each mosaic grain once, at its time: the tiles drawn on the grains before are in the canvas.
         auto const now = taiNowNs();
-        auto const next = timestampToIndex(format_.rateNum, format_.rateDen, now) + 1;
+        auto const next = nextGrain(last_, now, format_.rateNum, format_.rateDen);
         auto const at = indexToTimestamp(format_.rateNum, format_.rateDen, next);
         auto const wait = std::chrono::nanoseconds(at > now ? at - now : 0);
         // In short steps, so stop() does not wait a whole grain.
@@ -96,7 +96,22 @@ void MosaicMxlOutput::run()
             break;
         }
         writeOne(at);
+        last_ = next;
     }
+}
+
+std::uint64_t MosaicMxlOutput::nextGrain(std::uint64_t last, std::uint64_t nowNs, int rateNum, int rateDen)
+{
+    // The grain `nowNs` falls in, rounded down (timestampToIndex rounds to the nearest one).
+    auto const current = static_cast<std::uint64_t>(static_cast<unsigned __int128>(nowNs) * static_cast<unsigned __int128>(rateNum) /
+                                                    (static_cast<unsigned __int128>(1000000000) * static_cast<unsigned __int128>(rateDen)));
+    // A fresh start, or more than a grain behind: the next grain boundary. Else the one after the last written, even
+    // when its time has just passed (written at once, a little late, instead of skipped).
+    if (last == 0 || current > last + 1)
+    {
+        return current + 1;
+    }
+    return last + 1;
 }
 
 PreviewStatus MosaicMxlOutput::status() const
