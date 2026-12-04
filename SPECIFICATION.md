@@ -896,7 +896,29 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - The page posts `{type: "widget-ready"}` once it shows the replay's status, and
   `{type: "widget-size", w, h}` then and on every resize, to `window.parent`.
 
-### 8.8 Tally (TSL UMD 5.0, 1.5.0)
+### 8.8 Tally (NMOS IS-07; TSL UMD 5.0, 1.5.0)
+
+Two paths feed one tally per channel (and per camera, IS-07 only); the engine plays on red
+with what the status shows. The contract is the Livemotion stack's `docs/tally-is07.md`
+§4.2.1 (lm-mxl-stack).
+
+- **IS-07 (the stack's tally).** Per channel two boolean IS-07 receivers `<channel label>
+  Tally Program` and `<channel label> Tally Preview` (`LSM A Tally Program`), per camera
+  `<camera label> Tally Program`/`Preview` (`Cam 1 Tally Program`), §9. A controller
+  connects them over IS-05 to the Program/Preview sources of the Source the channel is
+  (the camera carries); the replay opens a WebSocket to `connection_uri`, subscribes every
+  `ext_is_07_source_id` on it, sends `health` every 5 s and takes `state` messages
+  (`payload.value`). One connection per URI, shared by every receiver on it.
+  - Late join: the state comes with the subscription; until then off (link `ok`).
+  - Lost link: the connection fails or closes, or no message for 12 s: off, link
+    `lost`; the receiver stays activated and connects again by itself (1 s, doubling to
+    10 s) with the same subscriptions. A subscription whose state never comes is lost
+    after 12 s too.
+  - Not connected (IS-05 `master_enable: false`): off, link `none`.
+  - Numeric `tally`: Program 1 (red), Preview only 2 (green), both 1, else 0.
+  - While a channel's IS-07 receivers are activated, its TSL tally is ignored (kept, and
+    used again when they are disconnected).
+- **TSL** (the replay without the stack):
 
 - The receiver of mxl-webrtc-monitor 1.2.0 (a port of mxl-multiviewer's): `TSL_ENABLE`
   (default false), UDP on `TSL_UDP_PORT` (8914) and TCP with DLE/STX framing on
@@ -909,10 +931,21 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
   `CH<n>_PLAY_ON_TALLY` is true (default; Settings, `POST
   /api/v1/channels/{n}/play-on-tally {"enable": bool}`, kept in the state directory and
   the config export). A steady red does not play again; live, playing, ended and idle
-  channels are not touched. Each play logs `tally_play`.
-- Status: `tsl_enable`; per channel `play_on_tally`, `tsl_lh`, `tsl_rh`, `tsl_text_tally`,
-  `tally` (text, else RH, else LH) and `tally_play_ns` (TAI of the last red-light play).
-  Metrics: `tsl_packets_total`, `tsl_errors_total`, `tally_plays_total{channel}`.
+  channels are not touched. Each play logs `tally_play` with its `path`.
+- With IS-07 only a red that rises on a live link plays: Program going from off to on
+  between two states of one connection. The first state after an activation or after a
+  lost link is the baseline and never plays (a reconnect that reports red again, or red
+  that rose while the link was lost, does not play); a lost link never plays. Preview
+  never plays.
+- Status (and the `/api/v1/events` WebSocket, which sends the status): `tsl_enable`; per
+  channel `play_on_tally`, `tsl_lh`, `tsl_rh`, `tsl_text_tally`, `tally` (IS-07 as above;
+  TSL: text, else RH, else LH), `tally_play_ns` (TAI of the last red-light play) and
+  `tally_state` `{"program": bool, "preview": bool, "link": "ok"|"lost"|"none", "path":
+  "is07"|"tsl"|"none"}`; per camera `tally` and `tally_state` (IS-07). Link changes log
+  `tally_link`.
+- Metrics: `tsl_packets_total`, `tsl_errors_total`, `tally_plays_total{channel,path}`
+  (`path` `is07` or `tsl`), `tally_latency_seconds` (histogram: receipt − the state's
+  `creation_timestamp`, IS-07).
 
 ### 8.9 Operators and multiview
 
@@ -1067,6 +1100,14 @@ grain's wait for the recorder).
 - Receivers accept an IS-05 PATCH (`sender_id`, `master_enable`, `transport_params`,
   `activate_immediate`). `master_enable: false` stops reading. The active connection
   is restored from `REPLAY_STATE_DIR` after a restart.
+- Tally (§8.8): per channel and per camera two IS-07 receivers (IS-04 v1.3), `format`
+  `urn:x-nmos:format:data`, `transport` `urn:x-nmos:transport:websocket`, `caps`
+  `{"media_types": ["application/json"], "event_types": ["boolean"]}`, no interface
+  bindings, no tags (no group hint), labelled `<label> Tally Program|Preview`; ids
+  `out/<channel>/tally/program|preview` and `in/<camera>/tally/…` from the seed. IS-05:
+  one leg, constraints `connection_uri`, `connection_authorization`, `ext_is_07_source_id`,
+  `ext_is_07_rest_api_url`, none constrained. Their activations are not kept over a
+  restart: the controller (the stack) connects them again.
 - Static registry. `NMOS_DNS_SD` defaults to false and then disables DNS-SD browse
   and mDNS advertisement. Query API defaults to the registry address on
   registration port + 1. The node href and API endpoints use `NMOS_HOST_ADDRESS`.
@@ -1140,8 +1181,8 @@ and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_encode_seconds` (histogram: copy, encode, send of one picture), per multiview stream
 `preview_publish_state{stream,state}`, `preview_multiview_frames_total{operator}` and
 `preview_multiview_encode_seconds{operator}` (histogram: scale, convert, encode, send), and in own mode
-`preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total` and per
-channel `tally_plays_total` (§8.8); multiview `multiview_tiles_total{operator,result}`,
+`preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total`, per
+channel `tally_plays_total{channel,path}` and the histogram `tally_latency_seconds` (§8.8); multiview `multiview_tiles_total{operator,result}`,
 `multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
 `multiview_compose_skipped_total{operator}` (§8.9); jobs `jobs_held_seconds_total{kind}` (`render`,
 `export`: the time the on-air policy held a local job back); workers (§8.5) `worker_up{worker}`,
@@ -1187,6 +1228,11 @@ Deployment:
   timecode ANC matches source time; upload a file and play it as a clip; NMOS IS-05
   activation of an input before the flow exists.
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01.
+- Tally over IS-07: unit tests for the mapping, the rising edge, a reconnect that does not
+  replay, a lost link that never plays and TSL ignored while IS-07 is connected, and for
+  the receivers' resources; `tests/integration/tally_is07.sh` runs the replay against a
+  fake IS-07 source (`is07_fake_source.py`): activation over IS-05, subscription, state,
+  play on a rising red, lost (source gone, 12 s silent), reconnect, deactivation.
 - Previews (1.4.0): unit tests for the mode selection, never both, the tile map, the
   canvas, `/widgets`, the CSP and CORS headers, the resync counter and the audio stall
   watch; `tests/integration/preview.sh` runs the JPEG mode, the WebRTC mode with the

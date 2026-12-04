@@ -36,6 +36,7 @@
 #include "nmos/node_resource.h"
 #include "nmos/node_resources.h"
 #include "nmos/node_server.h"
+#include "nmos/tally_receivers.hpp"
 #include "nmos/rational.h"
 #include "nmos/query_utils.h"
 #include "nmos/resources.h"
@@ -202,6 +203,41 @@ void NmosNode::start()
             std::ostream accessLog(&discarded);
             nmos::experimental::log_gate gate(errorLog, accessLog, logModel);
             nmos::node_model nodeModel;
+            // IS-07 tally receivers (SPECIFICATION.md §8.8): per channel "LSM A Tally Program/Preview" (slot = channel
+            // index), per camera "Cam 1 Tally Program/Preview" (slot = kCameraSlot + camera index).
+            constexpr int kCameraSlot = 1000;
+            std::vector<tally_is07::Receiver> tallyList;
+            for (auto const& channel : impl_->config.channelList)
+            {
+                for (bool const program : {true, false})
+                {
+                    auto const role = std::string(program ? "Program" : "Preview");
+                    tallyList.push_back({channel.index, program ? tally_is07::Kind::program : tally_is07::Kind::preview,
+                        impl_->ids.tallyReceiver(false, channel.index, program), channel.label + " Tally " + role,
+                        "Tally " + role + " of replay channel " + channel.label + " (IS-07 boolean)"});
+                }
+            }
+            for (auto const& camera : impl_->config.cameras)
+            {
+                for (bool const program : {true, false})
+                {
+                    auto const role = std::string(program ? "Program" : "Preview");
+                    tallyList.push_back({kCameraSlot + camera.index, program ? tally_is07::Kind::program : tally_is07::Kind::preview,
+                        impl_->ids.tallyReceiver(true, camera.index, program), camera.label + " Tally " + role,
+                        "Tally " + role + " of replay input " + camera.label + " (IS-07 boolean)"});
+                }
+            }
+            tally_is07::Receivers tally(std::move(tallyList),
+                [this](int slot, tally_is07::Kind kind, bool value, tally_is07::Link link, std::int64_t originNs, std::int64_t creationNs) {
+                    auto const tallyLink = link == tally_is07::Link::ok        ? TallyLink::Ok
+                                           : link == tally_is07::Link::pending ? TallyLink::Pending
+                                           : link == tally_is07::Link::lost    ? TallyLink::Lost
+                                                                               : TallyLink::None;
+                    bool const camera = slot > kCameraSlot;
+                    impl_->engine.applyTallyInput(camera, camera ? slot - kCameraSlot : slot,
+                        kind == tally_is07::Kind::program ? TallyKind::Program : TallyKind::Preview, value, tallyLink, originNs, creationNs);
+                },
+                gate);
             web::json::value settings = web::json::value::object();
             settings[U("http_port")] = impl_->config.nmosPort;
             settings[U("label")] = web::json::value::string(us(nodeLabel(impl_->config)));
@@ -250,7 +286,11 @@ void NmosNode::start()
                         nmos::details::resolve_auto(params.at(0), U("mxl_flow_id"), [] { return web::json::value::null(); });
                     })
                     .on_set_transportfile([](nmos::resource const&, nmos::resource const&, web::json::value& transportFile) { transportFile = web::json::value::null(); })
-                    .on_connection_activated([this](nmos::resource const&, nmos::resource const& connection) {
+                    .on_connection_activated([this, &tally](nmos::resource const& resource, nmos::resource const& connection) {
+                        if (tally.activated(resource, connection))
+                        {
+                            return;
+                        }
                         auto const id = su(connection.id);
                         if (!connection.data.has_field(U("active")))
                         {
@@ -293,7 +333,7 @@ void NmosNode::start()
                         }
                     });
             auto server = nmos::experimental::make_node_server(nodeModel, implementation, logModel, gate);
-            server.thread_functions.push_back([this, &nodeModel] {
+            server.thread_functions.push_back([this, &nodeModel, &tally] {
                 auto lock = nodeModel.write_lock();
                 auto const clocks = web::json::value_of({nmos::make_internal_clock(nmos::clock_names::clk0)});
                 auto const interfaces = nmos::experimental::node_interfaces(nmos::get_host_interfaces(nodeModel.settings));
@@ -311,6 +351,10 @@ void NmosNode::start()
                         receivers.push_back(us(impl_->ids.videoReceiver(camera.index, phase)));
                     }
                     receivers.push_back(us(impl_->ids.audioReceiver(camera.index)));
+                }
+                for (auto const& id : tally.ids())
+                {
+                    receivers.push_back(us(id));
                 }
                 for (auto const& channel : impl_->config.channelList)
                 {
@@ -333,6 +377,7 @@ void NmosNode::start()
                 device.data[U("label")] = web::json::value::string(us(deviceLabel(impl_->config)));
                 addTags(device, impl_->config.nmosTags);
                 nmos::insert_resource(nodeModel.node_resources, std::move(device));
+                tally.insert(nodeModel, impl_->ids.device);
                 nmos::rational const rate{impl_->config.format.rateNum, impl_->config.format.rateDen};
                 for (auto const& camera : impl_->config.cameras)
                 {
@@ -602,6 +647,7 @@ void NmosNode::start()
                 auto lock = nodeModel.write_lock();
                 nodeModel.notify();
             }
+            tally.stop();
             for (int i = 0; i < 100 && !impl_->deregistered.load(); ++i)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));

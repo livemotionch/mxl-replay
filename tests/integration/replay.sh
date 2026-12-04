@@ -132,7 +132,7 @@ curl -sf -X POST "http://127.0.0.1:${PORT}/api/v1/channels/1/transport" \
   -H 'content-type: application/json' -d '{"command":"pause"}' | grep -q channels
 tsl tcp "$TSL_TCP" 16
 shot_is playing
-curl -sf "http://127.0.0.1:${PORT}/metrics" | grep -q 'mxl_replay_tally_plays_total{channel="1"} 2'
+curl -sf "http://127.0.0.1:${PORT}/metrics" | grep -q 'mxl_replay_tally_plays_total{channel="1",path="tsl"} 2'
 test "$(grep -c '"tally_play"' "$DIR/log.txt")" = 2
 # Operators (docs/plans/multiview.md): one operator owns both channels and controls channel 1.
 API="http://127.0.0.1:${PORT}/api/v1"

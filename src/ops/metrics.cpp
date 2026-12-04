@@ -51,17 +51,25 @@ void Metrics::observe(std::string const& name, Labels const& labels, double seco
     auto& hist = histograms_[key(name, labels)];
     if (hist.buckets.empty())
     {
-        hist.buckets.assign(bounds_.size(), 0);
+        auto const named = namedBounds_.find(name);
+        hist.bounds = named != namedBounds_.end() ? named->second : bounds_;
+        hist.buckets.assign(hist.bounds.size(), 0);
     }
     ++hist.count;
     hist.sum += seconds;
-    for (std::size_t i = 0; i < bounds_.size(); ++i)
+    for (std::size_t i = 0; i < hist.bounds.size(); ++i)
     {
-        if (seconds <= bounds_[i])
+        if (seconds <= hist.bounds[i])
         {
             ++hist.buckets[i];
         }
     }
+}
+
+void Metrics::setBounds(std::string const& name, std::vector<double> bounds)
+{
+    std::lock_guard lock{mutex_};
+    namedBounds_[name] = std::move(bounds);
 }
 
 std::string Metrics::render() const
@@ -82,9 +90,9 @@ std::string Metrics::render() const
         {
             extra = name.substr(brace + 1, name.size() - brace - 2);
         }
-        for (std::size_t i = 0; i < bounds_.size(); ++i)
+        for (std::size_t i = 0; i < hist.bounds.size(); ++i)
         {
-            out << "mxl_replay_" << base << "_bucket{le=\"" << bounds_[i] << '"';
+            out << "mxl_replay_" << base << "_bucket{le=\"" << hist.bounds[i] << '"';
             if (!extra.empty())
             {
                 out << ',' << extra;

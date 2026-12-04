@@ -12,6 +12,8 @@ struct NmosIds
     std::string domain;
     [[nodiscard]] std::string videoReceiver(int camera, int phase) const;
     [[nodiscard]] std::string audioReceiver(int camera) const;
+    // The IS-07 tally receivers: a camera's ("Cam <n> Tally Program") or a channel's ("LSM A Tally Program").
+    [[nodiscard]] std::string tallyReceiver(bool camera, int index, bool program) const;
     [[nodiscard]] std::string videoSource(int channel) const;
     [[nodiscard]] std::string videoSender(int channel) const;
     [[nodiscard]] std::string videoFlow(int channel, std::string const& formatToken) const;

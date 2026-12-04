@@ -22,6 +22,11 @@ std::string NmosIds::audioReceiver(int camera) const
     return nameFor(seed, "in/" + std::to_string(camera) + "/audio");
 }
 
+std::string NmosIds::tallyReceiver(bool camera, int index, bool program) const
+{
+    return nameFor(seed, std::string(camera ? "in/" : "out/") + std::to_string(index) + "/tally/" + (program ? "program" : "preview"));
+}
+
 std::string NmosIds::videoSource(int channel) const
 {
     return nameFor(seed, "out/" + std::to_string(channel) + "/video/source");

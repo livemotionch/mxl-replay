@@ -392,7 +392,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         }
         metrics_.inc("interpolation_fallbacks_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("live_raw_pictures_total", {{"channel", std::to_string(index)}}, 0);
-        metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}, {"path", "is07"}}, 0);
+        metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}, {"path", "tsl"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "cut"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "mix"}}, 0);
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(index)}}, 0);
@@ -401,6 +402,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     }
     metrics_.inc("jobs_held_seconds_total", {{"kind", "render"}}, 0);
     metrics_.inc("jobs_held_seconds_total", {{"kind", "export"}}, 0);
+    // IS-07 tally: creation_timestamp to receipt (the stack's docs/tally-is07.md §4.3).
+    metrics_.setBounds("tally_latency_seconds", {0.001, 0.002, 0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.5, 1});
     if (config_.tslEnable)
     {
         metrics_.inc("tsl_packets_total", {}, 0);
@@ -2774,7 +2777,7 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::shar
         channel.state = stateOf(runtime);
         channel.speed = runtime.liveMode ? 1.0 : runtime.scheduler.speed;
         channel.timecode = runtime.timecode;
-        channel.tally = effectiveTally(runtime.tslLh, runtime.tslRh, runtime.tslText);
+        channel.tally = runtime.tally.numeric();
         channel.controlled = std::find(found->controlled.begin(), found->controlled.end(), index) != found->controlled.end();
         channel.primary = index == found->primary();
         channel.hasPicture = runtime.lastV210 && runtime.lastV210->size() >= pictureBytes;
@@ -2804,7 +2807,7 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::shar
             auto const& channel = channels_[c];
             if ((channel.rendered ? channel.renderedCamera : channel.scheduler.camera) == tile.camera)
             {
-                camera.on.push_back({static_cast<int>(c) + 1, config_.channelList[c].label, effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) == 1});
+                camera.on.push_back({static_cast<int>(c) + 1, config_.channelList[c].label, channel.tally.numeric() == 1});
             }
         }
         state.cameras.push_back(std::move(camera));
@@ -2892,27 +2895,76 @@ void Engine::applyTally(TslMessage const& message)
                 continue;
             }
             auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-            auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
-            bool const wasRed = runtime.tslLh == 1 || runtime.tslText == 1;
-            runtime.tslLh = display.lh;
-            runtime.tslRh = display.rh;
-            runtime.tslText = display.text;
-            bool const red = display.lh == 1 || display.text == 1;
-            auto const shot = runtime.shot.state;
-            // Only the rising edge: a red that stays on (the controller repeats it) never plays again.
-            if (!red || wasRed || !cfg.playOnTally || runtime.liveMode || (shot != ShotState::Cued && shot != ShotState::Paused))
+            // Only the rising edge: a red that stays on (the controller repeats it) never plays again. Ignored while
+            // the channel's IS-07 receivers are activated (the TSL tally is still kept).
+            if (!runtime.tally.applyTsl(display.lh, display.rh, display.text))
             {
                 continue;
             }
-            play(channel);
-            runtime.tallyPlayNs = taiNowNs();
-            metrics_.inc("tally_plays_total", {{"channel", std::to_string(channel)}});
-            logInfo("tally_play", {{"channel", std::to_string(channel)}, {"label", cfg.label}, {"display", std::to_string(display.index)},
-                                      {"shot", shotStateName(shot)}, {"clip", runtime.shot.clipId}});
-            played = true;
+            played = playOnTally(channel, "tsl", "display", std::to_string(display.index)) || played;
         }
     }
     // As after an API command: the flows of the next grains start now.
+    if (played && bufferReady_)
+    {
+        planFlows();
+    }
+}
+
+bool Engine::playOnTally(int channel, char const* path, char const* key, std::string const& value)
+{
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto const shot = runtime.shot.state;
+    if (!cfg.playOnTally || runtime.liveMode || (shot != ShotState::Cued && shot != ShotState::Paused))
+    {
+        return false;
+    }
+    play(channel);
+    runtime.tallyPlayNs = taiNowNs();
+    metrics_.inc("tally_plays_total", {{"channel", std::to_string(channel)}, {"path", path}});
+    logInfo("tally_play", {{"channel", std::to_string(channel)}, {"label", cfg.label}, {"path", path}, {key, value}, {"shot", shotStateName(shot)},
+                              {"clip", runtime.shot.clipId}});
+    return true;
+}
+
+void Engine::applyTallyInput(bool camera, int index, TallyKind kind, bool value, TallyLink link, std::int64_t originNs, std::int64_t creationNs)
+{
+    if (link == TallyLink::Ok && creationNs > 0)
+    {
+        auto const now = static_cast<std::int64_t>(taiNowNs());
+        metrics_.observe("tally_latency_seconds", {}, static_cast<double>(std::max<std::int64_t>(0, now - creationNs)) / 1e9);
+    }
+    bool played = false;
+    {
+        std::lock_guard lock{mutex_};
+        if (camera)
+        {
+            for (std::size_t i = 0; i < config_.cameras.size(); ++i)
+            {
+                if (config_.cameras[i].index == index && i < cameras_.size())
+                {
+                    cameras_[i].tally.applyIs07(kind, value, link);
+                }
+            }
+            return;
+        }
+        if (index < 1 || index > static_cast<int>(channels_.size()))
+        {
+            return;
+        }
+        auto& runtime = channels_[static_cast<std::size_t>(index - 1)];
+        auto const was = runtime.tally.link() + "/" + runtime.tally.path();
+        if (runtime.tally.applyIs07(kind, value, link))
+        {
+            played = playOnTally(index, "is07", "origin_ns", std::to_string(originNs));
+        }
+        if (auto const now = runtime.tally.link() + "/" + runtime.tally.path(); now != was)
+        {
+            logInfo("tally_link", {{"channel", std::to_string(index)}, {"link", runtime.tally.link()}, {"path", runtime.tally.path()},
+                                      {"was", was}});
+        }
+    }
     if (played && bufferReady_)
     {
         planFlows();
@@ -5223,7 +5275,8 @@ std::string Engine::statusJson() const
             << ",\"record\":" << (cfg.record ? "true" : "false") << ",\"phases\":" << cfg.phases << ",\"hfr_factor\":" << hfrFactor(cfg.index)
             << ",\"frames\":" << camera.ring.size() << ",\"dropped\":" << camera.dropped << ",\"phase_missing\":" << camera.phaseMissing
             << ",\"scaled\":" << (camera.scaled ? "true" : "false") << ",\"protected_bytes\":" << camera.ring.protectedBytes()
-            << ",\"disk_bytes\":" << camera.ring.diskBytes() << ",\"segments\":" << camera.ring.segmentCount();
+            << ",\"disk_bytes\":" << camera.ring.diskBytes() << ",\"segments\":" << camera.ring.segmentCount()
+            << ",\"tally\":" << camera.tally.numeric() << ",\"tally_state\":" << camera.tally.json();
         // The buffer on the timeline; recording: a frame within the last second.
         auto const newest = camera.ring.newestNs();
         out << ",\"oldest_ns\":" << camera.ring.oldestNs() << ",\"newest_ns\":" << newest << ",\"buffer_hours\":" << cfg.bufferHours
@@ -5259,8 +5312,8 @@ std::string Engine::statusJson() const
             << ",\"in_tc\":" << tc(static_cast<std::int64_t>(channel.inNs)) << ",\"out_tc\":" << tc(static_cast<std::int64_t>(channel.outNs))
             << ",\"shot_id\":" << jsonString(channel.shot.clipId) << ",\"playlist\":" << jsonString(channel.playlistId)
             << ",\"playlist_index\":" << (channel.entryGone ? -1 : channel.playlistIndex) << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
-            << ",\"tsl_lh\":" << channel.tslLh << ",\"tsl_rh\":" << channel.tslRh << ",\"tsl_text_tally\":" << channel.tslText
-            << ",\"tally\":" << effectiveTally(channel.tslLh, channel.tslRh, channel.tslText) << ",\"tally_play_ns\":" << channel.tallyPlayNs
+            << ",\"tsl_lh\":" << channel.tally.tslLh() << ",\"tsl_rh\":" << channel.tally.tslRh() << ",\"tsl_text_tally\":" << channel.tally.tslText()
+            << ",\"tally\":" << channel.tally.numeric() << ",\"tally_state\":" << channel.tally.json() << ",\"tally_play_ns\":" << channel.tallyPlayNs
             << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false");
         auto const owner = operators_.ownerOf(cfg.index);
         out << ",\"operator\":" << (owner == 0 ? std::string("null") : std::to_string(owner));

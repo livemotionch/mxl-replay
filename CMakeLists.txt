@@ -88,6 +88,7 @@ add_library(replay-core STATIC
     src/playout/transition.cpp
     src/playout/multiview.cpp
     src/tally/tsl.cpp
+    src/tally/state.cpp
     src/library/catalog.cpp
     src/library/tags.cpp
     src/config/config.cpp
@@ -294,7 +295,11 @@ if(REPLAY_WITH_NMOS)
     set(CMAKE_CXX_STANDARD 20)
     target_compile_definitions(replay-core PUBLIC REPLAY_WITH_NMOS=1)
     target_link_libraries(replay-core PUBLIC nmos-cpp::nmos-cpp)
-    set_source_files_properties(src/nmos/node.cpp PROPERTIES
+    target_sources(replay-core PRIVATE src/nmos/tally_receivers.cpp)
+    if(TARGET unit-tests)
+        target_sources(unit-tests PRIVATE tests/unit/test_tally_is07.cpp)
+    endif()
+    set_source_files_properties(src/nmos/node.cpp src/nmos/tally_receivers.cpp tests/unit/test_tally_is07.cpp PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         COMPILE_OPTIONS "-w")
