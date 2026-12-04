@@ -695,6 +695,75 @@ TEST_CASE("audio meters: the peak of the last grains per channel in dBFS, the fl
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("audio meters at the synced pick: live the inputs', else the stored audio where the channel plays, silent when it stands still")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-pick-meters";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "2"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+                                       {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"},
+                                       {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"REPLAY_AUDIO_CHANNELS", "2"}},
+        {});
+    auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
+    engine->openBuffer();
+    // Camera 1 at 0.5 (-6 dB), camera 2 at 0.25 (-12 dB) for 60 frames; then their inputs go quiet (0.1: -20 dB).
+    for (int i = 0; i < 60; ++i)
+    {
+        for (int camera = 1; camera <= 2; ++camera)
+        {
+            engine->ingestAudio(camera, at(i), std::vector<float>(960 * 2, camera == 1 ? 0.5F : 0.25F), 2);
+            Frame10 frame;
+            frame.allocate(64, 32);
+            frame.fill(300, 512, 512);
+            engine->ingestVideo(camera, 1, at(i), std::move(frame));
+        }
+    }
+    for (int i = 0; i <= PeakMeter::kGrains; ++i)
+    {
+        engine->ingestAudio(1, at(60 + i), std::vector<float>(960 * 2, 0.1F), 2);
+        engine->ingestAudio(2, at(60 + i), std::vector<float>(960 * 2, 0.1F), 2);
+    }
+    auto const tiles = [&] {
+        Json doc;
+        REQUIRE(parseJson(engine->statusJson(), doc));
+        std::vector<double> peaks;
+        for (auto const& tile : doc.get("operators")->items.at(0).get("multiview")->get("cameras")->items)
+        {
+            peaks.push_back(jsonDouble(tile.get("audio_peak_db")->items.at(0)).value_or(0));
+        }
+        return peaks;
+    };
+    // Live: the inputs' meters.
+    CHECK(tiles() == std::vector<double>{-20, -20});
+    // Paused in the buffer: silent.
+    engine->setPosition(1, at(10));
+    std::uint64_t out = at(400);
+    for (int i = 0; i < 3; ++i, out += kPeriod)
+    {
+        (void)engine->render(1, out);
+    }
+    CHECK(tiles() == std::vector<double>{-100, -100});
+    // Playing: each camera's stored audio at the position.
+    engine->play(1);
+    for (int i = 0; i < 3; ++i, out += kPeriod)
+    {
+        (void)engine->render(1, out);
+    }
+    auto const playing = tiles();
+    REQUIRE(playing.size() == 2);
+    CHECK(playing[0] == doctest::Approx(-6.0).epsilon(0.02));
+    CHECK(playing[1] == doctest::Approx(-12.0).epsilon(0.02));
+    // Paused again: silent once the window has passed.
+    engine->pause(1);
+    for (int i = 0; i < PeakMeter::kGrains + 1; ++i, out += kPeriod)
+    {
+        (void)engine->render(1, out);
+    }
+    CHECK(tiles() == std::vector<double>{-100, -100});
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("REPLAY_AUDIO_CHANNELS: recorded, played and metered with that many channels; older recordings fit in")
 {
     // Remapping: more are silent, fewer dropped, mono fills a pair, one output channel is the pair's mean.

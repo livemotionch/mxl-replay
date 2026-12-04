@@ -1336,6 +1336,8 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         audioReady(pcm);
         lock.lock();
     }
+    // An upload has no TAI relation to the cameras: the pick shows NO FRAME and its meters are silent.
+    feedPickMeters(channel, lock, followNs, still || camera == kLibraryCamera);
     MotionMode motion = motionOf(channel);
     if (motion == MotionMode::Interpolate && !gpuInterpolate())
     {
@@ -2713,6 +2715,16 @@ void Engine::writeOperator(std::ostream& out, Operator const& op) const
         else
         {
             out << ",\"frame_ns\":null,\"offset_ns\":null,\"tc\":null";
+        }
+        // The camera's audio at the pick: live its input's meter, else its stored audio at the primary's position
+        // (silent while the primary stands still; render).
+        if (auto const i = static_cast<std::size_t>(tile.camera - 1); tile.camera >= 1 && i < cameras_.size())
+        {
+            auto const& camera = cameras_[i];
+            out << ",\"audio_peak_db\":"
+                << (primary.liveMode                 ? meterJson(camera.meter, camera.meterNs)
+                    : i < primary.pickMeters.size() ? meterJson(primary.pickMeters[i], primary.pickMetersNs)
+                                                     : meterJson(PeakMeter{}, 0));
         }
         // Every channel showing this camera now, whoever owns it.
         out << ",\"on\":[";
@@ -4898,6 +4910,59 @@ Catalog::Playlist const& Engine::currentPlaylist(int channel)
     return runtime.plan;
 }
 
+void Engine::feedPickMeters(int channel, std::unique_lock<std::recursive_mutex>& lock, std::uint64_t positionNs, bool still)
+{
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto const& ops = operators_.list();
+    bool const primary = std::any_of(ops.begin(), ops.end(), [&](Operator const& op) { return op.primary() == channel; });
+    if (!primary || runtime.liveMode)
+    {
+        // Live, the pick's meters are the cameras' own (writeOperator).
+        runtime.pickMetersNs = 0;
+        return;
+    }
+    auto const n = cameras_.size();
+    runtime.pickMeters.resize(n);
+    std::vector<std::vector<float>> levels(n);
+    if (!still)
+    {
+        // Each camera's stored audio on the house frame of the position, from a frame within half a frame of it
+        // (as the pick's own rule: a camera that recorded nothing there is silent).
+        auto const period = std::max<std::int64_t>(1, framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+        auto const house = static_cast<std::uint64_t>(period);
+        auto const at = (positionNs + house / 2) / house * house;
+        std::vector<FrameRing const*> rings(n, nullptr);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (config_.cameras[i].record)
+            {
+                rings[i] = &cameras_[i].ring;
+            }
+        }
+        lock.unlock();
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (rings[i] == nullptr)
+            {
+                continue;
+            }
+            auto const ns = rings[i]->nearestNs(at);
+            if (ns != 0 && (ns > at ? ns - at : at - ns) <= house / 2)
+            {
+                levels[i] = rings[i]->findNearestAudio(ns);
+            }
+        }
+        lock.lock();
+    }
+    auto const ac = config_.audioChannels;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        // Frames keep the channels of their time: the meter takes REPLAY_AUDIO_CHANNELS.
+        runtime.pickMeters[i].feed(levels[i].empty() ? levels[i] : fitStoredAudio(levels[i]), ac);
+    }
+    runtime.pickMetersNs = taiNowNs();
+}
+
 void Engine::maybeStartTransition(int channel)
 {
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
@@ -5236,6 +5301,22 @@ std::int64_t Engine::countdowns(ChannelRuntime const& channel, Catalog::Playlist
     return listLeft;
 }
 
+std::string Engine::meterJson(PeakMeter const& meter, std::uint64_t fedNs) const
+{
+    // The peak of about the last 150 ms per side in dBFS; the floor once no grain came for half a second.
+    auto const grains = meterGrains(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+    auto db = fedNs != 0 && fedNs + 500000000ull >= taiNowNs() ? meter.peakDb(grains) : std::vector<float>{};
+    db.resize(static_cast<std::size_t>(config_.audioChannels), PeakMeter::kFloorDb);
+    std::ostringstream m;
+    m << '[';
+    for (std::size_t c = 0; c < db.size(); ++c)
+    {
+        m << (c != 0 ? "," : "") << std::round(db[c] * 10) / 10;
+    }
+    m << ']';
+    return m.str();
+}
+
 std::string Engine::statusJson() const
 {
     std::lock_guard lock{mutex_};
@@ -5244,20 +5325,6 @@ std::string Engine::statusJson() const
     auto const now = taiNowNs();
     auto const tc = [&](std::int64_t ns) {
         return jsonString(formatTimecode(static_cast<std::uint64_t>(std::max<std::int64_t>(0, ns)), config_.format.rateNum, config_.format.rateDen));
-    };
-    // Audio meters: the peak of about the last 150 ms per side in dBFS; the floor once no grain came for half a second.
-    auto const grains = meterGrains(period);
-    auto const meterJson = [&](PeakMeter const& meter, std::uint64_t fedNs) {
-        auto db = fedNs != 0 && fedNs + 500000000ull >= now ? meter.peakDb(grains) : std::vector<float>{};
-        db.resize(static_cast<std::size_t>(config_.audioChannels), PeakMeter::kFloorDb);
-        std::ostringstream m;
-        m << '[';
-        for (std::size_t c = 0; c < db.size(); ++c)
-        {
-            m << (c != 0 ? "," : "") << std::round(db[c] * 10) / 10;
-        }
-        m << ']';
-        return m.str();
     };
     auto const routeState = [&](int camera, int phase, bool video) {
         auto const it = routes_.find(std::to_string(camera) + (video ? "v" : "a") + std::to_string(phase));

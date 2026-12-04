@@ -27,6 +27,12 @@ const frameOf = (cam: number) => {
 };
 
 // With a clip loaded on the channel under control, a tile changes the clip's angle.
+// The meter where the picture is: the camera at the synced pick while the followed channel is not live, else its input.
+const meterOf = (cam: { index: number; audio_peak_db?: number[] }) => {
+  const mv = operator.value?.multiview;
+  if (!mv || mv.live) return cam.audio_peak_db;
+  return mv.cameras.find((c) => c.camera === cam.index)?.audio_peak_db ?? cam.audio_peak_db;
+};
 const clipOnControl = computed(() => (control.value ? editedClip(control.value) : null));
 const recording = computed(() => cameras.value.filter((c) => c.record && c.recording).length);
 const recordable = computed(() => cameras.value.filter((c) => c.record).length);
@@ -66,7 +72,7 @@ const onCam = (cam: number) => myChannels.value.filter((c) => c.camera === cam);
           <span v-else class="noframe">NO FRAME</span>
         </template>
         <Picture v-else :src="`/api/v1/cameras/${cam.index}/preview.jpg`" :tile="`cam${cam.index}`" :interval="500" :alt="cam.label" />
-        <AudioMeter class="vu" small :channels="audioChannels" :db="cam.audio_peak_db" />
+        <AudioMeter class="vu" small :channels="audioChannels" :db="meterOf(cam)" />
         <span class="tag">
           <b v-for="c in onCam(cam.index)" :key="c.index" :class="{ act: control?.index === c.index, air: onAir(c) }">{{ letter(c) }}</b>
         </span>

@@ -69,7 +69,12 @@ live delay).
   primary plays an upload clip, the camera tiles show NO FRAME (the channel tile shows the upload).
 - Pure function `multiviewPick` in `src/playout/multiview.{hpp,cpp}`, index only (`nearestNs`), no reads.
 - Status per operator: `multiview: {follow, position_ns, live, cameras:[{camera, frame_ns|null,
-  offset_ns, tc, on:[channels showing this camera now]}]}`.
+  offset_ns, tc, on:[channels showing this camera now], audio_peak_db}]}`.
+- The pick's audio meters (1.8.7-lm.10): the primary's playout thread reads, each grain while it is not live
+  and moves, every recording camera's stored audio on the house frame of its position (audio only, no picture;
+  a frame within half a frame, else silence) into a meter per camera (`feedPickMeters`, the engine lock released
+  for the reads); standing still it feeds silence, as its output is silent. Live, the tiles' meters are the
+  inputs'. Only operators' primaries read: per grain one audio read per camera.
 
 ## 3. Composer and sender (per operator with `OP<n>_MULTIVIEW`)
 

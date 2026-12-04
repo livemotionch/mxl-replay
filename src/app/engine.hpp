@@ -538,6 +538,11 @@ private:
         // The output's audio level (operator screen meters) and when it last had a grain.
         PeakMeter meter;
         std::uint64_t meterNs = 0;
+        // The synced pick's audio meters (docs/plans/multiview.md §2), one per camera: each camera's stored audio at
+        // the position the channel shows, while it is an operator's primary and not live; silent while it stands
+        // still (feedPickMeters). pickMetersNs: when they last had a grain (0: not fed).
+        std::vector<PeakMeter> pickMeters;
+        std::uint64_t pickMetersNs = 0;
         Frame10 last;
         // The last output picture, replaced (never written into) each grain: a reader (the multiview, the preview)
         // takes a reference under the lock and reads it without.
@@ -721,6 +726,10 @@ private:
     void saveRoutes() const;
     // One operator's status object, its synced pick included (lock held).
     void writeOperator(std::ostream& out, Operator const& op) const;
+    // A meter as the status's `audio_peak_db` (lock held).
+    [[nodiscard]] std::string meterJson(PeakMeter const& meter, std::uint64_t fedNs) const;
+    // Feeds `channel`'s synced pick meters for the grain at `positionNs` (lock held; released for the reads).
+    void feedPickMeters(int channel, std::unique_lock<std::recursive_mutex>& lock, std::uint64_t positionNs, bool still);
     // The synced pick of the operator's primary channel at its last rendered grain (lock held).
     [[nodiscard]] std::vector<MultiviewTile> multiviewPickOf(Operator const& op, std::uint64_t& positionNs) const;
     // Writes settings_ to the state directory's config.json (lock held). False with `error` when it cannot.

@@ -585,7 +585,9 @@ uses only the API of §8.5 and §8.9.
   of the picture's height) and small on each camera tile (its input), one bar per audio
   channel (`REPLAY_AUDIO_CHANNELS`, §5.4) in pairs, thinner with more channels; with more
   than two, the monitor's meter numbers each pair with its first channel (1, 3, 5, …) under
-  it. A meter's size is fixed for the setting. The status has `audio_peak_db` per camera and per channel,
+  it. A meter's size is fixed for the setting. With operators (§8.9) a camera tile's meter is
+  the camera at the synced pick (`multiview.cameras[].audio_peak_db`): its stored audio where
+  the channel plays, none while it stands still. The status has `audio_peak_db` per camera and per channel,
   one value per audio channel: the sample peak over the last grains of about 150 ms (4 at
   25p, 8 at 50p or more), in dBFS with one decimal, −100 when silent or when no grain came
   for 0.5 s. The page rises at once, falls at 20 dB/s and holds the highest peak for 1.5 s as
@@ -1042,8 +1044,12 @@ grain's wait for the recorder).
 
 - `GET /api/v1/operators` and `GET /api/v1/operators/{o}`: `index`, `label`, `channels`,
   `controlled`, `primary`, and `multiview`: `enabled`, `follow` (the primary), `position_ns`,
-  `live`, `cameras: [{camera, frame_ns, offset_ns, tc, on}]` (`frame_ns`, `offset_ns` and
-  `tc` null for NO FRAME; `on` every channel showing the camera now).
+  `live`, `cameras: [{camera, frame_ns, offset_ns, tc, on, audio_peak_db}]` (`frame_ns`, `offset_ns` and
+  `tc` null for NO FRAME; `on` every channel showing the camera now; `audio_peak_db` the camera's
+  meter at the pick, as §8.2a's: while the primary is live its input's, else its stored audio
+  on the house frame of the primary's position (a frame within half a frame of it, else silent),
+  and −100 while the primary stands still: paused, cued, at a clip's end, black or at speed 0,
+  as its output is silent then. A camera tile shows this meter when the multiview is not live).
 - `POST /api/v1/operators/{o}/control {"channels":[2]}` answers the status; 400 for an empty
   list or a channel the operator does not own, 404 for an unknown operator. Only the exact
   paths answer; anything else under `/api/v1/operators/{o}` is 404.

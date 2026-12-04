@@ -61,6 +61,8 @@ export interface MultiviewCamera {
   offset_ns: number | null;
   tc: string | null;
   on: number[];
+  /** The camera's audio at the pick: live its input's, else its stored audio at the position (silent standing still). */
+  audio_peak_db?: number[];
 }
 
 export interface Operator {
