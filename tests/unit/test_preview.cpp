@@ -945,3 +945,40 @@ TEST_CASE("mosaic MXL output: every grain, also when a write takes more than hal
     // 50/2 is the same grid.
     CHECK(MosaicMxlOutput::nextGrain(n, n * period + 22'000'000, 50, 2) == n + 1);
 }
+
+TEST_CASE("nv12ToV210: SSSE3 and scalar the same words, every width, padding zero")
+{
+    using namespace replay;
+    std::uint32_t seed = 12345;
+    auto const rnd = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<std::uint8_t>(seed >> 24);
+    };
+    for (int const w : {2, 6, 8, 12, 14, 64, 1286, 1920, 3840})
+    {
+        int const h = 6;
+        int const pitch = w + 32; // a pitch wider than the row: the reads must stay in their row
+        std::vector<std::uint8_t> luma(static_cast<std::size_t>(pitch * h));
+        std::vector<std::uint8_t> chroma(static_cast<std::size_t>(pitch * h / 2));
+        for (auto& b : luma) b = rnd();
+        for (auto& b : chroma) b = rnd();
+        auto const size = v210Size(w, h);
+        std::vector<std::uint8_t> scalar(size, 0xAB);
+        std::vector<std::uint8_t> simd(size, 0xCD);
+        nv12ToV210Rows(luma.data(), pitch, chroma.data(), pitch, w, 0, h, scalar.data(), false);
+        nv12ToV210Rows(luma.data(), pitch, chroma.data(), pitch, w, 0, h, simd.data(), true);
+        CAPTURE(w);
+        CHECK(scalar == simd);
+        // Group 0 by hand: Cb0 Y0 Cr0 in the first word.
+        std::uint32_t w0 = 0;
+        std::memcpy(&w0, scalar.data(), 4);
+        CHECK(w0 == ((std::uint32_t{chroma[0]} << 2) | (std::uint32_t{luma[0]} << 12) | (std::uint32_t{chroma[1]} << 22)));
+        // The padding after the last group is zero.
+        auto const used = static_cast<std::size_t>((w + 5) / 6) * 16;
+        auto const row = v210RowBytes(w);
+        for (int y = 0; y < h; ++y)
+        {
+            CHECK(std::all_of(scalar.begin() + static_cast<long>(y * row + used), scalar.begin() + static_cast<long>((y + 1) * row), [](std::uint8_t b) { return b == 0; }));
+        }
+    }
+}

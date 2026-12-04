@@ -426,6 +426,31 @@ void MxlBridge::publishMosaic(int op, std::vector<std::uint8_t> const& v210, std
 #endif
 }
 
+bool MxlBridge::publishMosaicInPlace(int op, std::uint64_t taiNs, std::function<void(std::uint8_t*, std::size_t)> const& fill)
+{
+#if !defined(REPLAY_WITH_MXL)
+    (void)op;
+    (void)taiNs;
+    (void)fill;
+    return false;
+#else
+    if (!active_)
+    {
+        return false;
+    }
+    auto const it = impl_->mosaics.find(op);
+    if (it == impl_->mosaics.end() || it->second == nullptr)
+    {
+        return false;
+    }
+    auto const& format = impl_->mosaicFormat;
+    mxlRational const rate{format.rateNum, format.rateDen};
+    // The mosaic format is progressive (PreviewPlan::mxlFormat): one grain.
+    writeGrain(it->second, mxlTimestampToIndex(&rate, taiNs), fill);
+    return true;
+#endif
+}
+
 void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::uint64_t taiNs)
 {
 #if !defined(REPLAY_WITH_MXL)

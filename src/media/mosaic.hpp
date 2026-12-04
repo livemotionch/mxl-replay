@@ -44,6 +44,9 @@ void frameToNv12(Frame10 const& frame, int w, int h, std::uint8_t* nv12);
 // An NV12 picture (8 bit, 4:2:0) into v210 (10 bit, 4:2:2; v210RowBytes(width) a row, the padding zero): each chroma row
 // serves its two lines, the samples shifted to 10 bits. For the mosaics as MXL senders (PREVIEW_MOSAIC_OUTPUT=mxl).
 void nv12ToV210(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height, std::uint8_t* v210);
+// Rows [rowBegin, rowEnd) of the same: SSSE3 when the CPU has it and `simd` (tests compare it with the scalar code).
+void nv12ToV210Rows(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int rowBegin, int rowEnd,
+                    std::uint8_t* v210, bool simd = true);
 // A whole 4:2:2 picture into NV12 planes of the same size (even width and height): luma 10 to 8 bits, each chroma
 // sample the average of its two lines.
 void frameToNv12Planes(Frame10 const& frame, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch);

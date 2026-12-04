@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -150,6 +151,9 @@ public:
     // Writes mosaic `op`'s picture (PREVIEW_MOSAIC_OUTPUT=mxl; 0 the shared mosaic, else that operator's; v210 at
     // PreviewPlan::mxlFormat) for the mosaic grain at `taiNs`. Nothing for a mosaic it has no flow for.
     void publishMosaic(int op, std::vector<std::uint8_t> const& v210, std::uint64_t taiNs);
+    // The same, drawn straight into the grain (no picture of its own, no copy): `fill(payload, size)`, the payload
+    // v210 at PreviewPlan::mxlFormat. False, `fill` not called, when there is no flow for the mosaic.
+    bool publishMosaicInPlace(int op, std::uint64_t taiNs, std::function<void(std::uint8_t*, std::size_t)> const& fill);
     [[nodiscard]] bool active() const { return active_; }
 
 private:

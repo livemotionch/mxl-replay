@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <immintrin.h>
 #include <cstring>
 
 namespace replay
@@ -140,30 +141,95 @@ void v210ToNv12(std::uint8_t const* v210, int width, int height, int w, int h, s
     }
 }
 
+namespace
+{
+// One v210 group (6 pixels, 4 words) from 6 luma bytes and the 6 interleaved CbCr bytes of the same pixels.
+inline void packGroup(std::uint8_t const* Y, std::uint8_t const* C, std::uint32_t* words)
+{
+    auto const s = [](std::uint8_t v) { return static_cast<std::uint32_t>(v) << 2; };
+    words[0] = s(C[0]) | (s(Y[0]) << 10) | (s(C[1]) << 20);
+    words[1] = s(Y[1]) | (s(C[2]) << 10) | (s(Y[2]) << 20);
+    words[2] = s(C[3]) | (s(Y[3]) << 10) | (s(C[4]) << 20);
+    words[3] = s(Y[4]) | (s(C[5]) << 10) | (s(Y[5]) << 20);
+}
+
+// The groups [0, groups) of a row whose 8-byte reads at 6g stay inside the row (6g + 8 <= width), with SSSE3: one
+// pshufb each for the three fields of the four words, from the group's luma (bytes 0-7) and chroma (bytes 8-15).
+__attribute__((target("ssse3"))) void packRowSsse3(std::uint8_t const* Y, std::uint8_t const* C, int groups, std::uint32_t* words)
+{
+    // Field 0 (bits 0-9): C0 Y1 C3 Y4; field 1 (bits 10-19): Y0 C2 Y3 C5; field 2 (bits 20-29): C1 Y2 C4 Y5.
+    // Each byte lands at byte 0, 1 or 2 of its word, then a shift of 2, 4 or 6 bits makes it a 10-bit field.
+    auto const z = static_cast<char>(0x80);
+    __m128i const f0 = _mm_setr_epi8(8, z, z, z, 1, z, z, z, 11, z, z, z, 4, z, z, z);
+    __m128i const f1 = _mm_setr_epi8(z, 0, z, z, z, 10, z, z, z, 3, z, z, z, 13, z, z);
+    __m128i const f2 = _mm_setr_epi8(z, z, 9, z, z, z, 2, z, z, z, 12, z, z, z, 5, z);
+    for (int g = 0; g < groups; ++g)
+    {
+        auto const x = static_cast<std::size_t>(g) * 6;
+        __m128i const src = _mm_unpacklo_epi64(_mm_loadl_epi64(reinterpret_cast<__m128i const*>(Y + x)),
+                                               _mm_loadl_epi64(reinterpret_cast<__m128i const*>(C + x)));
+        __m128i const w = _mm_or_si128(_mm_or_si128(_mm_slli_epi32(_mm_shuffle_epi8(src, f0), 2), _mm_slli_epi32(_mm_shuffle_epi8(src, f1), 4)),
+                                       _mm_slli_epi32(_mm_shuffle_epi8(src, f2), 6));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(words + 4 * static_cast<std::size_t>(g)), w);
+    }
+}
+
+bool haveSsse3()
+{
+    static bool const have = __builtin_cpu_supports("ssse3");
+    return have;
+}
+} // namespace
+
 void nv12ToV210(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height, std::uint8_t* v210)
+{
+    nv12ToV210Rows(luma, lumaPitch, chroma, chromaPitch, width, 0, height, v210);
+}
+
+void nv12ToV210Rows(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int rowBegin, int rowEnd,
+                    std::uint8_t* v210, bool simd)
 {
     auto const rowBytes = v210RowBytes(width);
     int const groups = (width + 5) / 6;
-    for (int y = 0; y < height; ++y)
+    // Groups whose 8-byte reads stay inside the row; the rest (and a width that is not a multiple of 6) element by
+    // element, the last group repeating its last pixel.
+    int const fast = width >= 8 ? (width - 8) / 6 + 1 : 0;
+    bool const vector = simd && haveSsse3();
+    for (int y = rowBegin; y < rowEnd; ++y)
     {
         auto const* Y = luma + static_cast<std::size_t>(y) * static_cast<std::size_t>(lumaPitch);
         auto const* C = chroma + static_cast<std::size_t>(y / 2) * static_cast<std::size_t>(chromaPitch);
         auto* out = v210 + static_cast<std::size_t>(y) * rowBytes;
-        std::memset(out, 0, rowBytes);
         auto* words = reinterpret_cast<std::uint32_t*>(out);
-        for (int g = 0; g < groups; ++g)
+        int g = 0;
+        if (vector)
+        {
+            packRowSsse3(Y, C, fast, words);
+            g = fast;
+        }
+        for (; g < groups; ++g)
         {
             int const x = g * 6;
-            // The last group of a width that is not a multiple of 6 repeats its last pixel.
-            auto const y10 = [&](int i) { return static_cast<std::uint32_t>(Y[std::min(x + i, width - 1)]) << 2; };
-            auto const c10 = [&](int pair, int which) {
-                int const p = std::min(x / 2 + pair, (width - 1) / 2);
-                return static_cast<std::uint32_t>(C[2 * p + which]) << 2;
-            };
-            words[4 * g + 0] = c10(0, 0) | (y10(0) << 10) | (c10(0, 1) << 20);
-            words[4 * g + 1] = y10(1) | (c10(1, 0) << 10) | (y10(2) << 20);
-            words[4 * g + 2] = c10(1, 1) | (y10(3) << 10) | (c10(2, 0) << 20);
-            words[4 * g + 3] = y10(4) | (c10(2, 1) << 10) | (y10(5) << 20);
+            if (x + 6 <= width)
+            {
+                packGroup(Y + x, C + x, words + 4 * g);
+                continue;
+            }
+            std::uint8_t y6[6];
+            std::uint8_t c6[6];
+            for (int i = 0; i < 6; ++i)
+            {
+                y6[i] = Y[std::min(x + i, width - 1)];
+                int const p = std::min(x / 2 + i / 2, (width - 1) / 2);
+                c6[i] = C[2 * p + (i & 1)];
+            }
+            packGroup(y6, c6, words + 4 * g);
+        }
+        // Any padding after the last group zero (v210RowBytes has none today).
+        auto const used = static_cast<std::size_t>(groups) * 16;
+        if (rowBytes > used)
+        {
+            std::memset(out + used, 0, rowBytes - used);
         }
     }
 }

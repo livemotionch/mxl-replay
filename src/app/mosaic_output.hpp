@@ -52,7 +52,6 @@ private:
     int op_;
     VideoFormat format_;
     std::vector<std::uint8_t> nv12_;
-    std::vector<std::uint8_t> v210_;
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<bool> failed_{false};
     std::atomic<bool> stop_{false};

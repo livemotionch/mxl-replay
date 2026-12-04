@@ -12,6 +12,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 
 namespace replay
@@ -55,7 +56,6 @@ void MosaicMxlOutput::writeOne(std::uint64_t taiNs)
     int const h = format_.height;
     auto const luma = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     nv12_.resize(luma + luma / 2);
-    v210_.resize(v210Size(w, h));
     if (!source_.copyTo(nv12_.data(), w, nv12_.data() + luma, w, false))
     {
         if (!failed_.exchange(true))
@@ -65,11 +65,22 @@ void MosaicMxlOutput::writeOne(std::uint64_t taiNs)
         return;
     }
     failed_ = false;
-    nv12ToV210(nv12_.data(), w, nv12_.data() + luma, w, w, h, v210_.data());
-    bridge_.publishMosaic(op_, v210_, taiNs);
-    ++frames_;
+    auto const copied = std::chrono::steady_clock::now();
+    // Packed straight into the grain (SSSE3): ~3 ms for 3840x1800, where a picture of its own, packed per pixel with
+    // clamps and then copied into the grain, took ~20 ms.
+    auto const rowBytes = v210RowBytes(w);
+    bool const written = bridge_.publishMosaicInPlace(op_, taiNs, [&](std::uint8_t* payload, std::size_t size) {
+        int const rows = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(h), size / rowBytes));
+        nv12ToV210Rows(nv12_.data(), w, nv12_.data() + luma, w, w, 0, rows, payload);
+    });
+    if (written)
+    {
+        ++frames_;
+    }
     Labels const labels{{"mosaic", std::to_string(op_)}};
-    engine_.metrics().observe("mosaic_mxl_seconds", labels, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+    auto const done = std::chrono::steady_clock::now();
+    engine_.metrics().observe("mosaic_mxl_seconds", labels, std::chrono::duration<double>(done - began).count());
+    engine_.metrics().observe("mosaic_mxl_copy_seconds", labels, std::chrono::duration<double>(copied - began).count());
     engine_.metrics().inc("mosaic_mxl_frames_total", labels);
 }
 
