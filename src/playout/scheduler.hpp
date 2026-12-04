@@ -71,6 +71,9 @@ struct LogLimit
 // grain, a resync.
 struct PlayoutGrid : LogLimit
 {
+    // Grains the output may run late and still catch up (each grain written, back to back) instead of jumping to
+    // the current grain (REPLAY_OUTPUT_SLACK_GRAINS, default 2).
+    std::uint64_t slack = 2;
     std::uint64_t next = 0;
     std::uint64_t resyncs = 0;
     // The grains the last resync jumped (negative: back).

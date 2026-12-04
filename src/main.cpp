@@ -379,6 +379,7 @@ int main(int argc, char** argv)
                 replay::Labels const publishLabels{{"channel", std::to_string(channel)}, {"stage", "publish"}};
                 engine.metrics().inc("output_resyncs_total", labels, 0);
                 replay::PlayoutGrid grid;
+                grid.slack = static_cast<std::uint64_t>(engine.config().outputSlackGrains);
                 while (!gStop.load())
                 {
                     // Start, or more than two grains late: continue at the current grain (a resync).

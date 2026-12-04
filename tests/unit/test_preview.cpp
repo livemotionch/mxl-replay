@@ -596,6 +596,24 @@ TEST_CASE("a channel more than two grains late resyncs once, counted and logged 
     CHECK(grid.toLog(130 * s) == 0); // nothing new
 }
 
+TEST_CASE("an output slack of four grains catches up four grains late and resyncs only beyond")
+{
+    PlayoutGrid grid;
+    grid.slack = 4;
+    bool resynced = false;
+    CHECK(grid.take(100, resynced) == 100);
+    CHECK(grid.take(105, resynced) == 101); // four late: every grain is still written
+    CHECK_FALSE(resynced);
+    CHECK(grid.take(105, resynced) == 102);
+    CHECK(grid.take(105, resynced) == 103);
+    CHECK(grid.take(105, resynced) == 104);
+    CHECK(grid.take(105, resynced) == 105); // caught up
+    CHECK_FALSE(resynced);
+    CHECK(grid.take(111, resynced) == 111); // five late: jumps
+    CHECK(resynced);
+    CHECK(grid.lastJump == 5);
+}
+
 TEST_CASE("a camera's audio that stops while its video records is reported once, and when it is back")
 {
     AudioWatch watch{3};

@@ -115,7 +115,7 @@ char const* motionName(MotionMode mode)
 
 std::uint64_t PlayoutGrid::take(std::uint64_t current, bool& resynced)
 {
-    resynced = next != 0 && (next + 2 < current || next > current + 1);
+    resynced = next != 0 && (next + slack < current || next > current + 1);
     if (resynced)
     {
         lastJump = static_cast<std::int64_t>(current) - static_cast<std::int64_t>(next);
