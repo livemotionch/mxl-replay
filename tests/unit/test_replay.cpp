@@ -1486,7 +1486,7 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(second.body.find("\"shot\":\"cued\"") != std::string::npos);
     CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1,\"index\":2}").status == 400);
     CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1,\"index\":-1}").status == 400);
-    // Uncue: the channel lets go of the playlist and its clip and stays where it is, paused; its marks stay.
+    // Uncue: the channel lets go of the playlist and its clip and stays where it is, paused; its IN and OUT go too.
     auto const field = [](std::string const& body, std::string const& key) {
         auto const at = body.find("\"" + key + "\":") + key.size() + 3;
         return body.substr(at, body.find_first_of(",}", at) - at);
@@ -1497,8 +1497,19 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(uncued.body.find("\"playlist\":\"\"") != std::string::npos);
     CHECK(uncued.body.find("\"shot\":\"paused\"") != std::string::npos);
     CHECK(field(uncued.body, "position_ns") == position);
-    CHECK(field(uncued.body, "has_in") == "true");
+    CHECK(field(uncued.body, "has_in") == "false");
+    CHECK(field(uncued.body, "has_out") == "false");
     CHECK(field(uncued.body, "clip") == "\"\"");
+    // Live uncues a cued clip too, IN and OUT included; IN marked in the buffer without a clip stays on live.
+    REQUIRE(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1}").status == 200);
+    CHECK(field(engine->statusJson(), "has_in") == "true");
+    auto const live = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"live\"}");
+    CHECK(field(live.body, "has_in") == "false");
+    CHECK(field(live.body, "has_out") == "false");
+    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"pause\"}").status == 200);
+    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/marks", "{\"which\":\"in\"}").status == 200);
+    auto const liveAgain = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"live\"}");
+    CHECK(field(liveAgain.body, "has_in") == "true");
     // A copy: the same fields under a new id, "(copy)" or the given name; it outlives the original.
     auto const copy = call(*engine, "POST", "/api/v1/clips/" + id + "/copy", "{}");
     REQUIRE(copy.status == 201);

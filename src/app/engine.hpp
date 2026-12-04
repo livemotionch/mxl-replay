@@ -700,6 +700,7 @@ private:
     AheadFlow computeFlow(FlowAhead::Pair const& pair, int channel);
     // Back to live on the channel (lock held). Uploads have no live picture: live follows camera 1.
     void goLive(ChannelRuntime& runtime);
+    static void clearMarks(ChannelRuntime& runtime);
     // Clips keep REPLAY_PROTECT_MAX_PCT of the storage budget or more (lock held).
     [[nodiscard]] bool protectionFull() const;
     // A clip that holds a protected range: not one consolidated out of a camera buffer.

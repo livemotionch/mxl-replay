@@ -639,7 +639,9 @@ uses only the API of §8.5 and §8.9.
 - *Uncue* in the header of a channel with a clip or playlist: transport command `uncue`
   (`POST /api/v1/channels/{n}/transport {"command":"uncue"}`): the channel lets go of its clip
   or playlist and stays where it is (a playing one plays on in the buffer, otherwise paused);
-  its marks stay but no longer edit the clip. A live channel is unchanged.
+  its IN and OUT are cleared, as an LSM's uncue does. A live channel is unchanged. Going live
+  (or a clip ending to live) with a clip or playlist loaded uncues it the same way, IN and OUT
+  included; an IN or OUT marked in the buffer without a clip stays on live.
 - A camera (a tile, keys 1–9) on a channel with a clip loaded and its marks within 10 s of it
   puts the clip on that camera too (`PATCH /api/v1/clips/{id} {"camera"}`: the same range on
   the other angle, landing on its recorded frames, in every playlist with the clip).

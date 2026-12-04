@@ -2304,7 +2304,17 @@ void Engine::uncue(int channel)
     runtime.playlistId.clear();
     runtime.playlistIndex = -1;
     runtime.shot.clipId.clear();
+    clearMarks(runtime);
     runtime.shot.state = runtime.scheduler.playing ? ShotState::Playing : ShotState::Paused;
+}
+
+void Engine::clearMarks(ChannelRuntime& runtime)
+{
+    // IN and OUT were the clip's: letting go of it lets go of them (an LSM's uncue clears its IN and OUT).
+    runtime.hasIn = false;
+    runtime.hasOut = false;
+    runtime.inNs = 0;
+    runtime.outNs = 0;
 }
 
 bool Engine::setIdlePlaylist(int channel, std::string const& id, std::string& error)
@@ -2396,6 +2406,12 @@ void Engine::goLive(ChannelRuntime& runtime)
     if (runtime.scheduler.camera == kLibraryCamera)
     {
         runtime.scheduler.camera = 1;
+    }
+    // Live uncues a loaded clip or playlist, its IN and OUT too. Marks made in the buffer without a clip stay: OUT can
+    // still be marked on live.
+    if (!runtime.clipId.empty() || !runtime.playlistId.empty())
+    {
+        clearMarks(runtime);
     }
     runtime.clipId.clear();
     runtime.playlistId.clear();
