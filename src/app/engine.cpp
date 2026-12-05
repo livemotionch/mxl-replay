@@ -464,8 +464,9 @@ void Engine::openBuffer()
     {
         auto const retention = static_cast<std::uint64_t>(camera.bufferHours * 3600.0 * 1e9);
         rings.push_back(std::async(std::launch::async, [directory = config_.storageDir + "/cam" + std::to_string(camera.index), retention,
-                                                           segmentSeconds = config_.segmentSeconds] {
-            return FrameRing(directory, retention, segmentSeconds);
+                                                           segmentSeconds = config_.segmentSeconds,
+                                                           queue = static_cast<std::uint64_t>(config_.writeQueueMb) << 20] {
+            return FrameRing(directory, retention, segmentSeconds, queue);
         }));
     }
     std::vector<CameraRuntime> cameras;
@@ -4789,6 +4790,10 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         metrics_.set("phase_missing_total", labels, static_cast<double>(camera.phaseMissing));
         // Frames lost to a full disk or an I/O error (also part of record_dropped_total).
         metrics_.set("storage_write_failed_total", labels, static_cast<double>(camera.ring.writeFailures()));
+        metrics_.set("storage_write_queue_bytes", labels, static_cast<double>(camera.ring.queuedBytes()));
+        metrics_.set("storage_write_queue_peak_bytes", labels, static_cast<double>(camera.ring.queuePeakBytes()));
+        metrics_.set("storage_write_queue_full_total", labels, static_cast<double>(camera.ring.queueDropped()));
+        metrics_.set("storage_write_max_seconds", labels, static_cast<double>(camera.ring.maxWriteSeconds()));
         metrics_.set("protected_bytes", labels, static_cast<double>(camera.ring.protectedBytes()));
         metrics_.set("disk_bytes", labels, static_cast<double>(camera.ring.diskBytes()));
     }

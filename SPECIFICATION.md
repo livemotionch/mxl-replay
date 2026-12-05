@@ -86,7 +86,7 @@ of sequences beyond playlists, compressed outputs, HDR.
 
 ### 4.1 Inputs
 
-- `REPLAY_INPUTS` inputs (default 4, max 12 at 1080p50 — limit from measurement).
+- `REPLAY_INPUTS` inputs (default 4, max 16).
   Each input is a **camera** with one video receiver and one audio receiver
   (BCP-007-03), group hint `<camera label>:Video` / `:Audio`.
 - Receiver behaviour as all media functions: activation accepted before the flow

@@ -13,8 +13,10 @@
 #include <filesystem>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -279,6 +281,21 @@ struct FrameRing::Impl
     mutable std::list<std::pair<std::uint32_t, int>> readFds;
     std::uint64_t writeFailures = 0;
     std::uint64_t failedRun = 0;
+    double maxWriteSeconds = 0;
+
+    // The write queue (writeQueueBytes > 0): frames pushed and not yet written, oldest first, all
+    // newer than the index. Guarded by `mutex`; the front one stays queued while the writer writes
+    // it and leaves the queue in the same locked step that adds it to the index.
+    std::uint64_t queueCapacity = 0;
+    std::deque<std::shared_ptr<StoredFrame const>> queue;
+    std::uint64_t queueBytes = 0;
+    std::uint64_t queuePeak = 0;
+    std::uint64_t queueDroppedFrames = 0;
+    std::uint64_t queueFullRun = 0;
+    bool writing = false; // the writer holds the front frame
+    bool writerStopping = false;
+    std::condition_variable writerWake;
+    std::thread writer;
 
     // Background I/O: a finished segment's writeback and page-cache drop, and deletions. On a
     // slow disk sync_file_range blocked the recorder for about a second at every rotation.
@@ -339,8 +356,111 @@ struct FrameRing::Impl
         janitorWake.notify_one();
     }
 
+    static std::uint64_t bytesOf(StoredFrame const& frame)
+    {
+        return frame.jpeg.size() + frame.audio.size() * sizeof(float);
+    }
+
+    // Removes `frame` from the front of the queue (lock held).
+    void dequeue(StoredFrame const* frame)
+    {
+        if (frame != nullptr && !queue.empty() && queue.front().get() == frame)
+        {
+            queueBytes -= bytesOf(*queue.front());
+            queue.pop_front();
+        }
+    }
+
+    void writerLoop()
+    {
+        std::unique_lock lock{mutex};
+        for (;;)
+        {
+            writerWake.wait(lock, [&] { return writerStopping || !queue.empty(); });
+            if (queue.empty())
+            {
+                break; // stopping, and everything is written
+            }
+            auto const frame = queue.front();
+            writing = true;
+            lock.unlock();
+            write(*frame, frame.get());
+            lock.lock();
+            dequeue(frame.get()); // when write() returned before adding it
+            writing = false;
+            stored.notify_all();
+        }
+    }
+
+    void stopWriter()
+    {
+        if (!writer.joinable())
+        {
+            return;
+        }
+        {
+            std::lock_guard lock{mutex};
+            writerStopping = true;
+        }
+        writerWake.notify_one();
+        writer.join();
+    }
+
+    // The queued frame nearest `tai` (the earlier one on a tie); null when the queue is empty (lock held).
+    std::shared_ptr<StoredFrame const> queuedNearest(std::uint64_t tai) const
+    {
+        if (queue.empty())
+        {
+            return nullptr;
+        }
+        auto const it = std::lower_bound(queue.begin(), queue.end(), tai, [](auto const& f, std::uint64_t v) { return f->taiNs < v; });
+        if (it == queue.end())
+        {
+            return queue.back();
+        }
+        if (it == queue.begin() || (*it)->taiNs == tai)
+        {
+            return *it;
+        }
+        auto const prev = std::prev(it);
+        return tai - (*prev)->taiNs <= (*it)->taiNs - tai ? *prev : *it;
+    }
+
+    // Whether the queued frame `queued` is nearer `tai` than the stored frame at `it` (lock held). On
+    // a tie the stored one wins: it is the earlier.
+    bool queuedIsNearer(std::shared_ptr<StoredFrame const> const& queued, std::deque<Entry>::const_iterator it, std::uint64_t tai) const
+    {
+        if (queued == nullptr)
+        {
+            return false;
+        }
+        if (it == index.end())
+        {
+            return true;
+        }
+        auto const distance = [tai](std::uint64_t v) { return v > tai ? v - tai : tai - v; };
+        return distance(queued->taiNs) < distance(it->taiNs);
+    }
+
+    static StoredFrame copyOf(StoredFrame const& frame, bool withJpeg)
+    {
+        StoredFrame copy;
+        copy.taiNs = frame.taiNs;
+        copy.audio = frame.audio;
+        if (withJpeg)
+        {
+            copy.jpeg = frame.jpeg;
+        }
+        return copy;
+    }
+
+    // Writes `frame` into the open segment (rotating first when it is due) and adds it to the index.
+    // `queued`: the queue's front frame being written, which leaves the queue in the same locked step.
+    bool write(StoredFrame const& frame, StoredFrame const* queued);
+
     ~Impl()
     {
+        stopWriter();
         if (janitor.joinable())
         {
             // The open segment too: the next start reads only its index.
@@ -799,14 +919,22 @@ struct FrameRing::Impl
     }
 };
 
-FrameRing::FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds)
+FrameRing::FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes)
     : impl_(std::make_unique<Impl>())
 {
     impl_->directory = std::move(directory);
     impl_->retentionNs = retentionNs;
     impl_->segmentNs = static_cast<std::uint64_t>(std::max(1, segmentSeconds)) * 1000000000ull;
+    impl_->queueCapacity = writeQueueBytes;
     impl_->scan();
     impl_->janitor = std::thread([impl = impl_.get()] { impl->janitorLoop(); });
+    if (writeQueueBytes > 0)
+    {
+        impl_->writer = std::thread([impl = impl_.get()] {
+            pthread_setname_np(pthread_self(), "rp-ring-write");
+            impl->writerLoop();
+        });
+    }
 }
 
 FrameRing::~FrameRing() = default;
@@ -816,6 +944,57 @@ FrameRing& FrameRing::operator=(FrameRing&&) noexcept = default;
 bool FrameRing::push(StoredFrame frame)
 {
     auto& d = *impl_;
+    if (d.queueCapacity == 0)
+    {
+        return d.write(frame, nullptr);
+    }
+    auto const bytes = Impl::bytesOf(frame);
+    {
+        std::lock_guard lock{d.mutex};
+        auto const tai = frame.taiNs;
+        auto const newest = !d.queue.empty() ? d.queue.back()->taiNs : d.index.empty() ? 0 : d.index.back().taiNs;
+        if (tai < newest)
+        {
+            return false;
+        }
+        // The same TAI again replaces the newest frame, unless a clip protects it. A queued one not being
+        // written is replaced in the queue; otherwise write() replaces it in the index.
+        bool const writingLast = d.writing && d.queue.size() == 1;
+        if (tai == newest && !d.queue.empty() && !writingLast)
+        {
+            if (covered(d.ranges, tai))
+            {
+                return false;
+            }
+            d.queueBytes -= Impl::bytesOf(*d.queue.back());
+            d.queue.pop_back();
+        }
+        if (d.queueBytes + bytes > d.queueCapacity)
+        {
+            ++d.queueDroppedFrames;
+            if (d.queueFullRun++ == 0)
+            {
+                logWarn("write_queue_full", {{"directory", d.directory}, {"queued_bytes", std::to_string(d.queueBytes)}});
+            }
+            return false;
+        }
+        if (d.queueFullRun > 0)
+        {
+            logInfo("write_queue_recovered", {{"directory", d.directory}, {"dropped", std::to_string(d.queueFullRun)}});
+            d.queueFullRun = 0;
+        }
+        d.queue.push_back(std::make_shared<StoredFrame const>(std::move(frame)));
+        d.queueBytes += bytes;
+        d.queuePeak = std::max(d.queuePeak, d.queueBytes);
+        d.stored.notify_all();
+    }
+    d.writerWake.notify_one();
+    return true;
+}
+
+bool FrameRing::Impl::write(StoredFrame const& frame, StoredFrame const* queued)
+{
+    auto& d = *this;
     std::lock_guard writer{d.writeMutex};
     auto const tai = frame.taiNs;
     bool replace = false;
@@ -856,10 +1035,13 @@ bool FrameRing::push(StoredFrame frame)
     std::memcpy(record, &entry.taiNs, 8);
     std::memcpy(record + 8, &entry.jpegBytes, 4);
     std::memcpy(record + 12, &entry.audioSamples, 4);
+    auto const started = std::chrono::steady_clock::now();
     bool const ok = writeAll(fd, record, sizeof(record)) && writeAll(fd, frame.jpeg.data(), frame.jpeg.size()) &&
                     writeAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float));
     int const error = ok ? 0 : errno;
+    auto const took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::lock_guard lock{d.mutex};
+    d.maxWriteSeconds = std::max(d.maxWriteSeconds, took);
     auto& segment = d.segments.at(entry.segment);
     if (!ok)
     {
@@ -881,6 +1063,7 @@ bool FrameRing::push(StoredFrame frame)
     d.index.push_back(entry);
     d.payloadTotal += payload(entry);
     d.setProtect(d.index.back(), covered(d.ranges, tai));
+    d.dequeue(queued);
     d.stored.notify_all();
     return true;
 }
@@ -935,11 +1118,21 @@ void FrameRing::enforceRetention()
 std::size_t FrameRing::discardFrom(std::uint64_t beginNs)
 {
     auto& d = *impl_;
+    std::size_t removed = 0;
+    {
+        // Queued frames from `beginNs` on go without being written; the one being written is handled below.
+        std::lock_guard lock{d.mutex};
+        while (!d.queue.empty() && d.queue.back()->taiNs >= beginNs && !(d.writing && d.queue.size() == 1))
+        {
+            d.queueBytes -= Impl::bytesOf(*d.queue.back());
+            d.queue.pop_back();
+            ++removed;
+        }
+    }
     // No push meanwhile: it could write into the open segment being removed.
     std::lock_guard writer{d.writeMutex};
     std::vector<std::string> doomed;
     int openFd = -1;
-    std::size_t removed = 0;
     {
         std::lock_guard lock{d.mutex};
         for (auto it = d.segments.begin(); it != d.segments.end();)
@@ -997,6 +1190,11 @@ std::optional<StoredFrame> FrameRing::findNearest(std::uint64_t taiNs) const
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.nearest(taiNs);
+    if (auto const queued = d.queuedNearest(taiNs); d.queuedIsNearer(queued, it, taiNs))
+    {
+        lock.unlock();
+        return Impl::copyOf(*queued, true);
+    }
     if (it == d.index.end())
     {
         return std::nullopt;
@@ -1063,7 +1261,9 @@ bool FrameRing::waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) c
 {
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
-    return d.stored.wait_for(lock, timeout, [&] { return !d.index.empty() && d.index.back().taiNs >= taiNs; });
+    return d.stored.wait_for(lock, timeout, [&] {
+        return (!d.queue.empty() && d.queue.back()->taiNs >= taiNs) || (!d.index.empty() && d.index.back().taiNs >= taiNs);
+    });
 }
 
 std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
@@ -1071,6 +1271,10 @@ std::vector<float> FrameRing::findNearestAudio(std::uint64_t taiNs) const
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
     auto const it = d.nearest(taiNs);
+    if (auto const queued = d.queuedNearest(taiNs); d.queuedIsNearer(queued, it, taiNs))
+    {
+        return queued->audio;
+    }
     if (it == d.index.end())
     {
         return {};
@@ -1083,6 +1287,14 @@ std::optional<StoredFrame> FrameRing::findAtOrBefore(std::uint64_t taiNs) const
 {
     auto const& d = *impl_;
     std::unique_lock lock{d.mutex};
+    // Queued frames are newer than every stored one: the last queued at or before `taiNs` wins.
+    auto const q = std::upper_bound(d.queue.begin(), d.queue.end(), taiNs, [](std::uint64_t v, auto const& f) { return v < f->taiNs; });
+    if (q != d.queue.begin())
+    {
+        auto const queued = *std::prev(q);
+        lock.unlock();
+        return Impl::copyOf(*queued, true);
+    }
     auto const it = d.upper(taiNs);
     if (it == d.index.begin())
     {
@@ -1098,7 +1310,14 @@ std::optional<StoredFrame> FrameRing::findAfter(std::uint64_t taiNs) const
     auto const it = d.upper(taiNs);
     if (it == d.index.end())
     {
-        return std::nullopt;
+        auto const q = std::upper_bound(d.queue.begin(), d.queue.end(), taiNs, [](std::uint64_t v, auto const& f) { return v < f->taiNs; });
+        if (q == d.queue.end())
+        {
+            return std::nullopt;
+        }
+        auto const queued = *q;
+        lock.unlock();
+        return Impl::copyOf(*queued, true);
     }
     return d.load(*it, lock, true);
 }
@@ -1106,25 +1325,37 @@ std::optional<StoredFrame> FrameRing::findAfter(std::uint64_t taiNs) const
 std::size_t FrameRing::size() const
 {
     std::lock_guard lock{impl_->mutex};
-    return impl_->index.size();
+    return impl_->index.size() + impl_->queue.size();
 }
 
 std::uint64_t FrameRing::newestNs() const
 {
     std::lock_guard lock{impl_->mutex};
+    if (!impl_->queue.empty())
+    {
+        return impl_->queue.back()->taiNs;
+    }
     return impl_->index.empty() ? 0 : impl_->index.back().taiNs;
 }
 
 std::uint64_t FrameRing::oldestNs() const
 {
     std::lock_guard lock{impl_->mutex};
-    return impl_->index.empty() ? 0 : impl_->index.front().taiNs;
+    if (impl_->index.empty())
+    {
+        return impl_->queue.empty() ? 0 : impl_->queue.front()->taiNs;
+    }
+    return impl_->index.front().taiNs;
 }
 
 std::uint64_t FrameRing::nearestNs(std::uint64_t taiNs) const
 {
     std::lock_guard lock{impl_->mutex};
     auto const it = impl_->nearest(taiNs);
+    if (auto const queued = impl_->queuedNearest(taiNs); impl_->queuedIsNearer(queued, it, taiNs))
+    {
+        return queued->taiNs;
+    }
     return it == impl_->index.end() ? 0 : it->taiNs;
 }
 
@@ -1187,6 +1418,30 @@ std::uint64_t FrameRing::writeFailures() const
 {
     std::lock_guard lock{impl_->mutex};
     return impl_->writeFailures;
+}
+
+std::uint64_t FrameRing::queuedBytes() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->queueBytes;
+}
+
+std::uint64_t FrameRing::queuePeakBytes() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->queuePeak;
+}
+
+std::uint64_t FrameRing::queueDropped() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->queueDroppedFrames;
+}
+
+double FrameRing::maxWriteSeconds() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->maxWriteSeconds;
 }
 
 std::uint64_t segmentBytes(std::string const& directory)

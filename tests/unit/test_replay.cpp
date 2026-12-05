@@ -262,6 +262,50 @@ TEST_CASE("disk ring reads frames back and survives a restart")
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("disk ring with a write queue finds every frame at once, keeps it on disk and drops what does not fit")
+{
+    auto const dir = freshDir("mxl-replay-ring-queue");
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1, 1u << 20);
+        for (int i = 0; i < 200; ++i)
+        {
+            auto const tai = static_cast<std::uint64_t>(i + 1) * kSecond / 20;
+            CHECK(ring.push(frameAt(tai, static_cast<std::uint8_t>(i))));
+            // Found straight after the push, written or still queued.
+            CHECK(ring.newestNs() == tai);
+            auto const nearest = ring.findNearest(tai);
+            REQUIRE(nearest);
+            CHECK(nearest->taiNs == tai);
+            CHECK(nearest->jpeg[0] == static_cast<std::uint8_t>(i));
+            CHECK(ring.findNearestAudio(tai) == std::vector<float>{static_cast<float>(static_cast<std::uint8_t>(i)), 0.5F});
+            CHECK(ring.waitFor(tai, std::chrono::milliseconds(0)));
+            CHECK(ring.size() == static_cast<std::size_t>(i + 1));
+        }
+        CHECK(ring.findAtOrBefore(kSecond / 20 * 3 + 1)->jpeg[0] == 2);
+        CHECK(ring.findAfter(kSecond / 20 * 3)->jpeg[0] == 3);
+        CHECK_FALSE(ring.findAfter(10 * kSecond));
+        CHECK(ring.oldestNs() == kSecond / 20);
+        CHECK_FALSE(ring.push(frameAt(kSecond, 99))); // older than the newest
+        CHECK(ring.queueDropped() == 0);
+        CHECK(ring.writeFailures() == 0);
+    }
+    // The destructor writes what is still queued.
+    {
+        FrameRing again(dir.string(), 3600 * kSecond, 1, 1u << 20);
+        CHECK(again.size() == 200);
+        CHECK(again.findNearest(10 * kSecond)->jpeg[0] == static_cast<std::uint8_t>(199));
+        CHECK(again.queuedBytes() == 0);
+    }
+    // A frame larger than the whole queue is dropped and counted; the ring stays usable.
+    {
+        FrameRing tiny(dir.string(), 3600 * kSecond, 1, 4);
+        CHECK_FALSE(tiny.push(frameAt(20 * kSecond, 1)));
+        CHECK(tiny.queueDropped() == 1);
+        CHECK(tiny.size() == 200);
+    }
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("disk ring deletes expired segments unless a clip protects them")
 {
     auto const dir = freshDir("mxl-replay-ring-retention");

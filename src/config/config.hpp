@@ -147,6 +147,8 @@ struct Config
     bool playOnFirstClick = false;
     bool allowCpuInterp = false;
     double storageMinMbps = 100;
+    // Per camera: frames queued in memory for the ring's writer thread (MiB); 0 writes on the recorder's thread.
+    int writeQueueMb = 128;
     bool odirect = false;
     bool synthetic = false;
     // REPLAY_SYNTHETIC_FILE: raw v210 pictures of the house raster, looped as every camera's input

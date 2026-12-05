@@ -31,10 +31,16 @@ struct ProtectRange
 // again on construction, so the buffer and the clips survive a restart.
 // Thread-safe: an internal lock guards the index, and no file is read or written
 // while it is held, so a slow disk does not stall readers of other frames.
+//
+// With `writeQueueBytes` > 0, push() does not write: it queues the frame in memory and a writer
+// thread of the ring writes it. A queued frame is found like a stored one (from memory), so a disk
+// that holds a write up (dirty-page throttling, a network volume) delays only the writer, not the
+// recorder or live playout. A frame that does not fit in the queue is dropped (push() returns false)
+// and counted. 0 writes in push(), on the caller's thread.
 class FrameRing
 {
 public:
-    FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds);
+    FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes = 0);
     ~FrameRing();
     FrameRing(FrameRing&&) noexcept;
     FrameRing& operator=(FrameRing&&) noexcept;
@@ -80,6 +86,13 @@ public:
     [[nodiscard]] std::size_t segmentCount() const;
     // Frames that could not be written (full disk or I/O error) since construction.
     [[nodiscard]] std::uint64_t writeFailures() const;
+    // The write queue: bytes queued now, the most queued since construction, and the frames
+    // dropped because the queue was full. All 0 without a queue.
+    [[nodiscard]] std::uint64_t queuedBytes() const;
+    [[nodiscard]] std::uint64_t queuePeakBytes() const;
+    [[nodiscard]] std::uint64_t queueDropped() const;
+    // The longest single frame write (record header, JPEG and audio) since construction, in seconds.
+    [[nodiscard]] double maxWriteSeconds() const;
 
 private:
     struct Impl;

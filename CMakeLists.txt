@@ -236,6 +236,9 @@ if(TARGET vmx)
     add_executable(vmx-pace tests/bench/vmx_pace.cpp)
     target_link_libraries(vmx-pace PRIVATE replay-core)
 endif()
+# The replay buffer's storage with many cameras, with and without the write queue (IMPLEMENTATION_PLAN.md 78).
+add_executable(mxl-replay-ring-bench tests/bench/ring_bench.cpp)
+target_link_libraries(mxl-replay-ring-bench PRIVATE replay-core)
 # Where a CPU slow-motion blend grain spends its time, before and after the v210 blend (docs/benchmarks).
 add_executable(mxl-replay-blend-bench tests/bench/blend_bench.cpp)
 target_link_libraries(mxl-replay-blend-bench PRIVATE replay-core)
