@@ -1,0 +1,416 @@
+ninja: Entering directory `build'
+[1/275] Building CXX object CMakeFiles/replay-media.dir/src/media/picture.cpp.o
+[2/275] Building CXX object CMakeFiles/replay-media.dir/src/util/uuid.cpp.o
+[3/275] Building CXX object CMakeFiles/replay-media.dir/src/util/sha1.cpp.o
+[4/275] Building CXX object CMakeFiles/replay-media.dir/src/util/logging.cpp.o
+[5/275] Building CXX object CMakeFiles/replay-media.dir/src/media/format.cpp.o
+[6/275] Building CXX object CMakeFiles/replay-media.dir/src/util/sha256.cpp.o
+[7/275] Building CXX object CMakeFiles/replay-media.dir/src/media/timebase.cpp.o
+[8/275] Building CXX object CMakeFiles/replay-media.dir/src/media/vmx.cpp.o
+[9/275] Building CXX object CMakeFiles/replay-media.dir/src/media/v210.cpp.o
+[10/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/api-globals.cpp.o
+[11/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/api-nocxx.cpp.o
+[12/275] Building CXX object CMakeFiles/replay-export.dir/src/flow/cuda_flow.cpp.o
+[13/275] Building CXX object CMakeFiles/replay-export.dir/src/flow/ofa.cpp.o
+[14/275] Building CXX object CMakeFiles/replay-media.dir/src/media/jpeg.cpp.o
+[15/275] Building CXX object CMakeFiles/replay-media.dir/src/util/json.cpp.o
+[16/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/bitarray.cpp.o
+[17/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/compopinfo.cpp.o
+[18/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/filesystem.cpp.o
+[19/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/array.cpp.o
+[20/275] Building CXX object CMakeFiles/replay-media.dir/src/ops/workerclient.cpp.o
+[21/275] Building CXX object CMakeFiles/replay-export.dir/src/media/mosaic.cpp.o
+[22/275] Building CXX object CMakeFiles/vmx.dir/third_party/libvmx/src/vmxcodec_avx2.cpp.o
+[23/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fontdata.cpp.o
+[24/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fonttagdatainfo.cpp.o
+[25/275] Building CXX object CMakeFiles/vmx.dir/third_party/libvmx/src/vmxcodec_x86.cpp.o
+[26/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/font.cpp.o
+[27/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fonttagdataids.cpp.o
+[28/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fontface.cpp.o
+[29/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/bitset.cpp.o
+[30/275] Building CXX object CMakeFiles/replay-export.dir/src/flow/dis.cpp.o
+[31/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fontfeaturesettings.cpp.o
+[32/275] Building CXX object CMakeFiles/replay-media.dir/src/ops/metrics.cpp.o
+[33/275] Building CXX object CMakeFiles/replay-media.dir/src/app/rife_worker.cpp.o
+[34/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fonttagset.cpp.o
+[35/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/imagedecoder.cpp.o
+[36/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/format.cpp.o
+[37/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/glyphbuffer.cpp.o
+[38/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/imageencoder.cpp.o
+[39/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fontvariationsettings.cpp.o
+[40/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/fontmanager.cpp.o
+[41/275] Building CXX object CMakeFiles/vmx.dir/third_party/libvmx/src/vmxcodec.cpp.o
+[42/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/matrix.cpp.o
+[43/275] Linking CXX static library libvmx.a
+[44/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/image.cpp.o
+[45/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/imagecodec.cpp.o
+[46/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/context.cpp.o
+[47/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/matrix_sse2.cpp.o
+[48/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/imagescale.cpp.o
+[49/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/gradient.cpp.o
+[50/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pixelconverter_sse2.cpp.o
+[51/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/runtimescope.cpp.o
+[52/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pixelconverter_ssse3.cpp.o
+[53/275] Building CXX object CMakeFiles/replay-export.dir/src/ops/exporter.cpp.o
+[54/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pattern.cpp.o
+[55/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/object.cpp.o
+[56/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/random.cpp.o
+[57/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/trace.cpp.o
+[58/275] Building CXX object CMakeFiles/replay-media.dir/src/worker/protocol.cpp.o
+[59/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/bmpcodec.cpp.o
+[60/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/pngops_asimd.cpp.o
+[61/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/jpeghuffman.cpp.o
+[62/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/runtime.cpp.o
+[63/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/path.cpp.o
+[64/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/jpegops.cpp.o
+[65/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/matrix_avx.cpp.o
+[66/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/jpegops_sse2.cpp.o
+[67/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/pngops.cpp.o
+[68/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/var.cpp.o
+[69/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/checksum_asimd.cpp.o
+[70/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/string.cpp.o
+[71/275] Building CXX object CMakeFiles/replay-media.dir/src/ops/httpserver.cpp.o
+[72/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/jpegcodec.cpp.o
+[73/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/checksum.cpp.o
+[74/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/checksum_asimd_crypto.cpp.o
+[75/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pixelconverter_avx2.cpp.o
+[76/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflatedecoderutils.cpp.o
+[77/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflatedefs.cpp.o
+[78/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/geometry/sizetable.cpp.o
+[79/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/checksum_sse4_2.cpp.o
+[80/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/checksum_sse2.cpp.o
+[81/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/pngcodec.cpp.o
+[82/275] Building CXX object CMakeFiles/replay-media.dir/src/ops/httpclient.cpp.o
+[83/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflatedecoderfast.cpp.o
+[84/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/qoicodec.cpp.o
+[85/275] Linking CXX static library libreplay-media.a
+[86/275] Linking CXX static library libreplay-export.a
+[87/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/pngops_sse2.cpp.o
+[88/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otcore.cpp.o
+[89/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otglyf_asimd.cpp.o
+[90/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflatedecoderfast_avx2.cpp.o
+[91/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflatedecoder.cpp.o
+[92/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otglyfsimddata.cpp.o
+[93/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otcmap.cpp.o
+[94/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/codec/pngops_avx.cpp.o
+[95/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otglyf.cpp.o
+[96/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pathstroke.cpp.o
+[97/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/core/pixelconverter.cpp.o
+[98/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otkern.cpp.o
+[99/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otface.cpp.o
+[100/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otmetrics.cpp.o
+[101/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/piperuntime.cpp.o
+[102/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otname.cpp.o
+[103/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otglyf_sse4_2.cpp.o
+[104/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/pipedefs.cpp.o
+[105/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/compression/deflateencoder.cpp.o
+[106/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otglyf_avx2.cpp.o
+[107/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otcff.cpp.o
+[108/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchpixelptrpart.cpp.o
+[109/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchpart.cpp.o
+[110/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchsolidpart.cpp.o
+[111/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchutilscoverage.cpp.o
+[112/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pixelops/interpolation.cpp.o
+[113/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipecompiler.cpp.o
+[114/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pixelops/interpolation_sse2.cpp.o
+[115/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipecomposer.cpp.o
+[116/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pixelops/funcs.cpp.o
+[117/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipefunction.cpp.o
+[118/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchutilsinlineloops.cpp.o
+[119/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchgradientpart.cpp.o
+[120/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipeprimitives.cpp.o
+[121/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fillpart.cpp.o
+[122/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/renderfetchdata.cpp.o
+[123/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchutilspixelgather.cpp.o
+[124/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/workersynchronization.cpp.o
+[125/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/support/arenaallocator.cpp.o
+[126/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/support/scopedallocator.cpp.o
+[127/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipegenruntime.cpp.o
+[128/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/pipepart.cpp.o
+[129/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/support/math.cpp.o
+[130/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pixelops/interpolation_avx2.cpp.o
+[131/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/support/arenahashmap.cpp.o
+[132/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/tables/tables.cpp.o
+[133/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/support/zeroallocator.cpp.o
+[134/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/threading/futex.cpp.o
+[135/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/threading/uniqueidgenerator.cpp.o
+[136/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/threading/thread.cpp.o
+[137/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/assembler.cpp.o
+[138/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/archtraits.cpp.o
+[139/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/threading/threadpool.cpp.o
+[140/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/unicode/unicode.cpp.o
+[141/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchutilspixelaccess.cpp.o
+[142/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/codewriter.cpp.o
+[143/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/opentype/otlayout.cpp.o
+[144/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/fetchpatternpart.cpp.o
+[145/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/constpool.cpp.o
+[146/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/emitterutils.cpp.o
+[147/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/compiler.cpp.o
+[148/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/formatter.cpp.o
+[149/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/environment.cpp.o
+[150/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/errorhandler.cpp.o
+[151/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/codeholder.cpp.o
+[152/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/cpuinfo.cpp.o
+[153/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/builder.cpp.o
+[154/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/globals.cpp.o
+[155/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/emitter.cpp.o
+[156/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/workdata.cpp.o
+[157/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/emithelper.cpp.o
+[158/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/logger.cpp.o
+[159/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/func.cpp.o
+[160/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/osutils.cpp.o
+[161/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/operand.cpp.o
+[162/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/funcargscontext.cpp.o
+[163/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/jitruntime.cpp.o
+[164/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/instdb.cpp.o
+[165/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/rendertargetinfo.cpp.o
+[166/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/string.cpp.o
+[167/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/inst.cpp.o
+[168/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/workermanager.cpp.o
+[169/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/target.cpp.o
+[170/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arenalist.cpp.o
+[171/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arenabitset.cpp.o
+[172/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/rastack.cpp.o
+[173/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/virtmem.cpp.o
+[174/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/type.cpp.o
+[175/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arena.cpp.o
+[176/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64assembler.cpp.o
+[177/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64builder.cpp.o
+[178/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arenatree.cpp.o
+[179/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arenahash.cpp.o
+[180/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/armformatter.cpp.o
+[181/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/arenavector.cpp.o
+[182/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/jitallocator.cpp.o
+[183/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64compiler.cpp.o
+[184/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64func.cpp.o
+[185/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/support/support.cpp.o
+[186/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64instdb.cpp.o
+[187/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64formatter.cpp.o
+[188/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64emithelper.cpp.o
+[189/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64rapass.cpp.o
+[190/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64operand.cpp.o
+[191/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/arm/a64instapi.cpp.o
+[192/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86formatter.cpp.o
+[193/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/jit/compoppart.cpp.o
+[194/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86operand.cpp.o
+[195/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/workerproc.cpp.o
+[196/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/ujit/vecconsttable.cpp.o
+[197/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86instdb.cpp.o
+[198/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/ralocal.cpp.o
+[199/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86compiler.cpp.o
+[200/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86instapi.cpp.o
+[201/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/core/rapass.cpp.o
+[202/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/ujit/unicompiler_a64.cpp.o
+[203/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86func.cpp.o
+[204/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86builder.cpp.o
+[205/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86emithelper.cpp.o
+[206/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86rapass.cpp.o
+[207/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/x86/x86assembler.cpp.o
+[208/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/rastercontext.cpp.o
+[209/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/3rdparty/asmjit/asmjit/ujit/unicompiler_x86.cpp.o
+[210/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/raster/rastercontextops.cpp.o
+[211/275] Building CXX object _deps/blend2d_src-build/CMakeFiles/blend2d.dir/blend2d/pipeline/reference/fixedpiperuntime.cpp.o
+[212/275] Linking CXX static library _deps/blend2d_src-build/libblend2d.a
+[213/275] Embedding DejaVu Sans
+[214/275] Building CXX object CMakeFiles/replay-core.dir/src/record/hfr.cpp.o
+[215/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/multiview.cpp.o
+[216/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/shotbox.cpp.o
+[217/275] Building CXX object CMakeFiles/replay-core.dir/src/media/anc.cpp.o
+[218/275] Building CXX object CMakeFiles/replay-core.dir/src/tally/state.cpp.o
+[219/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/scheduler.cpp.o
+[220/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/readahead.cpp.o
+[221/275] Building CXX object CMakeFiles/replay-core.dir/src/media/scale.cpp.o
+[222/275] Building CXX object CMakeFiles/replay-core.dir/src/tally/tsl.cpp.o
+[223/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/transition.cpp.o
+[224/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/decodeahead.cpp.o
+[225/275] Building CXX object CMakeFiles/replay-core.dir/src/nmos/ids.cpp.o
+[226/275] Building CXX object CMakeFiles/replay-core.dir/src/media/audio.cpp.o
+[227/275] Building CXX object CMakeFiles/replay-core.dir/src/playout/flowahead.cpp.o
+[228/275] Building CXX object CMakeFiles/replay-core.dir/src/library/catalog.cpp.o
+[229/275] Building CXX object CMakeFiles/replay-core.dir/src/control/operators.cpp.o
+[230/275] Building CXX object CMakeFiles/replay-core.dir/src/library/tags.cpp.o
+[231/275] Building CXX object CMakeFiles/replay-core.dir/src/domain/scan.cpp.o
+[232/275] Building CXX object CMakeFiles/replay-core.dir/src/media/convert.cpp.o
+[233/275] Building CXX object CMakeFiles/replay-core.dir/src/ops/child.cpp.o
+[234/275] Building CXX object CMakeFiles/replay-core.dir/src/app/jobpolicy.cpp.o
+[235/275] Building CXX object CMakeFiles/replay-core.dir/src/media/overlay.cpp.o
+[236/275] Building CXX object CMakeFiles/replay-core.dir/src/mxl/io.cpp.o
+[237/275] Building CXX object CMakeFiles/replay-core.dir/src/app/workers.cpp.o
+[238/275] Building CXX object CMakeFiles/replay-core.dir/src/ops/publisher.cpp.o
+[239/275] Building CXX object CMakeFiles/replay-core.dir/src/app/mosaic_output.cpp.o
+[240/275] Building CXX object CMakeFiles/replay-core.dir/src/ops/preview.cpp.o
+[241/275] Building CXX object CMakeFiles/replay-core.dir/src/record/ring.cpp.o
+[242/275] Building CXX object CMakeFiles/replay-core.dir/src/app/remoterender.cpp.o
+[243/275] Building CXX object CMakeFiles/replay-core.dir/src/app/remoteexport.cpp.o
+[244/275] Building CXX object CMakeFiles/replay-core.dir/src/app/operator_mosaic.cpp.o
+[245/275] Building CXX object CMakeFiles/replay-core.dir/src/nmos/node.cpp.o
+[246/275] Building CXX object CMakeFiles/replay-core.dir/src/config/config.cpp.o
+[247/275] Building CXX object CMakeFiles/replay-core.dir/src/ops/api.cpp.o
+[248/275] Building CXX object CMakeFiles/replay-core.dir/src/app/composer.cpp.o
+[249/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_main.cpp.o
+[250/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_flowahead.cpp.o
+[251/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_config_file.cpp.o
+[252/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_upload_rate.cpp.o
+[253/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_vmx.cpp.o
+[254/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_readahead.cpp.o
+[255/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_interlaced.cpp.o
+[256/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_blend.cpp.o
+[257/275] Building CXX object CMakeFiles/unit-tests.dir/src/worker/exportjob.cpp.o
+[258/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_decodeahead.cpp.o
+[259/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_operators.cpp.o
+[260/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_upload_stream.cpp.o
+[261/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_tally.cpp.o
+[262/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_rife_worker.cpp.o
+[263/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_transitions.cpp.o
+In file included from /home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_transitions.cpp:2:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_transitions.cpp: In function ‘void DOCTEST_ANON_FUNC_31()’:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2508:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2508 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2528:35: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_WITH’
+ 2528 | #define DOCTEST_CHECK_THROWS(...) DOCTEST_ASSERT_THROWS_WITH((__VA_ARGS__), #__VA_ARGS__, DT_CHECK_THROWS, "")
+      |                                   ^~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2972:27: note: in expansion of macro ‘DOCTEST_CHECK_THROWS’
+ 2972 | #define CHECK_THROWS(...) DOCTEST_CHECK_THROWS(__VA_ARGS__)
+      |                           ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_transitions.cpp:778:5: note: in expansion of macro ‘CHECK_THROWS’
+  778 |     CHECK_THROWS(loadConfig({{"REPLAY_AUDIO_CHANNELS", "17"}, {"HOST_ID", "ci"}}, {}));
+      |     ^~~~~~~~~~~~
+In file included from /home/yannisgu/repos/wt/mxl-replay-async-writes/src/app/engine.hpp:5,
+                 from /home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_transitions.cpp:4:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+[264/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_multiview.cpp.o
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_multiview.cpp: In function ‘replay::MultiviewSource {anonymous}::camera(int, uint64_t, const std::set<long unsigned int>&)’:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_multiview.cpp:41:14: warning: missing initializer for member ‘replay::MultiviewSource::newestNs’ [-Wmissing-field-initializers]
+   41 |             }};
+      |              ^
+[265/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_jobs.cpp.o
+[266/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_composer.cpp.o
+[267/275] Building CXX object CMakeFiles/unit-tests.dir/src/worker/worker.cpp.o
+[268/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_preview.cpp.o
+[269/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_remoteexport.cpp.o
+[270/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_workerclient.cpp.o
+[271/275] Building CXX object CMakeFiles/replay-core.dir/src/app/engine.cpp.o
+[272/275] Linking CXX static library libreplay-core.a
+[273/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_worker.cpp.o
+[274/275] Building CXX object CMakeFiles/unit-tests.dir/tests/unit/test_replay.cpp.o
+In file included from /home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp: In function ‘void DOCTEST_ANON_FUNC_49()’:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:677:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+  677 |     CHECK_THROWS_AS(loadConfig({}, file), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+In file included from /home/yannisgu/repos/wt/mxl-replay-async-writes/src/app/engine.hpp:5,
+                 from /home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:3:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp: In function ‘void DOCTEST_ANON_FUNC_80()’:
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1238:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+ 1238 |     CHECK_THROWS_AS(loadConfig({{"NMOS_HOST_ADDRESS", "replay.local"}}, {}), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1239:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+ 1239 |     CHECK_THROWS_AS(loadConfig({{"NMOS_HOST_ADDRESS", "127.0.0.1"}}, {}), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1240:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+ 1240 |     CHECK_THROWS_AS(loadConfig({{"NMOS_TAGS", "[]"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1241:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+ 1241 |     CHECK_THROWS_AS(loadConfig({{"WEB_PORT", "nope"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2157:46: warning: ignoring return value of ‘replay::LoadedConfig replay::loadConfig(const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&, const std::map<std::__cxx11::basic_string<char>, std::__cxx11::basic_string<char> >&)’, declared with attribute ‘nodiscard’ [-Wunused-result]
+ 2157 | #define DOCTEST_CAST_TO_VOID(...) __VA_ARGS__;
+      |                                              ^
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2490:17: note: in expansion of macro ‘DOCTEST_CAST_TO_VOID’
+ 2490 |                 DOCTEST_CAST_TO_VOID(expr)                                                         \
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2532:44: note: in expansion of macro ‘DOCTEST_ASSERT_THROWS_AS’
+ 2532 | #define DOCTEST_CHECK_THROWS_AS(expr, ...) DOCTEST_ASSERT_THROWS_AS(expr, DT_CHECK_THROWS_AS, "", __VA_ARGS__)
+      |                                            ^~~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/third_party/doctest/doctest.h:2973:36: note: in expansion of macro ‘DOCTEST_CHECK_THROWS_AS’
+ 2973 | #define CHECK_THROWS_AS(expr, ...) DOCTEST_CHECK_THROWS_AS(expr, __VA_ARGS__)
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_replay.cpp:1243:5: note: in expansion of macro ‘CHECK_THROWS_AS’
+ 1243 |     CHECK_THROWS_AS(loadConfig({{"REPLAY_INPUT_STALL_S", "0"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+      |     ^~~~~~~~~~~~~~~
+/home/yannisgu/repos/wt/mxl-replay-async-writes/src/config/config.hpp:242:28: note: declared here
+  242 | [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
+      |                            ^~~~~~~~~~
+[275/275] Linking CXX executable unit-tests
+exit 0

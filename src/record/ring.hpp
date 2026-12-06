@@ -32,6 +32,12 @@ struct ProtectRange
 // Thread-safe: an internal lock guards the index, and no file is read or written
 // while it is held, so a slow disk does not stall readers of other frames.
 //
+// With `stripes` (more directories, each on its own volume), the segments rotate over `directory`
+// and the stripes: segment k goes to the (k mod n)-th, so n volumes share the camera's writes and
+// space. A segment that cannot be created in its directory (a full or failed volume) goes to the
+// next one. All directories are indexed on construction; the order of the list is kept, so a caller
+// rotates the list per camera to spread the cameras' simultaneous rotations over the volumes.
+//
 // With `writeQueueBytes` > 0, push() does not write: it queues the frame in memory and a writer
 // thread of the ring writes it. A queued frame is found like a stored one (from memory), so a disk
 // that holds a write up (dirty-page throttling, a network volume) delays only the writer, not the
@@ -40,7 +46,8 @@ struct ProtectRange
 class FrameRing
 {
 public:
-    FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes = 0);
+    FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes = 0,
+        std::vector<std::string> stripes = {});
     ~FrameRing();
     FrameRing(FrameRing&&) noexcept;
     FrameRing& operator=(FrameRing&&) noexcept;

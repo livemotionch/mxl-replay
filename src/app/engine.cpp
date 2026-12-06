@@ -24,6 +24,7 @@
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -277,10 +278,13 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     {
         throw StartupError(75, "cannot create state directory " + config_.stateDir + ": " + ec.message());
     }
-    std::filesystem::create_directories(config_.storageDir, ec);
-    if (ec)
+    for (auto const& root : storageRoots())
     {
-        throw StartupError(75, "cannot create storage directory " + config_.storageDir + ": " + ec.message());
+        std::filesystem::create_directories(root, ec);
+        if (ec)
+        {
+            throw StartupError(75, "cannot create storage directory " + root + ": " + ec.message());
+        }
     }
     auto const catalogPath = config_.stateDir + "/index.sqlite";
     auto const legacyCatalog = config_.storageDir + "/index.sqlite";
@@ -295,15 +299,31 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     catalog_.open(catalogPath);
     continueSerial();
     removeStaleCameras();
-    struct statvfs st{};
-    if (statvfs(config_.storageDir.c_str(), &st) != 0)
+    // Free space and speed per volume: stripes on one filesystem count once.
+    std::uint64_t freeBytes = 0;
+    std::set<dev_t> volumes;
+    std::vector<std::string> volumeRoots;
+    for (auto const& root : storageRoots())
     {
-        throw StartupError(75, "cannot stat storage directory " + config_.storageDir);
-    }
-    auto freeBytes = static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize);
-    for (auto const& camera : config_.cameras)
-    {
-        freeBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
+        struct statvfs st{};
+        struct stat rootStat{};
+        if (statvfs(root.c_str(), &st) != 0 || ::stat(root.c_str(), &rootStat) != 0)
+        {
+            throw StartupError(75, "cannot stat storage directory " + root);
+        }
+        if (volumes.insert(rootStat.st_dev).second)
+        {
+            freeBytes += static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize);
+            volumeRoots.push_back(root);
+        }
+        else
+        {
+            logWarn("storage_stripe_same_volume", {{"directory", root}});
+        }
+        for (auto const& camera : config_.cameras)
+        {
+            freeBytes += segmentBytes(root + "/cam" + std::to_string(camera.index));
+        }
     }
     double required = 0;
     cameraBudgetBytes_ = 0;
@@ -317,10 +337,14 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     cameraBudgetBytes_ = static_cast<std::uint64_t>(required);
     if (static_cast<double>(freeBytes) < required)
     {
-        throw StartupError(78, "buffer does not fit on " + config_.storageDir + ": need " + std::to_string(static_cast<std::uint64_t>(required)) +
-                                    " bytes, have " + std::to_string(freeBytes));
+        throw StartupError(78, "buffer does not fit on " + config_.storageDir + (config_.storageStripes.empty() ? "" : " and its stripes") + ": need " +
+                                    std::to_string(static_cast<std::uint64_t>(required)) + " bytes, have " + std::to_string(freeBytes));
     }
-    storageBps_ = measureWriteThroughput(config_.storageDir, 1 << 20);
+    storageBps_ = 0;
+    for (auto const& root : volumeRoots)
+    {
+        storageBps_ += measureWriteThroughput(root, 1 << 20);
+    }
     double const mbps = storageBps_ * 8.0 / 1e6;
     if (mbps < config_.storageMinMbps)
     {
@@ -433,7 +457,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
             readAheadObserver_(request, bytes);
         }
     });
-    logInfo("replay_ready", {{"storage", config_.storageDir}, {"state", config_.stateDir}, {"inputs", std::to_string(config_.inputs)},
+    logInfo("replay_ready", {{"storage", config_.storageDir}, {"stripes", std::to_string(config_.storageStripes.size())}, {"state", config_.stateDir}, {"inputs", std::to_string(config_.inputs)},
         {"channels", std::to_string(config_.channels)}});
 }
 
@@ -463,10 +487,10 @@ void Engine::openBuffer()
     for (auto const& camera : config_.cameras)
     {
         auto const retention = static_cast<std::uint64_t>(camera.bufferHours * 3600.0 * 1e9);
-        rings.push_back(std::async(std::launch::async, [directory = config_.storageDir + "/cam" + std::to_string(camera.index), retention,
-                                                           segmentSeconds = config_.segmentSeconds,
-                                                           queue = static_cast<std::uint64_t>(config_.writeQueueMb) << 20] {
-            return FrameRing(directory, retention, segmentSeconds, queue);
+        rings.push_back(std::async(std::launch::async, [dirs = cameraDirs(camera.index), retention, segmentSeconds = config_.segmentSeconds,
+                                                           queue = static_cast<std::uint64_t>(config_.writeQueueMb) << 20]() mutable {
+            auto const first = dirs.front();
+            return FrameRing(first, retention, segmentSeconds, queue, std::vector<std::string>(dirs.begin() + 1, dirs.end()));
         }));
     }
     std::vector<CameraRuntime> cameras;
@@ -579,7 +603,9 @@ void Engine::removeStaleCameras()
         clipped.insert(clip.camera);
     }
     std::error_code ec;
-    for (auto const& item : std::filesystem::directory_iterator(config_.storageDir, ec))
+    for (auto const& root : storageRoots())
+    {
+    for (auto const& item : std::filesystem::directory_iterator(root, ec))
     {
         auto const name = item.path().filename().string();
         std::error_code typeError;
@@ -613,8 +639,39 @@ void Engine::removeStaleCameras()
         }
         std::error_code dirError;
         std::filesystem::remove(item.path(), dirError);
-        logInfo("removed_camera_deleted", {{"camera", std::to_string(camera)}, {"bytes", std::to_string(bytes)}});
+        logInfo("removed_camera_deleted", {{"camera", std::to_string(camera)}, {"bytes", std::to_string(bytes)}, {"directory", item.path().string()}});
     }
+    }
+}
+
+std::vector<std::string> Engine::storageRoots() const
+{
+    std::vector<std::string> roots{config_.storageDir};
+    roots.insert(roots.end(), config_.storageStripes.begin(), config_.storageStripes.end());
+    return roots;
+}
+
+std::vector<std::string> Engine::cameraDirs(int index) const
+{
+    auto const roots = storageRoots();
+    std::vector<std::string> dirs;
+    for (std::size_t k = 0; k < roots.size(); ++k)
+    {
+        dirs.push_back(roots[(static_cast<std::size_t>(std::max(index - 1, 0)) + k) % roots.size()] + "/cam" + std::to_string(index));
+    }
+    return dirs;
+}
+
+std::uint64_t Engine::cameraGrowthOnPrimary() const
+{
+    // The segments rotate over the roots, so REPLAY_STORAGE_DIR holds about its share of the budget.
+    std::uint64_t cameraBytes = 0;
+    for (auto const& camera : config_.cameras)
+    {
+        cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
+    }
+    auto const share = cameraBudgetBytes_ / storageRoots().size();
+    return share > cameraBytes ? share - cameraBytes : 0;
 }
 
 double Engine::hfrFactor(int camera) const
@@ -4848,12 +4905,7 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
     }
     // The body, its JPEG frames (estimated), what the camera buffers still grow into, and a reserve:
     // an upload must not take the disk the recording needs.
-    std::uint64_t cameraBytes = 0;
-    for (auto const& camera : config_.cameras)
-    {
-        cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
-    }
-    auto const cameraGrowth = cameraBudgetBytes_ > cameraBytes ? cameraBudgetBytes_ - cameraBytes : 0;
+    auto const cameraGrowth = cameraGrowthOnPrimary();
     auto const need = bytes * (1 + kUploadExpansion) + cameraGrowth + kUploadReserveBytes;
     auto const free = freeBytes();
     if (free < need)
@@ -4867,12 +4919,7 @@ std::pair<int, std::string> Engine::admitUpload(std::uint64_t bytes) const
 
 std::string Engine::admitExportFile(std::uint64_t bytes) const
 {
-    std::uint64_t cameraBytes = 0;
-    for (auto const& camera : config_.cameras)
-    {
-        cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
-    }
-    auto const cameraGrowth = cameraBudgetBytes_ > cameraBytes ? cameraBudgetBytes_ - cameraBytes : 0;
+    auto const cameraGrowth = cameraGrowthOnPrimary();
     auto const need = bytes + cameraGrowth + kUploadReserveBytes;
     auto const free = freeBytes();
     if (free < need)

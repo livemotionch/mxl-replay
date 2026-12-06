@@ -1,0 +1,1256 @@
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-blend/media","state":"/tmp/mxl-replay-blend/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000430"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-dirty/media","state":"/tmp/mxl-replay-composer-dirty/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000618"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-stream/media","state":"/tmp/mxl-replay-composer-stream/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000475"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer/media","state":"/tmp/mxl-replay-composer/state","inputs":"3","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"3","seconds":"0.000507"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-state/media","state":"/tmp/mxl-replay-composer-state/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000448"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-off/media","state":"/tmp/mxl-replay-composer-off/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000426"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-on/media","state":"/tmp/mxl-replay-composer-on/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000442"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-composer-1080/media","state":"/tmp/mxl-replay-composer-1080/state","inputs":"4","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"4","seconds":"0.000834"}
+===============================================================================
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_composer.cpp:605:
+TEST CASE:  compose time at 1080p50: two channels, four cameras
+
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_composer.cpp:660: MESSAGE: multiview compose at 1080p (2 channels, 4 cameras, overlay blend2d, no workers): playing 13.2482 ms, followed paused and the other playing 3.55411 ms, all paused 0.672035 ms
+
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_composer.cpp:660: MESSAGE: multiview compose at 1080p (2 channels, 4 cameras, overlay blend2d, default workers): playing 4.87231 ms, followed paused and the other playing 2.04412 ms, all paused 0.913632 ms
+
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-config-save/media","state":"/tmp/mxl-replay-config-save/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000417"}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"config file /tmp/mxl-replay-config-bad/state/config.json is not a valid JSON object","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"REPLAY_JPEG_QUALITY is outside 1..100","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"unknown configuration key NOT_A_KEY in the state file","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"the state file /tmp/mxl-replay-config-bad/state/config.json is empty","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"the state file /tmp/mxl-replay-config-bad/state/config.json is empty","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"config file /tmp/mxl-replay-config-bad/state/config.json is not a valid JSON object","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad","rename_error":""}
+{"level":"error","event":"state_config_invalid","path":"/tmp/mxl-replay-config-bad/state/config.json","error":"config file /tmp/mxl-replay-config-bad/state/config.json is not a valid JSON object","moved_to":"/tmp/mxl-replay-config-bad/state/config.json.bad-20261205T160723Z","rename_error":""}
+{"level":"info","event":"state_config_platform_keys_dropped","path":"/tmp/mxl-replay-config-precedence/state/config.json","keys":"NMOS_TAGS,REPLAY_JPEG_QUALITY","rewritten":"true","error":""}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-config-precedence/media","state":"/tmp/mxl-replay-config-precedence/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000410"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead/media","state":"/tmp/mxl-replay-decodeahead/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000429"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead-ends/media","state":"/tmp/mxl-replay-decodeahead-ends/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000470"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead-ends/media","state":"/tmp/mxl-replay-decodeahead-ends/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000419"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead-ends/media","state":"/tmp/mxl-replay-decodeahead-ends/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000397"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-3"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-2","to":"clip-1","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead-ends/media","state":"/tmp/mxl-replay-decodeahead-ends/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000544"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-decodeahead-ends/media","state":"/tmp/mxl-replay-decodeahead-ends/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000539"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-flowahead/media","state":"/tmp/mxl-replay-flowahead/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000537"}
+{"level":"warn","event":"interpolation_fallback","channel":"1","fallbacks":"1","flow_ms":"0"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-interlaced","state":"/tmp/mxl-replay-interlaced/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000519"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-interlaced-2997","state":"/tmp/mxl-replay-interlaced-2997/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000428"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-progressive-anc","state":"/tmp/mxl-replay-progressive-anc/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000440"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-render-restart/media","state":"/tmp/mxl-replay-render-restart/state","inputs":"1","channels":"1"}
+{"level":"info","event":"render_clip_removed","clip":"render-clip-2","name":"render-clip-2","discarded":"0"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.009030"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-job-keys/media","state":"/tmp/mxl-replay-job-keys/state","inputs":"1","channels":"1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-job-keys/media","state":"/tmp/mxl-replay-job-keys/state","inputs":"1","channels":"1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-export-parts/media","state":"/tmp/mxl-replay-export-parts/state","inputs":"1","channels":"1"}
+{"level":"info","event":"export_part_removed","file":"export-3.mp4.part"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000426"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-held/media","state":"/tmp/mxl-replay-upload-held/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000396"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-multiview-engine/media","state":"/tmp/mxl-replay-multiview-engine/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000471"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-multiview-live/media","state":"/tmp/mxl-replay-multiview-live/state","inputs":"2","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000430"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-multiview-preview-webrtc/media","state":"/tmp/mxl-replay-multiview-preview-webrtc/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000444"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-multiview-preview/media","state":"/tmp/mxl-replay-multiview-preview/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000427"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-multiview-angles/media","state":"/tmp/mxl-replay-multiview-angles/state","inputs":"3","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"3","seconds":"0.000540"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-persist/media","state":"/tmp/mxl-replay-op-persist/state","inputs":"2","channels":"3"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-persist/media","state":"/tmp/mxl-replay-op-persist/state","inputs":"2","channels":"3"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-import/media","state":"/tmp/mxl-replay-op-import/state","inputs":"2","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000664"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-import-label/media","state":"/tmp/mxl-replay-op-import-label/state","inputs":"2","channels":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-engine/media","state":"/tmp/mxl-replay-op-engine/state","inputs":"2","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000443"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-op-unowned/media","state":"/tmp/mxl-replay-op-unowned/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000487"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-jpeg/media","state":"/tmp/mxl-replay-preview-jpeg/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000530"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-webrtc/media","state":"/tmp/mxl-replay-preview-webrtc/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000485"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-multiview-status/media","state":"/tmp/mxl-replay-preview-multiview-status/state","inputs":"2","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000482"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-draw/media","state":"/tmp/mxl-replay-preview-draw/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000606"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-status-jpeg/media","state":"/tmp/mxl-replay-preview-status-jpeg/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000482"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-preview-status/media","state":"/tmp/mxl-replay-preview-status/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000461"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-widgets/media","state":"/tmp/mxl-replay-widgets/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000464"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-operator-page/media","state":"/tmp/mxl-replay-operator-page/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000532"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-live-raw/media","state":"/tmp/mxl-replay-live-raw/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000500"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-operator-mosaic/media","state":"/tmp/mxl-replay-operator-mosaic/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000496"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-readahead/media","state":"/tmp/mxl-replay-readahead/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000606"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-readahead/media","state":"/tmp/mxl-replay-readahead/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000452"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-3"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-readahead/media","state":"/tmp/mxl-replay-readahead/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000485"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-readahead/media","state":"/tmp/mxl-replay-readahead/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000483"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-3658539-1610811510/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35551"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"24","audio":"true","sources":"37"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd3c002140] using SAR=1/1
+[libx264 @ 0x7ebd3c002140] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd3c002140] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd3c002140] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd3c001680] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd3c002140] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd3c002140] frame P:8     Avg QP:25.03  size:    80
+[libx264 @ 0x7ebd3c002140] frame B:15    Avg QP:27.55  size:    38
+[libx264 @ 0x7ebd3c002140] consecutive B-frames:  4.2% 33.3% 12.5% 50.0%
+[libx264 @ 0x7ebd3c002140] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd3c002140] mb P  I16..4:  9.4%  0.0%  0.0%  P16..4: 50.0% 32.8%  7.8%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd3c002140] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 22.5%  7.5%  0.0%  direct: 5.8%  skip:64.2%  L0:30.6% L1:63.9% BI: 5.6%
+[libx264 @ 0x7ebd3c002140] 8x8 transform intra:35.7% inter:21.7%
+[libx264 @ 0x7ebd3c002140] coded y,uvDC,uvAC intra: 37.5% 92.9% 0.0% inter: 6.5% 52.8% 6.7%
+[libx264 @ 0x7ebd3c002140] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd3c002140] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 10% 15%  0%  0%  0%  0%  0% 70%  5%
+[libx264 @ 0x7ebd3c002140] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x7ebd3c002140] i8c dc,h,v,p: 79%  0%  0% 21%
+[libx264 @ 0x7ebd3c002140] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd3c002140] kb/s:22.27
+[aac @ 0x7ebd3c2dfac0] Qavg: 47441.188
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-1","kind":"export","frames":"24","bytes":"19714","encoder":"x264","seconds":"0.052840","fps":"454.200211"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-1","bytes":"19714","of":"19714"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-1","state":"done"}
+[libx264 @ 0x617c006e0800] using SAR=1/1
+[libx264 @ 0x617c006e0800] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x617c006e0800] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x617c006e0800] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x617c00712c80] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x617c006e0800] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x617c006e0800] frame P:8     Avg QP:25.03  size:    80
+[libx264 @ 0x617c006e0800] frame B:15    Avg QP:27.55  size:    38
+[libx264 @ 0x617c006e0800] consecutive B-frames:  4.2% 33.3% 12.5% 50.0%
+[libx264 @ 0x617c006e0800] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x617c006e0800] mb P  I16..4:  9.4%  0.0%  0.0%  P16..4: 50.0% 32.8%  7.8%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x617c006e0800] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 22.5%  7.5%  0.0%  direct: 5.8%  skip:64.2%  L0:30.6% L1:63.9% BI: 5.6%
+[libx264 @ 0x617c006e0800] 8x8 transform intra:35.7% inter:21.7%
+[libx264 @ 0x617c006e0800] coded y,uvDC,uvAC intra: 37.5% 92.9% 0.0% inter: 6.5% 52.8% 6.7%
+[libx264 @ 0x617c006e0800] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x617c006e0800] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 10% 15%  0%  0%  0%  0%  0% 70%  5%
+[libx264 @ 0x617c006e0800] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x617c006e0800] i8c dc,h,v,p: 79%  0%  0% 21%
+[libx264 @ 0x617c006e0800] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x617c006e0800] kb/s:22.27
+[aac @ 0x617c00714fc0] Qavg: 47441.188
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-2","kind":"export","format":"mp4","frames":"10","audio":"false","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-2","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd3c2dfac0] using SAR=1/1
+[libx264 @ 0x7ebd3c2dfac0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd3c2dfac0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd3c2dfac0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd3c001680] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd3c2dfac0] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd3c2dfac0] frame P:4     Avg QP:25.62  size:    58
+[libx264 @ 0x7ebd3c2dfac0] frame B:5     Avg QP:27.32  size:    26
+[libx264 @ 0x7ebd3c2dfac0] consecutive B-frames: 20.0% 40.0%  0.0% 40.0%
+[libx264 @ 0x7ebd3c2dfac0] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd3c2dfac0] mb P  I16..4: 12.5%  0.0%  0.0%  P16..4: 37.5% 15.6%  9.4%  0.0%  0.0%    skip:25.0%
+[libx264 @ 0x7ebd3c2dfac0] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 15.0%  0.0%  0.0%  direct: 0.0%  skip:85.0%  L0:16.7% L1:83.3% BI: 0.0%
+[libx264 @ 0x7ebd3c2dfac0] 8x8 transform intra:41.7% inter:0.0%
+[libx264 @ 0x7ebd3c2dfac0] coded y,uvDC,uvAC intra: 43.8% 83.3% 0.0% inter: 4.8% 35.3% 0.0%
+[libx264 @ 0x7ebd3c2dfac0] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd3c2dfac0] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 10% 15%  0%  0%  0%  0%  0% 70%  5%
+[libx264 @ 0x7ebd3c2dfac0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x7ebd3c2dfac0] i8c dc,h,v,p: 83%  0%  0% 17%
+[libx264 @ 0x7ebd3c2dfac0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd3c2dfac0] kb/s:19.32
+[aac @ 0x7ebd3c4058c0] Qavg: 65536.000
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-2","kind":"export","frames":"10","bytes":"2982","encoder":"x264","seconds":"0.003370","fps":"2967.647009"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-2","bytes":"2982","of":"2982"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-2","state":"done"}
+[libx264 @ 0x617c008576c0] using SAR=1/1
+[libx264 @ 0x617c008576c0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x617c008576c0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x617c008576c0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x617c00712c80] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x617c008576c0] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x617c008576c0] frame P:4     Avg QP:25.62  size:    58
+[libx264 @ 0x617c008576c0] frame B:5     Avg QP:27.32  size:    26
+[libx264 @ 0x617c008576c0] consecutive B-frames: 20.0% 40.0%  0.0% 40.0%
+[libx264 @ 0x617c008576c0] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x617c008576c0] mb P  I16..4: 12.5%  0.0%  0.0%  P16..4: 37.5% 15.6%  9.4%  0.0%  0.0%    skip:25.0%
+[libx264 @ 0x617c008576c0] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 15.0%  0.0%  0.0%  direct: 0.0%  skip:85.0%  L0:16.7% L1:83.3% BI: 0.0%
+[libx264 @ 0x617c008576c0] 8x8 transform intra:41.7% inter:0.0%
+[libx264 @ 0x617c008576c0] coded y,uvDC,uvAC intra: 43.8% 83.3% 0.0% inter: 4.8% 35.3% 0.0%
+[libx264 @ 0x617c008576c0] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x617c008576c0] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 10% 15%  0%  0%  0%  0%  0% 70%  5%
+[libx264 @ 0x617c008576c0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x617c008576c0] i8c dc,h,v,p: 83%  0%  0% 17%
+[libx264 @ 0x617c008576c0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x617c008576c0] kb/s:19.32
+[aac @ 0x617c00741d80] Qavg: 65536.000
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-range-3658539-2964033685/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"43593"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"30","audio":"true","sources":"46"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd40002900] using SAR=1/1
+[libx264 @ 0x7ebd40002900] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40002900] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40002900] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40000ec0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40002900] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd40002900] frame P:10    Avg QP:24.93  size:    77
+[libx264 @ 0x7ebd40002900] frame B:19    Avg QP:27.60  size:    41
+[libx264 @ 0x7ebd40002900] consecutive B-frames:  3.3% 33.3% 10.0% 53.3%
+[libx264 @ 0x7ebd40002900] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd40002900] mb P  I16..4:  7.5%  1.2%  0.0%  P16..4: 55.0% 30.0%  6.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd40002900] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 24.3%  7.9%  0.2%  direct: 7.9%  skip:59.9%  L0:38.6% L1:58.4% BI: 3.0%
+[libx264 @ 0x7ebd40002900] 8x8 transform intra:40.0% inter:25.8%
+[libx264 @ 0x7ebd40002900] coded y,uvDC,uvAC intra: 38.3% 93.3% 0.0% inter: 6.3% 54.2% 7.6%
+[libx264 @ 0x7ebd40002900] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd40002900] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 12%  0%  0%  0%  0%  0% 75%  4%
+[libx264 @ 0x7ebd40002900] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x7ebd40002900] i8c dc,h,v,p: 73%  0%  7% 20%
+[libx264 @ 0x7ebd40002900] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd40002900] kb/s:22.39
+[aac @ 0x7ebd402e0400] Qavg: 50374.629
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-1","kind":"export","frames":"30","bytes":"24328","encoder":"x264","seconds":"0.049815","fps":"602.224316"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-1","bytes":"24328","of":"24328"}
+{"level":"warn","event":"export_download_cut","worker":"w","job":"node.export-1","at":"505","error":"the connection closed in the middle of the body"}
+{"level":"info","event":"export_download_resumed","worker":"w","job":"node.export-1","from":"505","bytes":"24328"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-1","bytes":"23823","of":"24328"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-1","state":"done"}
+[libx264 @ 0x617c006d9a80] using SAR=1/1
+[libx264 @ 0x617c006d9a80] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x617c006d9a80] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x617c006d9a80] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x617c00712c80] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x617c006d9a80] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x617c006d9a80] frame P:10    Avg QP:24.93  size:    77
+[libx264 @ 0x617c006d9a80] frame B:19    Avg QP:27.60  size:    41
+[libx264 @ 0x617c006d9a80] consecutive B-frames:  3.3% 33.3% 10.0% 53.3%
+[libx264 @ 0x617c006d9a80] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x617c006d9a80] mb P  I16..4:  7.5%  1.2%  0.0%  P16..4: 55.0% 30.0%  6.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x617c006d9a80] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 24.3%  7.9%  0.2%  direct: 7.9%  skip:59.9%  L0:38.6% L1:58.4% BI: 3.0%
+[libx264 @ 0x617c006d9a80] 8x8 transform intra:40.0% inter:25.8%
+[libx264 @ 0x617c006d9a80] coded y,uvDC,uvAC intra: 38.3% 93.3% 0.0% inter: 6.3% 54.2% 7.6%
+[libx264 @ 0x617c006d9a80] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x617c006d9a80] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 12%  0%  0%  0%  0%  0% 75%  4%
+[libx264 @ 0x617c006d9a80] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x617c006d9a80] i8c dc,h,v,p: 73%  0%  7% 20%
+[libx264 @ 0x617c006d9a80] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x617c006d9a80] kb/s:22.39
+[aac @ 0x617c0070c340] Qavg: 50374.629
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-2","kind":"export","format":"mp4","frames":"30","audio":"true","sources":"46"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-2","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd402e0400] using SAR=1/1
+[libx264 @ 0x7ebd402e0400] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd402e0400] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd402e0400] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40000ec0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd402e0400] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd402e0400] frame P:10    Avg QP:24.93  size:    77
+[libx264 @ 0x7ebd402e0400] frame B:19    Avg QP:27.60  size:    41
+[libx264 @ 0x7ebd402e0400] consecutive B-frames:  3.3% 33.3% 10.0% 53.3%
+[libx264 @ 0x7ebd402e0400] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd402e0400] mb P  I16..4:  7.5%  1.2%  0.0%  P16..4: 55.0% 30.0%  6.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd402e0400] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 24.3%  7.9%  0.2%  direct: 7.9%  skip:59.9%  L0:38.6% L1:58.4% BI: 3.0%
+[libx264 @ 0x7ebd402e0400] 8x8 transform intra:40.0% inter:25.8%
+[libx264 @ 0x7ebd402e0400] coded y,uvDC,uvAC intra: 38.3% 93.3% 0.0% inter: 6.3% 54.2% 7.6%
+[libx264 @ 0x7ebd402e0400] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd402e0400] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 12%  0%  0%  0%  0%  0% 75%  4%
+[libx264 @ 0x7ebd402e0400] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x7ebd402e0400] i8c dc,h,v,p: 73%  0%  7% 20%
+[libx264 @ 0x7ebd402e0400] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd402e0400] kb/s:22.39
+[aac @ 0x7ebd40406200] Qavg: 50374.629
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-2","kind":"export","frames":"30","bytes":"24328","encoder":"x264","seconds":"0.047419","fps":"632.653393"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-2","bytes":"24328","of":"24328"}
+{"level":"warn","event":"export_digest_mismatch","worker":"w","job":"node.export-2","bytes":"24328","expected":"24328"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-2","bytes":"24328","of":"24328"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-2","state":"done"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-room-3658539-828699088/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"46285"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"8","audio":"true","sources":"13"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd3c001380] using SAR=1/1
+[libx264 @ 0x7ebd3c001380] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd3c001380] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd3c001380] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd3c000ec0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd3c001380] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd3c001380] frame P:3     Avg QP:26.54  size:    93
+[libx264 @ 0x7ebd3c001380] frame B:4     Avg QP:27.41  size:    32
+[libx264 @ 0x7ebd3c001380] consecutive B-frames: 25.0% 25.0%  0.0% 50.0%
+[libx264 @ 0x7ebd3c001380] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd3c001380] mb P  I16..4: 16.7%  0.0%  8.3%  P16..4: 41.7% 29.2%  4.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd3c001380] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 18.8%  6.2%  0.0%  direct:12.5%  skip:62.5%  L0:43.8% L1:43.8% BI:12.5%
+[libx264 @ 0x7ebd3c001380] 8x8 transform intra:35.7% inter:0.0%
+[libx264 @ 0x7ebd3c001380] coded y,uvDC,uvAC intra: 51.8% 85.7% 0.0% inter: 6.0% 54.0% 0.0%
+[libx264 @ 0x7ebd3c001380] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd3c001380] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 10% 15%  0%  0%  0%  0%  0% 70%  5%
+[libx264 @ 0x7ebd3c001380] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  1%  0% 14%  5%  0%  0%  0% 76%  4%
+[libx264 @ 0x7ebd3c001380] i8c dc,h,v,p: 79% 14%  0%  7%
+[libx264 @ 0x7ebd3c001380] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd3c001380] kb/s:26.35
+[aac @ 0x7ebd3c2dfb40] Qavg: 26788.133
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-1","kind":"export","frames":"8","bytes":"7707","encoder":"x264","seconds":"0.013638","fps":"586.597565"}
+{"level":"warn","event":"export_no_room","worker":"w","job":"node.export-1","bytes":"7707","error":"not enough free storage for 7707 bytes"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-restart-3658539-2443034367/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"42351"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"30","audio":"true","sources":"46"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd40003400] using SAR=1/1
+[libx264 @ 0x7ebd40003400] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40003400] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40003400] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[aac @ 0x7ebd402e08c0] Qavg: nan
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"node.export-1","kind":"export","done":"5"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.export-1","call":"status","error":"connect to 127.0.0.1:42351: Connection refused","attempt":"1","wait_ms":"200"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-restart-3658539-2443034367/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"42351"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"30","audio":"true","sources":"46"}
+{"level":"info","event":"worker_job_resubmitted","worker":"w","job":"node.export-1","kind":"export"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd3c001180] using SAR=1/1
+[libx264 @ 0x7ebd3c001180] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd3c001180] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd3c001180] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd3c0043c0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd3c001180] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x7ebd3c001180] frame P:10    Avg QP:24.93  size:    77
+[libx264 @ 0x7ebd3c001180] frame B:19    Avg QP:27.60  size:    41
+[libx264 @ 0x7ebd3c001180] consecutive B-frames:  3.3% 33.3% 10.0% 53.3%
+[libx264 @ 0x7ebd3c001180] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd3c001180] mb P  I16..4:  7.5%  1.2%  0.0%  P16..4: 55.0% 30.0%  6.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd3c001180] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 24.3%  7.9%  0.2%  direct: 7.9%  skip:59.9%  L0:38.6% L1:58.4% BI: 3.0%
+[libx264 @ 0x7ebd3c001180] 8x8 transform intra:40.0% inter:25.8%
+[libx264 @ 0x7ebd3c001180] coded y,uvDC,uvAC intra: 38.3% 93.3% 0.0% inter: 6.3% 54.2% 7.6%
+[libx264 @ 0x7ebd3c001180] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd3c001180] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 12%  0%  0%  0%  0%  0% 75%  4%
+[libx264 @ 0x7ebd3c001180] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x7ebd3c001180] i8c dc,h,v,p: 73%  0%  7% 20%
+[libx264 @ 0x7ebd3c001180] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd3c001180] kb/s:22.39
+[aac @ 0x7ebd3c2dfec0] Qavg: 50374.629
+{"level":"info","event":"job_done","client":"replay-a","job":"node.export-1","kind":"export","frames":"30","bytes":"24328","encoder":"x264","seconds":"0.200655","fps":"149.510330"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"node.export-1","bytes":"24328","of":"24328"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-1","state":"done"}
+[libx264 @ 0x617c006f4dc0] using SAR=1/1
+[libx264 @ 0x617c006f4dc0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x617c006f4dc0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x617c006f4dc0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x617c00712c80] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x617c006f4dc0] frame I:1     Avg QP:25.00  size:   121
+[libx264 @ 0x617c006f4dc0] frame P:10    Avg QP:24.93  size:    77
+[libx264 @ 0x617c006f4dc0] frame B:19    Avg QP:27.60  size:    41
+[libx264 @ 0x617c006f4dc0] consecutive B-frames:  3.3% 33.3% 10.0% 53.3%
+[libx264 @ 0x617c006f4dc0] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x617c006f4dc0] mb P  I16..4:  7.5%  1.2%  0.0%  P16..4: 55.0% 30.0%  6.2%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x617c006f4dc0] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 24.3%  7.9%  0.2%  direct: 7.9%  skip:59.9%  L0:38.6% L1:58.4% BI: 3.0%
+[libx264 @ 0x617c006f4dc0] 8x8 transform intra:40.0% inter:25.8%
+[libx264 @ 0x617c006f4dc0] coded y,uvDC,uvAC intra: 38.3% 93.3% 0.0% inter: 6.3% 54.2% 7.6%
+[libx264 @ 0x617c006f4dc0] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x617c006f4dc0] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 12%  0%  0%  0%  0%  0% 75%  4%
+[libx264 @ 0x617c006f4dc0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  2%  0% 15%  2%  0%  0%  0% 79%  2%
+[libx264 @ 0x617c006f4dc0] i8c dc,h,v,p: 73%  0%  7% 20%
+[libx264 @ 0x617c006f4dc0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x617c006f4dc0] kb/s:22.39
+[aac @ 0x617c00741d80] Qavg: 50374.629
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-cancel-3658539-1216592804/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"43275"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.export-1","kind":"export","format":"mp4","frames":"40","audio":"true","sources":"60"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd38001800] using SAR=1/1
+[libx264 @ 0x7ebd38001800] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd38001800] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd38001800] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.export-1","state":"cancelled"}
+[aac @ 0x7ebd382e0680] Qavg: nan
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"node.export-1","kind":"export","done":"2"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-errors-3658539-3649866674/worker","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"39451"}
+{"level":"warn","event":"worker_unauthorized","method":"DELETE","path":"/v1/jobs/node.export-1"}
+{"level":"info","event":"worker_delete_failed","worker":"w","job":"node.export-1","error":"HTTP 401: unauthorized"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-rexport-errors-3658539-3649866674/worker2","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"43049"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.export-2","call":"submit","error":"connect to 127.0.0.1:43049: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.export-2","call":"submit","error":"connect to 127.0.0.1:43049: Connection refused","attempt":"2","wait_ms":"200"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.export-2","call":"submit","error":"connect to 127.0.0.1:43049: Connection refused","attempt":"3","wait_ms":"400"}
+{"level":"info","event":"worker_delete_failed","worker":"w","job":"node.export-2","error":"connect to 127.0.0.1:43049: Connection refused"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-eexport-worker-3658539-1739117","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"40379"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:40379","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-3658539-2153477368/media","state":"/tmp/mxl-replay-eexport-3658539-2153477368/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:40379","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000487"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+[libx264 @ 0x7ebd40003000] using SAR=1/1
+[libx264 @ 0x7ebd40003000] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40003000] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40003000] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd400027c0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40003000] frame I:1     Avg QP:25.38  size:   141
+[libx264 @ 0x7ebd40003000] frame P:3     Avg QP:26.83  size:    67
+[libx264 @ 0x7ebd40003000] frame B:3     Avg QP:29.33  size:    27
+[libx264 @ 0x7ebd40003000] consecutive B-frames: 28.6% 28.6% 42.9%  0.0%
+[libx264 @ 0x7ebd40003000] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd40003000] mb P  I16..4: 12.5%  4.2%  0.0%  P16..4: 45.8% 29.2%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd40003000] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 41.7%  0.0%  0.0%  direct: 0.0%  skip:58.3%  L0:40.0% L1:60.0% BI: 0.0%
+[libx264 @ 0x7ebd40003000] 8x8 transform intra:50.0% inter:60.0%
+[libx264 @ 0x7ebd40003000] coded y,uvDC,uvAC intra: 47.9% 91.7% 0.0% inter: 5.7% 68.2% 0.0%
+[libx264 @ 0x7ebd40003000] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd40003000] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 17%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd40003000] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 17%  0%  0%  0%  2% 81%  0%
+[libx264 @ 0x7ebd40003000] i8c dc,h,v,p: 83% 17%  0%  0%
+[libx264 @ 0x7ebd40003000] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd40003000] kb/s:24.29
+[aac @ 0x7ebd402e0a40] Qavg: 64088.508
+{"level":"info","event":"export_done","id":"export-1","encoder":"x264","frames":"7","seconds":"0.010059","bytes":"7388"}
+{"level":"info","event":"export_queued","id":"export-2","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-2","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","frames":"7"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","kind":"export","format":"mp4","frames":"7","audio":"true","sources":"14"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd20001cc0] using SAR=1/1
+[libx264 @ 0x7ebd20001cc0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd20001cc0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd20001cc0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd20001400] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd20001cc0] frame I:1     Avg QP:25.38  size:   141
+[libx264 @ 0x7ebd20001cc0] frame P:3     Avg QP:26.83  size:    67
+[libx264 @ 0x7ebd20001cc0] frame B:3     Avg QP:29.33  size:    27
+[libx264 @ 0x7ebd20001cc0] consecutive B-frames: 28.6% 28.6% 42.9%  0.0%
+[libx264 @ 0x7ebd20001cc0] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd20001cc0] mb P  I16..4: 12.5%  4.2%  0.0%  P16..4: 45.8% 29.2%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd20001cc0] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 41.7%  0.0%  0.0%  direct: 0.0%  skip:58.3%  L0:40.0% L1:60.0% BI: 0.0%
+[libx264 @ 0x7ebd20001cc0] 8x8 transform intra:50.0% inter:60.0%
+[libx264 @ 0x7ebd20001cc0] coded y,uvDC,uvAC intra: 47.9% 91.7% 0.0% inter: 5.7% 68.2% 0.0%
+[libx264 @ 0x7ebd20001cc0] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd20001cc0] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 17%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd20001cc0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 17%  0%  0%  0%  2% 81%  0%
+[libx264 @ 0x7ebd20001cc0] i8c dc,h,v,p: 83% 17%  0%  0%
+[libx264 @ 0x7ebd20001cc0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd20001cc0] kb/s:24.29
+[aac @ 0x7ebd202e0040] Qavg: 64088.508
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","kind":"export","frames":"7","bytes":"7388","encoder":"x264","seconds":"0.011315","fps":"618.660279"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","bytes":"7388","of":"7388"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-2","state":"done"}
+{"level":"info","event":"export_done","id":"export-2","encoder":"x264","frames":"7","seconds":"0.252848","bytes":"7388"}
+{"level":"info","event":"export_queued","id":"export-3","clip":"clip-1","format":"mp4"}
+[libx264 @ 0x7ebd402e0a40] using SAR=1/1
+[libx264 @ 0x7ebd402e0a40] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd402e0a40] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd402e0a40] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd400027c0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd402e0a40] frame I:1     Avg QP:25.50  size:   139
+[libx264 @ 0x7ebd402e0a40] frame P:6     Avg QP:26.00  size:    56
+[libx264 @ 0x7ebd402e0a40] frame B:6     Avg QP:27.00  size:    12
+[libx264 @ 0x7ebd402e0a40] consecutive B-frames:  7.7% 92.3%  0.0%  0.0%
+[libx264 @ 0x7ebd402e0a40] mb I  I16..4: 25.0% 37.5% 37.5%
+[libx264 @ 0x7ebd402e0a40] mb P  I16..4:  4.2%  0.0%  0.0%  P16..4: 72.9% 22.9%  0.0%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd402e0a40] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.0%  0.0%  0.0%  direct: 0.0%  skip:100.0%
+[libx264 @ 0x7ebd402e0a40] 8x8 transform intra:30.0% inter:50.0%
+[libx264 @ 0x7ebd402e0a40] coded y,uvDC,uvAC intra: 45.0% 90.0% 0.0% inter: 3.5% 48.9% 0.0%
+[libx264 @ 0x7ebd402e0a40] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd402e0a40] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 25% 33%  0%  0%  0%  0%  0% 42%  0%
+[libx264 @ 0x7ebd402e0a40] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  4%  0% 17%  0%  2%  0%  0% 77%  0%
+[libx264 @ 0x7ebd402e0a40] i8c dc,h,v,p: 70% 10%  0% 20%
+[libx264 @ 0x7ebd402e0a40] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd402e0a40] kb/s:16.80
+[aac @ 0x7ebd40406840] Qavg: 65536.000
+{"level":"info","event":"export_done","id":"export-3","encoder":"x264","frames":"13","seconds":"0.004333","bytes":"3135"}
+{"level":"info","event":"export_queued","id":"export-4","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-4","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","frames":"13"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","kind":"export","format":"mp4","frames":"13","audio":"false","sources":"7"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd202e0040] using SAR=1/1
+[libx264 @ 0x7ebd202e0040] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd202e0040] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd202e0040] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd20001400] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd202e0040] frame I:1     Avg QP:25.50  size:   139
+[libx264 @ 0x7ebd202e0040] frame P:6     Avg QP:26.00  size:    56
+[libx264 @ 0x7ebd202e0040] frame B:6     Avg QP:27.00  size:    12
+[libx264 @ 0x7ebd202e0040] consecutive B-frames:  7.7% 92.3%  0.0%  0.0%
+[libx264 @ 0x7ebd202e0040] mb I  I16..4: 25.0% 37.5% 37.5%
+[libx264 @ 0x7ebd202e0040] mb P  I16..4:  4.2%  0.0%  0.0%  P16..4: 72.9% 22.9%  0.0%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd202e0040] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.0%  0.0%  0.0%  direct: 0.0%  skip:100.0%
+[libx264 @ 0x7ebd202e0040] 8x8 transform intra:30.0% inter:50.0%
+[libx264 @ 0x7ebd202e0040] coded y,uvDC,uvAC intra: 45.0% 90.0% 0.0% inter: 3.5% 48.9% 0.0%
+[libx264 @ 0x7ebd202e0040] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd202e0040] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 25% 33%  0%  0%  0%  0%  0% 42%  0%
+[libx264 @ 0x7ebd202e0040] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  4%  0% 17%  0%  2%  0%  0% 77%  0%
+[libx264 @ 0x7ebd202e0040] i8c dc,h,v,p: 70% 10%  0% 20%
+[libx264 @ 0x7ebd202e0040] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd202e0040] kb/s:16.80
+[aac @ 0x7ebd20405e00] Qavg: 65536.000
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","kind":"export","frames":"13","bytes":"3135","encoder":"x264","seconds":"0.004001","fps":"3249.402922"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","bytes":"3135","of":"3135"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-4","state":"done"}
+{"level":"info","event":"export_done","id":"export-4","encoder":"x264","frames":"13","seconds":"0.252906","bytes":"3135"}
+{"level":"info","event":"export_queued","id":"export-5","clip":"clip-1","format":"mp4"}
+[libx264 @ 0x7ebd40406840] using SAR=1/1
+[libx264 @ 0x7ebd40406840] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40406840] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40406840] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd400027c0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40406840] frame I:1     Avg QP:24.62  size:   152
+[libx264 @ 0x7ebd40406840] frame P:6     Avg QP:25.75  size:    83
+[libx264 @ 0x7ebd40406840] frame B:14    Avg QP:27.55  size:    21
+[libx264 @ 0x7ebd40406840] consecutive B-frames:  4.8%  0.0% 57.1% 38.1%
+[libx264 @ 0x7ebd40406840] mb I  I16..4:  0.0% 50.0% 50.0%
+[libx264 @ 0x7ebd40406840] mb P  I16..4: 14.6%  0.0%  0.0%  P16..4: 58.3% 18.8%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd40406840] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.9%  0.0%  0.0%  direct:14.3%  skip:84.8%  L0:100.0% L1: 0.0% BI: 0.0%
+[libx264 @ 0x7ebd40406840] 8x8 transform intra:26.7% inter:23.5%
+[libx264 @ 0x7ebd40406840] coded y,uvDC,uvAC intra: 45.0% 60.0% 0.0% inter: 11.9% 27.5% 0.0%
+[libx264 @ 0x7ebd40406840] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd40406840] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 12% 12%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd40406840] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  3%  0% 19%  0%  0%  0%  2% 75%  2%
+[libx264 @ 0x7ebd40406840] i8c dc,h,v,p: 53%  7%  0% 40%
+[libx264 @ 0x7ebd40406840] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd40406840] kb/s:17.87
+[aac @ 0x7ebd402e05c0] Qavg: 65536.000
+{"level":"info","event":"export_done","id":"export-5","encoder":"x264","frames":"21","seconds":"0.005544","bytes":"3741"}
+{"level":"info","event":"export_queued","id":"export-6","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-6","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","frames":"21"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","kind":"export","format":"mp4","frames":"21","audio":"false","sources":"7"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd20405e00] using SAR=1/1
+[libx264 @ 0x7ebd20405e00] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd20405e00] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd20405e00] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd20001400] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd20405e00] frame I:1     Avg QP:24.62  size:   152
+[libx264 @ 0x7ebd20405e00] frame P:6     Avg QP:25.75  size:    83
+[libx264 @ 0x7ebd20405e00] frame B:14    Avg QP:27.55  size:    21
+[libx264 @ 0x7ebd20405e00] consecutive B-frames:  4.8%  0.0% 57.1% 38.1%
+[libx264 @ 0x7ebd20405e00] mb I  I16..4:  0.0% 50.0% 50.0%
+[libx264 @ 0x7ebd20405e00] mb P  I16..4: 14.6%  0.0%  0.0%  P16..4: 58.3% 18.8%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd20405e00] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.9%  0.0%  0.0%  direct:14.3%  skip:84.8%  L0:100.0% L1: 0.0% BI: 0.0%
+[libx264 @ 0x7ebd20405e00] 8x8 transform intra:26.7% inter:23.5%
+[libx264 @ 0x7ebd20405e00] coded y,uvDC,uvAC intra: 45.0% 60.0% 0.0% inter: 11.9% 27.5% 0.0%
+[libx264 @ 0x7ebd20405e00] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd20405e00] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 12% 12%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd20405e00] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  3%  0% 19%  0%  0%  0%  2% 75%  2%
+[libx264 @ 0x7ebd20405e00] i8c dc,h,v,p: 53%  7%  0% 40%
+[libx264 @ 0x7ebd20405e00] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd20405e00] kb/s:17.87
+[aac @ 0x7ebd202dfc80] Qavg: 65536.000
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","kind":"export","frames":"21","bytes":"3741","encoder":"x264","seconds":"0.005923","fps":"3545.586193"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","bytes":"3741","of":"3741"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.ac69d3f57d58f75e.export-6","state":"done"}
+{"level":"info","event":"export_done","id":"export-6","encoder":"x264","frames":"21","seconds":"0.252629","bytes":"3741"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-eexport-sidecar-worker-3658539-2547947822","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"36329"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:36329","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-sidecar-3658539-1885133274/media","state":"/tmp/mxl-replay-eexport-sidecar-3658539-1885133274/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:36329","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000450"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","frames":"7"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","kind":"export","format":"mp4","frames":"7","audio":"true","sources":"14"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd40000ec0] using SAR=1/1
+[libx264 @ 0x7ebd40000ec0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40000ec0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40000ec0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40002300] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40000ec0] frame I:1     Avg QP:25.38  size:   141
+[libx264 @ 0x7ebd40000ec0] frame P:3     Avg QP:26.83  size:    67
+[libx264 @ 0x7ebd40000ec0] frame B:3     Avg QP:29.33  size:    27
+[libx264 @ 0x7ebd40000ec0] consecutive B-frames: 28.6% 28.6% 42.9%  0.0%
+[libx264 @ 0x7ebd40000ec0] mb I  I16..4:  0.0% 62.5% 37.5%
+[libx264 @ 0x7ebd40000ec0] mb P  I16..4: 12.5%  4.2%  0.0%  P16..4: 45.8% 29.2%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd40000ec0] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8: 41.7%  0.0%  0.0%  direct: 0.0%  skip:58.3%  L0:40.0% L1:60.0% BI: 0.0%
+[libx264 @ 0x7ebd40000ec0] 8x8 transform intra:50.0% inter:60.0%
+[libx264 @ 0x7ebd40000ec0] coded y,uvDC,uvAC intra: 47.9% 91.7% 0.0% inter: 5.7% 68.2% 0.0%
+[libx264 @ 0x7ebd40000ec0] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd40000ec0] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  8% 17%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd40000ec0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 17%  0%  0%  0%  2% 81%  0%
+[libx264 @ 0x7ebd40000ec0] i8c dc,h,v,p: 83% 17%  0%  0%
+[libx264 @ 0x7ebd40000ec0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd40000ec0] kb/s:24.29
+[aac @ 0x7ebd4028b800] Qavg: 64088.508
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","kind":"export","frames":"7","bytes":"7388","encoder":"x264","seconds":"0.009673","fps":"723.640989"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","bytes":"7388","of":"7388"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.caba257949142812.export-1","state":"done"}
+{"level":"info","event":"export_done","id":"export-1","encoder":"x264","frames":"7","seconds":"0.252539","bytes":"7388"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:36329","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-sidecar-3658539-1885133274/media","state":"/tmp/mxl-replay-eexport-sidecar-3658539-1885133274/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-eexport-sidecar-3658539-1885133274/media/cam1","segments":"1","indexed":"1","frames":"10"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:36329","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000440"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-eexport-lost-worker-3658539-573914007","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"42047"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:42047","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-lost-3658539-2500293549/media","state":"/tmp/mxl-replay-eexport-lost-3658539-2500293549/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:42047","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000440"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","frames":"21"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","kind":"export","format":"mp4","frames":"21","audio":"false","sources":"7"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd28001b00] using SAR=1/1
+[libx264 @ 0x7ebd28001b00] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd28001b00] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd28001b00] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[aac @ 0x7ebd282df580] Qavg: nan
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","kind":"export","done":"2"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","call":"status","error":"connect to 127.0.0.1:42047: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","call":"status","error":"connect to 127.0.0.1:42047: Connection refused","attempt":"2","wait_ms":"200"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","call":"status","error":"connect to 127.0.0.1:42047: Connection refused","attempt":"3","wait_ms":"300"}
+{"level":"info","event":"worker_delete_failed","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b99e067802c65df3.export-1","error":"connect to 127.0.0.1:42047: Connection refused"}
+{"level":"warn","event":"export_worker_lost","id":"export-1","worker":"w1","error":"worker w1 unavailable (status: connect to 127.0.0.1:42047: Connection refused)"}
+[libx264 @ 0x7ebd20003740] using SAR=1/1
+[libx264 @ 0x7ebd20003740] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd20003740] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd20003740] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd20003280] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd20003740] frame I:1     Avg QP:24.62  size:   152
+[libx264 @ 0x7ebd20003740] frame P:6     Avg QP:25.75  size:    83
+[libx264 @ 0x7ebd20003740] frame B:14    Avg QP:27.55  size:    21
+[libx264 @ 0x7ebd20003740] consecutive B-frames:  4.8%  0.0% 57.1% 38.1%
+[libx264 @ 0x7ebd20003740] mb I  I16..4:  0.0% 50.0% 50.0%
+[libx264 @ 0x7ebd20003740] mb P  I16..4: 14.6%  0.0%  0.0%  P16..4: 58.3% 18.8%  8.3%  0.0%  0.0%    skip: 0.0%
+[libx264 @ 0x7ebd20003740] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.9%  0.0%  0.0%  direct:14.3%  skip:84.8%  L0:100.0% L1: 0.0% BI: 0.0%
+[libx264 @ 0x7ebd20003740] 8x8 transform intra:26.7% inter:23.5%
+[libx264 @ 0x7ebd20003740] coded y,uvDC,uvAC intra: 45.0% 60.0% 0.0% inter: 11.9% 27.5% 0.0%
+[libx264 @ 0x7ebd20003740] i16 v,h,dc,p:  0%  0%  0% 100%
+[libx264 @ 0x7ebd20003740] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 12% 12%  0%  0%  0%  0%  0% 75%  0%
+[libx264 @ 0x7ebd20003740] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  3%  0% 19%  0%  0%  0%  2% 75%  2%
+[libx264 @ 0x7ebd20003740] i8c dc,h,v,p: 53%  7%  0% 40%
+[libx264 @ 0x7ebd20003740] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd20003740] kb/s:17.87
+[aac @ 0x7ebd202e2d80] Qavg: 65536.000
+{"level":"info","event":"export_done","id":"export-1","encoder":"x264","frames":"21","seconds":"1.108907","bytes":"3741"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-eexport-never-worker-3658539-4095225997","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"41985"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:41985","local_jobs":"never","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-never-3658539-1275413133/media","state":"/tmp/mxl-replay-eexport-never-3658539-1275413133/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:41985","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000443"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","frames":"21"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","kind":"export","format":"mp4","frames":"21","audio":"false","sources":"7"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd2c104080] using SAR=1/1
+[libx264 @ 0x7ebd2c104080] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd2c104080] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd2c104080] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[aac @ 0x7ebd2c07ac40] Qavg: nan
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","kind":"export","done":"2"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","call":"status","error":"connect to 127.0.0.1:41985: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","call":"status","error":"connect to 127.0.0.1:41985: Connection refused","attempt":"2","wait_ms":"200"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","call":"status","error":"connect to 127.0.0.1:41985: Connection refused","attempt":"3","wait_ms":"300"}
+{"level":"info","event":"worker_delete_failed","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.b1fcd2cc7b0f996d.export-1","error":"connect to 127.0.0.1:41985: Connection refused"}
+{"level":"warn","event":"export_worker_lost","id":"export-1","worker":"w1","error":"worker w1 unavailable (status: connect to 127.0.0.1:41985: Connection refused)"}
+{"level":"warn","event":"export_failed","id":"export-1","error":"worker w1 unavailable (status: connect to 127.0.0.1:41985: Connection refused); no other worker, and REPLAY_LOCAL_JOBS=never"}
+{"level":"info","event":"export_queued","id":"export-2","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_waits_for_worker","id":"export-2","reason":"no worker can take it"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a","scratch":"/tmp/mxl-replay-eexport-cancel-worker-3658539-2944746250","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35227"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:35227","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-eexport-cancel-3658539-956848596/media","state":"/tmp/mxl-replay-eexport-cancel-3658539-956848596/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:35227","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000382"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.9f814677ebc4870e.export-1","frames":"21"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.9f814677ebc4870e.export-1","kind":"export","format":"mp4","frames":"21","audio":"false","sources":"7"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.9f814677ebc4870e.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd38001740] using SAR=1/1
+[libx264 @ 0x7ebd38001740] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd38001740] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd38001740] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.9f814677ebc4870e.export-1","state":"cancelled"}
+[aac @ 0x7ebd382dff40] Qavg: nan
+{"level":"warn","event":"export_failed","id":"export-1","error":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.9f814677ebc4870e.export-1","kind":"export","done":"2"}
+{"level":"info","event":"legacy_segments_removed","directory":"/tmp/mxl-replay-ring-reopen","files":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-reopen","segments":"4","indexed":"3","frames":"10"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-queue","segments":"10","indexed":"10","frames":"200"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-queue","segments":"10","indexed":"10","frames":"200"}
+{"level":"warn","event":"write_queue_full","directory":"/tmp/mxl-replay-ring-queue","queued_bytes":"0"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-index","segments":"3","indexed":"3","frames":"9"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-index","segments":"3","indexed":"2","frames":"7"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-index","segments":"3","indexed":"1","frames":"7"}
+{"level":"error","event":"segment_open_failed","path":"/tmp/mxl-replay-ring-failures/seg-00000000001000000000.bin","error":"No such file or directory"}
+{"level":"info","event":"segment_write_recovered","directory":"/tmp/mxl-replay-ring-failures","dropped":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine","state":"/tmp/mxl-replay-engine/state","inputs":"2","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000433"}
+{"level":"info","event":"removed_camera_deleted","camera":"7","bytes":"4"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-ready/media","state":"/tmp/mxl-replay-ready/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000489"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-audio/media","state":"/tmp/mxl-replay-audio/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000386"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-silence/media","state":"/tmp/mxl-replay-silence/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000372"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-silence-splice/media","state":"/tmp/mxl-replay-silence-splice/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000481"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-serial/media","state":"/tmp/mxl-replay-serial/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000444"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-serial/media","state":"/tmp/mxl-replay-serial/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-serial/media/library/frames","segments":"1","indexed":"1","frames":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000424"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-stall/media","state":"/tmp/mxl-replay-stall/state","inputs":"2","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000501"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-import/media","state":"/tmp/mxl-replay-import/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000582"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-api-checks/media","state":"/tmp/mxl-replay-api-checks/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000529"}
+{"level":"warn","event":"upload_failed","name":"","bytes":"0","http_status":"400","reason":"the body must be the file"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-api-edit/media","state":"/tmp/mxl-replay-api-edit/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000489"}
+{"level":"info","event":"upload_started","name":"My still","bytes":"667","content_type":""}
+{"level":"info","event":"upload_stored","id":"upload-5","kind":"clip","name":"My still","bytes":"667","frames":"1","seconds":"0.02","convert_ms":"8","peak_rss_mb":"280"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-playlist-play/media","state":"/tmp/mxl-replay-playlist-play/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000408"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-edit-checks/media","state":"/tmp/mxl-replay-edit-checks/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000362"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-ranges/media","state":"/tmp/mxl-replay-ranges/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000474"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-playlist-edit/media","state":"/tmp/mxl-replay-playlist-edit/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000553"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-4","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-playlist-next/media","state":"/tmp/mxl-replay-playlist-next/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000475"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-1","to":"clip-3","frames":"0","audio_frames":"1"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-2","to":"clip-4","frames":"0","audio_frames":"1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-idle/media","state":"/tmp/mxl-replay-idle/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000425"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-4"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-4"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-4"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-4"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-4"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-5"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-loopwrap/media","state":"/tmp/mxl-replay-loopwrap/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000393"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-idle-start/media","state":"/tmp/mxl-replay-idle-start/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000387"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-idle-start/media","state":"/tmp/mxl-replay-idle-start/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-idle-start/media/cam1","segments":"1","indexed":"1","frames":"12"}
+{"level":"info","event":"idle_playlist","channel":"1","playlist":"playlist-2"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000376"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-live/media","state":"/tmp/mxl-replay-upload-live/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000406"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-route-cas/media","state":"/tmp/mxl-replay-route-cas/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000548"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-clip-modes/media","state":"/tmp/mxl-replay-clip-modes/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000517"}
+{"level":"info","event":"rife_helper_started","pid":"3661000"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661000","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661045"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661045","why":"ended during a render","status":"exit 3"}
+{"level":"info","event":"rife_helper_started","pid":"3661053"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661053","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661063"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661063","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661075"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661075","why":"ended during a render","status":"signal 15"}
+{"level":"info","event":"rife_helper_started","pid":"3661081"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661081","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661085"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661085","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661089"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661089","why":"stopped"}
+{"level":"info","event":"rife_helper_started","pid":"3661094"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661094","why":"stopped"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-tally-edge/media","state":"/tmp/mxl-replay-tally-edge/state","inputs":"1","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000586"}
+{"level":"info","event":"tally_play","channel":"1","label":"LSM A","path":"tsl","display":"0","shot":"cued","clip":"clip-1"}
+{"level":"info","event":"tally_play","channel":"2","label":"LSM B","path":"tsl","display":"1","shot":"paused","clip":""}
+{"level":"info","event":"tally_play","channel":"1","label":"LSM A","path":"tsl","display":"0","shot":"paused","clip":"clip-1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-tally-not/media","state":"/tmp/mxl-replay-tally-not/state","inputs":"1","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000491"}
+{"level":"info","event":"tally_play","channel":"2","label":"LSM B","path":"tsl","display":"1","shot":"paused","clip":"clip-1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-tally-map/media","state":"/tmp/mxl-replay-tally-map/state","inputs":"1","channels":"3"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000448"}
+{"level":"info","event":"tally_play","channel":"3","label":"LSM C","path":"tsl","display":"2","shot":"paused","clip":""}
+{"level":"info","event":"tally_play","channel":"1","label":"LSM A","path":"tsl","display":"3","shot":"paused","clip":""}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-tally-is07/media","state":"/tmp/mxl-replay-tally-is07/state","inputs":"1","channels":"2"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000543"}
+{"level":"info","event":"tally_link","channel":"1","link":"ok","path":"is07","was":"none/none"}
+{"level":"info","event":"tally_play","channel":"1","label":"LSM A","path":"is07","origin_ns":"1796486877153934550","shot":"cued","clip":"clip-1"}
+{"level":"info","event":"tally_link","channel":"1","link":"lost","path":"is07","was":"ok/is07"}
+{"level":"info","event":"tally_link","channel":"1","link":"ok","path":"is07","was":"lost/is07"}
+{"level":"info","event":"tally_link","channel":"1","link":"lost","path":"is07","was":"ok/is07"}
+{"level":"info","event":"tally_link","channel":"1","link":"ok","path":"is07","was":"lost/is07"}
+{"level":"info","event":"tally_link","channel":"1","link":"ok","path":"tsl","was":"ok/is07"}
+{"level":"info","event":"tally_play","channel":"1","label":"LSM A","path":"tsl","display":"0","shot":"paused","clip":"clip-1"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-mix/media","state":"/tmp/mxl-replay-mix/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000477"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-1","to":"clip-2","frames":"4","audio_frames":"4"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-xfade/media","state":"/tmp/mxl-replay-xfade/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000466"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-3","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"6"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-4","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-1","to":"clip-2","frames":"4","audio_frames":"0"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-6","from":"clip-1","to":"clip-2","frames":"4","audio_frames":"4"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-aux/media","state":"/tmp/mxl-replay-aux/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000542"}
+{"level":"info","event":"upload_started","name":"bed","bytes":"705644","content_type":""}
+{"level":"info","event":"upload_stored","id":"audio-3","kind":"audio","name":"bed","bytes":"705644","frames":"0","seconds":"2.00","convert_ms":"8","peak_rss_mb":"280"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-4","from":"clip-1","to":"clip-2","frames":"0","audio_frames":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-review/media","state":"/tmp/mxl-replay-review/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000381"}
+{"level":"info","event":"upload_started","name":"bed","bytes":"705644","content_type":""}
+{"level":"info","event":"upload_stored","id":"audio-4","kind":"audio","name":"bed","bytes":"705644","frames":"0","seconds":"2.00","convert_ms":"7","peak_rss_mb":"280"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-1","to":"clip-3","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-3","to":"clip-1","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-1","to":"clip-3","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-3","to":"clip-1","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-1","to":"clip-3","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-5","from":"clip-3","to":"clip-1","frames":"0","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-6","from":"clip-1","to":"clip-2","frames":"2","audio_frames":"2"}
+{"level":"info","event":"transition","channel":"1","playlist":"playlist-6","from":"clip-2","to":"clip-3","frames":"0","audio_frames":"2"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-review/media","state":"/tmp/mxl-replay-review/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-review/media/cam1","segments":"1","indexed":"1","frames":"60"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000445"}
+{"level":"info","event":"upload_started","name":"sting","bytes":"352844","content_type":""}
+{"level":"info","event":"upload_stored","id":"audio-7","kind":"audio","name":"sting","bytes":"352844","frames":"0","seconds":"1.00","convert_ms":"10","peak_rss_mb":"280"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-aux-clip/media","state":"/tmp/mxl-replay-aux-clip/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000434"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-meters/media","state":"/tmp/mxl-replay-meters/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000522"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-pick-meters/media","state":"/tmp/mxl-replay-pick-meters/state","inputs":"2","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"2","seconds":"0.000608"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-audio-channels/media","state":"/tmp/mxl-replay-audio-channels/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000453"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-audio-channels/media","state":"/tmp/mxl-replay-audio-channels/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-audio-channels/media/cam1","segments":"1","indexed":"1","frames":"60"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000461"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-audio-channels/media","state":"/tmp/mxl-replay-audio-channels/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-audio-channels/media/cam1","segments":"1","indexed":"1","frames":"60"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000382"}
+[avi @ 0x617c006e7a00] Could not find codec parameters for stream 0 (Video: none (ZZZZ / 0x5A5A5A5A), none, 16x8): unknown codec
+Consider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-repeat/media","state":"/tmp/mxl-replay-upload-repeat/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000522"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-file/media","state":"/tmp/mxl-replay-upload-file/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000401"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-api/media","state":"/tmp/mxl-replay-upload-api/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000415"}
+{"level":"warn","event":"upload_stalled","path":"/upload","remaining_bytes":"99989"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-upload-jpeg/media","state":"/tmp/mxl-replay-upload-jpeg/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000522"}
+{"level":"warn","event":"upload_failed","name":"","bytes":"502","http_status":"400","reason":"jpeg decode failed"}
+{"level":"warn","event":"upload_failed","name":"","bytes":"67108866","http_status":"413","reason":"a still image (JPEG) may have up to 64 MB"}
+{"level":"info","event":"buffer_reopened","directory":"/tmp/mxl-replay-ring-discard","segments":"3","indexed":"3","frames":"23"}
+===============================================================================
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:110:
+TEST CASE:  VMX pictures: 10-bit round trip, v210, previews, and a buffer that holds JPEG too
+
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:114: MESSAGE: VMX is not available on this CPU: skipped
+
+===============================================================================
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:199:
+TEST CASE:  VMX: a picture coded like another is the same bytes whatever the thread coded before
+
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:203: MESSAGE: VMX is not available on this CPU: skipped
+
+===============================================================================
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:269:
+TEST CASE:  VMX: a fixed-quality picture is the same bytes on every CPU and with any libvmx thread count
+
+/home/yannisgu/repos/wt/mxl-replay-async-writes/tests/unit/test_vmx.cpp:273: MESSAGE: VMX is not available on this CPU: skipped
+
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-31437252973658539","max_renders":"1","lease_s":"60"}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/status"}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/status"}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/status"}
+{"level":"warn","event":"worker_unauthorized","method":"PUT","path":"/v1/jobs/n.render-1"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-1","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"warn","event":"job_conflict","client":"replay-b","job":"n.render-1"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-19432019293658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-1","kind":"render","engine":"rife","items":"6","start_index":"0","sources":"4"}
+{"level":"warn","event":"job_conflict","client":"replay-a","job":"n.render-1"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.render-1","error":"\"cam9:9\" is not a source this job needs","stored":"0"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.render-1","error":"the body ends inside a record","stored":"0"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.render-1","kind":"render","pictures":"6","bytes":"0","encoder":"","seconds":"0.000791","fps":"7581.616097"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.render-1","state":"done"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-1","kind":"render","engine":"rife","items":"6","start_index":"0","sources":"4"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-21339205173658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-2","kind":"render","engine":"rife","items":"3","start_index":"3","sources":"3"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.render-2","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.render-2","kind":"render","pictures":"3","bytes":"0","encoder":"","seconds":"0.000325","fps":"9234.008237"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-30301035163658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-3","kind":"render","engine":"rife","items":"40","start_index":"0","sources":"21"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.render-3","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.render-3","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"n.render-3","kind":"render","done":"2"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-36954053863658539","max_renders":"1","lease_s":"0"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-4","kind":"render","engine":"rife","items":"100","start_index":"0","sources":"51"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.render-4","kind":"render","engine":"fake-blend"}
+{"level":"warn","event":"job_lease_expired","client":"replay-a","job":"n.render-4","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"n.render-4","kind":"render","done":"7"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-41626799703658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-5","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-20642674813658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"a.render-1","kind":"render","engine":"rife","items":"1","start_index":"0","sources":"2"}
+{"level":"info","event":"job_started","client":"replay-a","job":"a.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"a.render-2","kind":"render","engine":"rife","items":"1","start_index":"0","sources":"2"}
+{"level":"info","event":"job_submitted","client":"replay-b","job":"b.render-1","kind":"render","engine":"rife","items":"1","start_index":"0","sources":"2"}
+{"level":"info","event":"job_done","client":"replay-a","job":"a.render-1","kind":"render","pictures":"1","bytes":"0","encoder":"","seconds":"0.150319","fps":"6.652516"}
+{"level":"info","event":"job_started","client":"replay-b","job":"b.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-b","job":"b.render-1","kind":"render","pictures":"1","bytes":"0","encoder":"","seconds":"0.150375","fps":"6.650020"}
+{"level":"info","event":"job_started","client":"replay-a","job":"a.render-2","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"a.render-2","kind":"render","pictures":"1","bytes":"0","encoder":"","seconds":"0.150360","fps":"6.650705"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-15356247973658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35597"}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/status"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.render-6","kind":"render","engine":"rife","items":"3","start_index":"0","sources":"3"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.render-6","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.render-6","kind":"render","pictures":"3","bytes":"0","encoder":"","seconds":"0.000275","fps":"10923.151985"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-21337195393658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"32803"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.rife-1","kind":"render","engine":"rife","items":"4","start_index":"1","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.rife-1","kind":"render","engine":"rife"}
+{"level":"info","event":"rife_helper_started","pid":"3661494"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.rife-1","kind":"render","pictures":"4","bytes":"0","encoder":"","seconds":"0.018421","fps":"217.143100"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.rife-2","kind":"render","engine":"rife","items":"4","start_index":"1","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.rife-2","kind":"render","engine":"rife"}
+{"level":"warn","event":"job_failed","client":"replay-a","job":"n.rife-2","kind":"render","error":"RIFE: broken picture (see the worker log)"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.rife-3","kind":"render","engine":"rife","items":"4","start_index":"1","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.rife-3","kind":"render","engine":"rife"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661494","why":"ended during a render","status":"exit 3"}
+{"level":"warn","event":"job_failed","client":"replay-a","job":"n.rife-3","kind":"render","error":"RIFE: the RIFE helper stopped (see the worker log)"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.rife-4","kind":"render","engine":"rife","items":"4","start_index":"1","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.rife-4","kind":"render","engine":"rife"}
+{"level":"info","event":"rife_helper_started","pid":"3661510"}
+{"level":"info","event":"rife_helper_ready","provider":"fake"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.rife-4","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"n.rife-4","kind":"render","done":"1"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.rife-5","kind":"render","engine":"rife","items":"4","start_index":"1","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.rife-5","kind":"render","engine":"rife"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.rife-5","kind":"render","pictures":"4","bytes":"0","encoder":"","seconds":"0.004859","fps":"823.177213"}
+{"level":"info","event":"rife_helper_stopped","pid":"3661510","why":"stopped"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"none","formats":"none","max_exports":"0","keep_files_h":"24","fake_engine":"","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-18345828733658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-14922447353658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-1","kind":"export","format":"mp4","frames":"24","audio":"true","sources":"31"}
+{"level":"warn","event":"job_conflict","client":"replay-a","job":"n.export-1"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd40002f00] using SAR=1/1
+[libx264 @ 0x7ebd40002f00] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40002f00] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40002f00] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40001340] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40002f00] frame I:4     Avg QP: 7.00  size:    32
+[libx264 @ 0x7ebd40002f00] frame P:12    Avg QP:10.67  size:    19
+[libx264 @ 0x7ebd40002f00] frame B:8     Avg QP:11.00  size:    20
+[libx264 @ 0x7ebd40002f00] consecutive B-frames: 33.3% 66.7%  0.0%  0.0%
+[libx264 @ 0x7ebd40002f00] mb I  I16..4: 87.5%  0.0% 12.5%
+[libx264 @ 0x7ebd40002f00] mb P  I16..4: 21.9%  1.0%  2.1%  P16..4:  0.0%  0.0%  0.0%  0.0%  0.0%    skip:75.0%
+[libx264 @ 0x7ebd40002f00] mb B  I16..4: 32.8%  0.0%  4.7%  B16..8:  7.8%  0.0%  0.0%  direct: 0.0%  skip:54.7%  L0:60.0% L1:40.0% BI: 0.0%
+[libx264 @ 0x7ebd40002f00] 8x8 transform intra:1.2%
+[libx264 @ 0x7ebd40002f00] coded y,uvDC,uvAC intra: 3.1% 0.0% 0.0% inter: 0.0% 0.0% 0.0%
+[libx264 @ 0x7ebd40002f00] i16 v,h,dc,p: 57%  0% 43%  0%
+[libx264 @ 0x7ebd40002f00] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 100%  0%  0%  0%  0%  0%  0%
+[libx264 @ 0x7ebd40002f00] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 100%  0%  0%  0%  0%  0%  0%
+[libx264 @ 0x7ebd40002f00] i8c dc,h,v,p: 100%  0%  0%  0%
+[libx264 @ 0x7ebd40002f00] Weighted P-Frames: Y:50.0% UV:0.0%
+[libx264 @ 0x7ebd40002f00] kb/s:8.65
+[aac @ 0x7ebd402e0640] Qavg: 2251.975
+{"level":"info","event":"job_done","client":"replay-a","job":"n.export-1","kind":"export","frames":"24","bytes":"21811","encoder":"x264","seconds":"0.021785","fps":"1101.696401"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-1","bytes":"21811","of":"21811"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.export-1","state":"done"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-16511963273658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-2","kind":"export","format":"mp4","frames":"2","audio":"true","sources":"4"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.export-2","error":"audio \"audio/0\" must have no picture and whole float32 sample frames of 2 channels","stored":"0"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.export-2","error":"source \"cam1:0\": an export's audio travels as audio/<n> records, not on pictures","stored":"0"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.export-2","error":"audio \"audio/0\" must have no picture and whole float32 sample frames of 2 channels","stored":"0"}
+{"level":"warn","event":"job_sources_refused","client":"replay-a","job":"n.export-2","error":"\"audio/7\" is not a source this job needs","stored":"0"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"none","max_exports":"0","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-4358317613658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-10466254593658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-4","kind":"export","format":"mp4","frames":"200","audio":"false","sources":"51"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.export-4","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd400027c0] using SAR=1/1
+[libx264 @ 0x7ebd400027c0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd400027c0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd400027c0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.export-4","state":"cancelled"}
+[aac @ 0x7ebd402e0280] Qavg: nan
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"n.export-4","kind":"export","done":"2"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"0","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-4877247623658539","max_renders":"1","lease_s":"0"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-5","kind":"export","format":"mp4","frames":"4","audio":"false","sources":"2"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.export-5","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd400027c0] using SAR=1/1
+[libx264 @ 0x7ebd400027c0] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd400027c0] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd400027c0] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40001140] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd400027c0] frame I:1     Avg QP: 9.00  size:    33
+[libx264 @ 0x7ebd400027c0] frame P:2     Avg QP:11.00  size:    22
+[libx264 @ 0x7ebd400027c0] frame B:1     Avg QP:11.00  size:    32
+[libx264 @ 0x7ebd400027c0] consecutive B-frames: 50.0% 50.0%  0.0%  0.0%
+[libx264 @ 0x7ebd400027c0] mb I  I16..4: 87.5%  0.0% 12.5%
+[libx264 @ 0x7ebd400027c0] mb P  I16..4: 43.8%  0.0%  6.2%  P16..4:  0.0%  0.0%  0.0%  0.0%  0.0%    skip:50.0%
+[libx264 @ 0x7ebd400027c0] mb B  I16..4: 87.5%  0.0% 12.5%  B16..8:  0.0%  0.0%  0.0%  direct: 0.0%  skip: 0.0%
+[libx264 @ 0x7ebd400027c0] 8x8 transform intra:0.0%
+[libx264 @ 0x7ebd400027c0] coded y,uvDC,uvAC intra: 3.1% 0.0% 0.0% inter: 0.0% 0.0% 0.0%
+[libx264 @ 0x7ebd400027c0] i16 v,h,dc,p: 57%  0% 43%  0%
+[libx264 @ 0x7ebd400027c0] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 100%  0%  0%  0%  0%  0%  0%
+[libx264 @ 0x7ebd400027c0] i8c dc,h,v,p: 100%  0%  0%  0%
+[libx264 @ 0x7ebd400027c0] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x7ebd400027c0] kb/s:11.00
+[aac @ 0x7ebd402dc1c0] Qavg: 65536.000
+{"level":"info","event":"job_done","client":"replay-a","job":"n.export-5","kind":"export","frames":"4","bytes":"2429","encoder":"x264","seconds":"0.001892","fps":"2114.585140"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-5","bytes":"2429","of":"2429"}
+{"level":"info","event":"job_file_expired","client":"replay-a","job":"n.export-5","bytes":"2429"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-6","kind":"export","format":"mp4","frames":"4","audio":"false","sources":"2"}
+{"level":"warn","event":"job_lease_expired","client":"replay-a","job":"n.export-6","state":"cancelled"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-35934915163658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"44313"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.export-7","kind":"export","format":"mp4","frames":"12","audio":"true","sources":"16"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.export-7","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd38001480] using SAR=1/1
+[libx264 @ 0x7ebd38001480] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd38001480] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd38001480] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd38000b80] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd38001480] frame I:2     Avg QP: 8.00  size:    32
+[libx264 @ 0x7ebd38001480] frame P:6     Avg QP:10.67  size:    20
+[libx264 @ 0x7ebd38001480] frame B:4     Avg QP:11.00  size:    23
+[libx264 @ 0x7ebd38001480] consecutive B-frames: 33.3% 66.7%  0.0%  0.0%
+[libx264 @ 0x7ebd38001480] mb I  I16..4: 87.5%  0.0% 12.5%
+[libx264 @ 0x7ebd38001480] mb P  I16..4: 29.2%  0.0%  4.2%  P16..4:  0.0%  0.0%  0.0%  0.0%  0.0%    skip:66.7%
+[libx264 @ 0x7ebd38001480] mb B  I16..4: 43.8%  0.0%  6.2%  B16..8:  6.2%  0.0%  0.0%  direct: 0.0%  skip:43.8%  L0:50.0% L1:50.0% BI: 0.0%
+[libx264 @ 0x7ebd38001480] 8x8 transform intra:0.0%
+[libx264 @ 0x7ebd38001480] coded y,uvDC,uvAC intra: 3.1% 0.0% 0.0% inter: 0.0% 0.0% 0.0%
+[libx264 @ 0x7ebd38001480] i16 v,h,dc,p: 57%  0% 43%  0%
+[libx264 @ 0x7ebd38001480] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 100%  0%  0%  0%  0%  0%  0%
+[libx264 @ 0x7ebd38001480] i8c dc,h,v,p: 100%  0%  0%  0%
+[libx264 @ 0x7ebd38001480] Weighted P-Frames: Y:33.3% UV:0.0%
+[libx264 @ 0x7ebd38001480] kb/s:9.27
+[aac @ 0x7ebd382dfd80] Qavg: 6447.225
+{"level":"info","event":"job_done","client":"replay-a","job":"n.export-7","kind":"export","frames":"12","bytes":"12089","encoder":"x264","seconds":"0.015549","fps":"771.763043"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-7","bytes":"12089","of":"12089"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-7","bytes":"4029","of":"12089"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-7","bytes":"4030","of":"12089"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-7","bytes":"4030","of":"12089"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"n.export-7","bytes":"100","of":"12089"}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/jobs/n.export-7/file"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-1478190593658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.throws","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.throws","kind":"render","engine":"fake-blend"}
+{"level":"warn","event":"job_failed","client":"replay-a","job":"n.throws","kind":"render","error":"the job failed: std::bad_alloc"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.after","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.after","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.after","kind":"render","pictures":"2","bytes":"0","encoder":"","seconds":"0.000273","fps":"7328.020518"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-14092481223658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-17960789483658539","max_renders":"0","lease_s":"0"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.held","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"warn","event":"job_lease_expired","client":"replay-a","job":"n.held","state":"cancelled"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-41875564563658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.again","kind":"render","engine":"rife","items":"6","start_index":"0","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.again","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"n.again","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"n.again","kind":"render","done":"0"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.again","kind":"render","engine":"rife","items":"6","start_index":"0","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"n.again","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"n.again","kind":"render","pictures":"6","bytes":"0","encoder":"","seconds":"0.901990","fps":"6.651956"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-worker-test-26066989893658539","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"44693"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"n.x","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:37437","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-worker-token-3658539-67502287/media","state":"/tmp/mxl-replay-worker-token-3658539-67502287/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-pool-3658539-34385081","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35047"}
+{"level":"info","event":"worker_state","worker":"good","url":"http://127.0.0.1:35047","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"worker_state","worker":"again","url":"http://127.0.0.1:35047","state":"ok","was":"unreachable","error":""}
+{"level":"warn","event":"worker_unauthorized","method":"GET","path":"/v1/status"}
+{"level":"info","event":"worker_state","worker":"good","url":"http://127.0.0.1:35047","state":"unauthorized","was":"unreachable","error":"HTTP 401: unauthorized"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-remote-3658539-291713746","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"44457"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.render-1","kind":"render","engine":"rife","items":"7","start_index":"0","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"node.render-1","kind":"render","pictures":"7","bytes":"0","encoder":"","seconds":"0.000516","fps":"13571.072677"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.render-1","state":"done"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.render-2","kind":"render","engine":"rife","items":"3","start_index":"4","sources":"3"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.render-2","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"node.render-2","kind":"render","pictures":"3","bytes":"0","encoder":"","seconds":"0.000253","fps":"11840.531719"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.render-2","state":"done"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-remote-errors-3658539-3134632210","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"33751"}
+{"level":"warn","event":"worker_unauthorized","method":"DELETE","path":"/v1/jobs/node.render-1"}
+{"level":"info","event":"worker_delete_failed","worker":"w","job":"node.render-1","error":"HTTP 401: unauthorized"}
+{"level":"info","event":"job_submitted","client":"replay-b","job":"node.render-9","kind":"render","engine":"rife","items":"2","start_index":"0","sources":"2"}
+{"level":"warn","event":"job_conflict","client":"replay-b","job":"node.render-9"}
+{"level":"info","event":"job_deleted","client":"replay-b","job":"node.render-9","state":"cancelled"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.render-3","call":"submit","error":"connect to 127.0.0.1:36579: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.render-3","call":"submit","error":"connect to 127.0.0.1:36579: Connection refused","attempt":"2","wait_ms":"200"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.render-3","call":"submit","error":"connect to 127.0.0.1:36579: Connection refused","attempt":"3","wait_ms":"400"}
+{"level":"info","event":"worker_delete_failed","worker":"w","job":"node.render-3","error":"connect to 127.0.0.1:36579: Connection refused"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-remote-cancel-3658539-3998377327","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"46221"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.render-1","kind":"render","engine":"rife","items":"20","start_index":"0","sources":"8"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.render-1","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"node.render-1","kind":"render","done":"2"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-remote-restart-3658539-2519536636","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35509"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.render-1","kind":"render","engine":"rife","items":"12","start_index":"0","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"node.render-1","kind":"render","done":"4"}
+{"level":"warn","event":"worker_retry","worker":"w","job":"node.render-1","call":"submit","error":"connect to 127.0.0.1:35509: Connection refused","attempt":"1","wait_ms":"200"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-remote-restart-3658539-2519536636","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"35509"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"node.render-1","kind":"render","engine":"rife","items":"8","start_index":"4","sources":"4"}
+{"level":"info","event":"worker_job_resubmitted","worker":"w","job":"node.render-1","start_index":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"node.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"node.render-1","kind":"render","pictures":"8","bytes":"0","encoder":"","seconds":"0.322807","fps":"24.782605"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"node.render-1","state":"done"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-worker-3658539-3762678477","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"39931"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:39931","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-remote-3658539-1661803805/media","state":"/tmp/mxl-replay-engine-remote-3658539-1661803805/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:39931","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000523"}
+{"level":"info","event":"render_queued","id":"render-1","clip":"clip-1","engine":"rife","speed":"0.250000"}
+{"level":"info","event":"render_on_worker","id":"render-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","start_index":"0","items":"12"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","engine":"rife","items":"12","start_index":"0","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","done":"4"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","call":"submit","error":"connect to 127.0.0.1:39931: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","call":"submit","error":"connect to 127.0.0.1:39931: Connection refused","attempt":"2","wait_ms":"300"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-worker-3658539-3762678477","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"39931"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","engine":"rife","items":"8","start_index":"4","sources":"4"}
+{"level":"info","event":"worker_job_resubmitted","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","start_index":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","kind":"render","pictures":"8","bytes":"0","encoder":"","seconds":"0.482898","fps":"16.566647"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.5b51fa03be4b409e.render-1","state":"done"}
+{"level":"info","event":"render_done","id":"render-1","clip":"render-clip-2","frames":"17","seconds":"1.152536"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-where-3658539-2615839850","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"44745"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:44745","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-where-rig-3658539-2764037936/media","state":"/tmp/mxl-replay-engine-where-rig-3658539-2764037936/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:44745","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000446"}
+{"level":"info","event":"export_queued","id":"export-1","clip":"clip-1","format":"mp4"}
+{"level":"info","event":"export_on_worker","id":"export-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","frames":"5"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","kind":"export","format":"mp4","frames":"5","audio":"true","sources":"10"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","kind":"export","engine":"mp4"}
+[libx264 @ 0x7ebd40004380] using SAR=1/1
+[libx264 @ 0x7ebd40004380] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2
+[libx264 @ 0x7ebd40004380] profile High, level 1.0, 4:2:0, 8-bit
+[libx264 @ 0x7ebd40004380] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=250 keyint_min=25 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=18.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 ip_ratio=1.40 aq=1:1.00
+[mp4 @ 0x7ebd40004ec0] Starting second pass: moving the moov atom to the beginning of the file
+[libx264 @ 0x7ebd40004380] frame I:1     Avg QP: 9.00  size:    33
+[libx264 @ 0x7ebd40004380] frame P:4     Avg QP: 9.75  size:    15
+[libx264 @ 0x7ebd40004380] mb I  I16..4: 87.5%  0.0% 12.5%
+[libx264 @ 0x7ebd40004380] mb P  I16..4:  0.0%  0.0%  0.0%  P16..4:  0.0%  0.0%  0.0%  0.0%  0.0%    skip:100.0%
+[libx264 @ 0x7ebd40004380] 8x8 transform intra:0.0%
+[libx264 @ 0x7ebd40004380] coded y,uvDC,uvAC intra: 3.1% 0.0% 0.0% inter: 0.0% 0.0% 0.0%
+[libx264 @ 0x7ebd40004380] i16 v,h,dc,p: 57%  0% 43%  0%
+[libx264 @ 0x7ebd40004380] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu:  0%  0% 100%  0%  0%  0%  0%  0%  0%
+[libx264 @ 0x7ebd40004380] i8c dc,h,v,p: 100%  0%  0%  0%
+[libx264 @ 0x7ebd40004380] Weighted P-Frames: Y:100.0% UV:0.0%
+[libx264 @ 0x7ebd40004380] kb/s:7.36
+[aac @ 0x7ebd402e1040] Qavg: 65536.000
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","kind":"export","frames":"5","bytes":"2409","encoder":"x264","seconds":"0.002168","fps":"2306.678434"}
+{"level":"info","event":"job_file_sent","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","bytes":"2409","of":"2409"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.911852f4ba5c5d96.export-1","state":"done"}
+{"level":"info","event":"export_done","id":"export-1","encoder":"x264","frames":"5","seconds":"0.252681","bytes":"2409"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:42925","local_jobs":"never","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-never-3658539-2191114227/media","state":"/tmp/mxl-replay-engine-never-3658539-2191114227/state","inputs":"1","channels":"1"}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000495"}
+{"level":"info","event":"render_queued","id":"render-1","clip":"clip-1","engine":"rife","speed":"0.250000"}
+{"level":"info","event":"render_waits_for_worker","id":"render-1","reason":"no worker can take it"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-lost-3658539-3235812601","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"43631"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:43631","local_jobs":"never","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-lost-rig-3658539-3982545013/media","state":"/tmp/mxl-replay-engine-lost-rig-3658539-3982545013/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:43631","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000439"}
+{"level":"info","event":"render_queued","id":"render-1","clip":"clip-1","engine":"rife","speed":"0.250000"}
+{"level":"info","event":"render_on_worker","id":"render-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","start_index":"0","items":"12"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","kind":"render","engine":"rife","items":"12","start_index":"0","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","kind":"render","done":"2"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","call":"submit","error":"connect to 127.0.0.1:43631: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","call":"submit","error":"connect to 127.0.0.1:43631: Connection refused","attempt":"2","wait_ms":"300"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","call":"submit","error":"connect to 127.0.0.1:43631: Connection refused","attempt":"3","wait_ms":"600"}
+{"level":"info","event":"worker_delete_failed","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.125577eefc0be4e6.render-1","error":"connect to 127.0.0.1:43631: Connection refused"}
+{"level":"warn","event":"render_worker_lost","id":"render-1","worker":"w1","error":"worker w1 unavailable (submit: connect to 127.0.0.1:43631: Connection refused)","head":"2"}
+{"level":"warn","event":"render_failed","id":"render-1","error":"worker w1 unavailable (submit: connect to 127.0.0.1:43631: Connection refused); no other worker, and REPLAY_LOCAL_JOBS=never"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-cancel-3658539-3189556821","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"46147"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:46147","local_jobs":"fallback","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-cancel-rig-3658539-778754706/media","state":"/tmp/mxl-replay-engine-cancel-rig-3658539-778754706/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:46147","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000468"}
+{"level":"info","event":"render_queued","id":"render-1","clip":"clip-1","engine":"rife","speed":"0.250000"}
+{"level":"info","event":"render_on_worker","id":"render-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.901bea2c48c086cc.render-1","start_index":"0","items":"12"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.901bea2c48c086cc.render-1","kind":"render","engine":"rife","items":"12","start_index":"0","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.901bea2c48c086cc.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.901bea2c48c086cc.render-1","state":"cancelled"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.901bea2c48c086cc.render-1","kind":"render","done":"2"}
+{"level":"warn","event":"render_failed","id":"render-1","error":"cancelled"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-first-3658539-959968254","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"45747"}
+{"level":"info","event":"worker_started","version":"1.8.7","protocol":"1.0","engines":"rife","formats":"mp4,prores","max_exports":"1","keep_files_h":"24","fake_engine":"blend","clients":"replay-a,replay-b","scratch":"/tmp/mxl-replay-engine-second-3658539-3118244543","max_renders":"1","lease_s":"60"}
+{"level":"info","event":"worker_listening","port":"44747"}
+{"level":"info","event":"workers","workers":"w1=http://127.0.0.1:45747,w2=http://127.0.0.1:44747","local_jobs":"never","max_mbps":"0.000000"}
+{"level":"info","event":"replay_ready","storage":"/tmp/mxl-replay-engine-handover-3658539-3930799056/media","state":"/tmp/mxl-replay-engine-handover-3658539-3930799056/state","inputs":"1","channels":"1"}
+{"level":"info","event":"worker_state","worker":"w1","url":"http://127.0.0.1:45747","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"buffer_ready","cameras":"1","seconds":"0.000488"}
+{"level":"info","event":"worker_state","worker":"w2","url":"http://127.0.0.1:44747","state":"ok","was":"unreachable","error":""}
+{"level":"info","event":"render_queued","id":"render-1","clip":"clip-1","engine":"rife","speed":"0.250000"}
+{"level":"info","event":"render_on_worker","id":"render-1","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","start_index":"0","items":"12"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","engine":"rife","items":"12","start_index":"0","sources":"5"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_cancelled","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","done":"3"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","call":"submit","error":"connect to 127.0.0.1:45747: Connection refused","attempt":"1","wait_ms":"100"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","call":"submit","error":"connect to 127.0.0.1:45747: Connection refused","attempt":"2","wait_ms":"300"}
+{"level":"warn","event":"worker_retry","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","call":"submit","error":"connect to 127.0.0.1:45747: Connection refused","attempt":"3","wait_ms":"600"}
+{"level":"info","event":"worker_delete_failed","worker":"w1","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","error":"connect to 127.0.0.1:45747: Connection refused"}
+{"level":"warn","event":"render_worker_lost","id":"render-1","worker":"w1","error":"worker w1 unavailable (submit: connect to 127.0.0.1:45747: Connection refused)","head":"3"}
+{"level":"info","event":"render_on_worker","id":"render-1","worker":"w2","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","start_index":"3","items":"12"}
+{"level":"info","event":"job_submitted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","engine":"rife","items":"9","start_index":"3","sources":"4"}
+{"level":"info","event":"job_started","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","engine":"fake-blend"}
+{"level":"info","event":"job_done","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","kind":"render","pictures":"9","bytes":"0","encoder":"","seconds":"0.092999","fps":"96.775252"}
+{"level":"info","event":"job_deleted","client":"replay-a","job":"757978da-3247-5738-a4cc-60c854731b81.6367fdde1493b5a3.render-1","state":"done"}
+{"level":"info","event":"render_done","id":"render-1","clip":"render-clip-2","frames":"17","seconds":"1.362918"}
+===============================================================================
+[doctest] test cases:    283 |    283 passed | 0 failed | 0 skipped
+[doctest] assertions: 103300 | 103300 passed | 0 failed |
+[doctest] Status: SUCCESS!
+exit 0

@@ -306,6 +306,63 @@ TEST_CASE("disk ring with a write queue finds every frame at once, keeps it on d
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("disk ring with stripes rotates its segments over the directories, reopens them all and skips a stripe it cannot write")
+{
+    auto const a = freshDir("mxl-replay-ring-stripe-a");
+    auto const b = freshDir("mxl-replay-ring-stripe-b");
+    auto const c = freshDir("mxl-replay-ring-stripe-c");
+    auto const segmentsIn = [](std::filesystem::path const& dir) {
+        int count = 0;
+        std::error_code ec;
+        for (auto const& item : std::filesystem::directory_iterator(dir, ec))
+        {
+            auto const name = item.path().filename().string();
+            count += name.rfind("seg-", 0) == 0 && name.size() > 4 && name.substr(name.size() - 4) == ".bin" ? 1 : 0;
+        }
+        return count;
+    };
+    {
+        FrameRing ring(a.string(), 3600 * kSecond, 1, 1u << 20, {b.string(), c.string(), b.string()});
+        // 0.5 s steps, one segment per 1.5 s: 20 frames in 7 segments.
+        for (int i = 0; i < 20; ++i)
+        {
+            CHECK(ring.push(frameAt(static_cast<std::uint64_t>(i + 1) * kSecond / 2, static_cast<std::uint8_t>(i))));
+        }
+    }
+    // a, b, c, a, b, c, a (the repeated b counts once).
+    CHECK(segmentsIn(a) == 3);
+    CHECK(segmentsIn(b) == 2);
+    CHECK(segmentsIn(c) == 2);
+    {
+        FrameRing again(a.string(), 3600 * kSecond, 1, 0, {b.string(), c.string()});
+        CHECK(again.size() == 20);
+        CHECK(again.segmentCount() == 7);
+        for (int i = 0; i < 20; ++i)
+        {
+            auto const frame = again.findNearest(static_cast<std::uint64_t>(i + 1) * kSecond / 2);
+            REQUIRE(frame);
+            CHECK(frame->jpeg[0] == static_cast<std::uint8_t>(i));
+        }
+    }
+    // A stripe that cannot take a segment (here a file where its directory should be) hands it to the next.
+    std::filesystem::remove_all(c);
+    std::ofstream(c.string()) << "not a directory";
+    {
+        FrameRing ring(a.string(), 3600 * kSecond, 1, 0, {b.string(), c.string()});
+        CHECK(ring.size() == 20 - 6); // c's two segments (3.5-4.5 s, 8-9 s) are gone
+        for (int i = 20; i < 40; ++i)
+        {
+            CHECK(ring.push(frameAt(static_cast<std::uint64_t>(i + 1) * kSecond / 2, static_cast<std::uint8_t>(i))));
+        }
+        CHECK(ring.writeFailures() == 0);
+        CHECK(ring.size() == 14 + 20);
+    }
+    CHECK(segmentsIn(a) + segmentsIn(b) == 5 + 7);
+    std::filesystem::remove(c);
+    std::filesystem::remove_all(a);
+    std::filesystem::remove_all(b);
+}
+
 TEST_CASE("disk ring deletes expired segments unless a clip protects them")
 {
     auto const dir = freshDir("mxl-replay-ring-retention");
@@ -1241,6 +1298,18 @@ TEST_CASE("platform settings keep aliases and reject bad values")
     CHECK_THROWS_AS(loadConfig({{"WEB_PORT", "nope"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
     CHECK(loadConfig({{"REPLAY_INPUT_STALL_S", "0.5"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.inputStallS == 0.5);
     CHECK_THROWS_AS(loadConfig({{"REPLAY_INPUT_STALL_S", "0"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}), ConfigError);
+
+    auto const stripes = [](std::string value) {
+        return loadConfig({{"REPLAY_STORAGE_STRIPES", std::move(value)}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.storageStripes;
+    };
+    CHECK(stripes("").empty());
+    CHECK(stripes(" /data/stripe1/ , /data/stripe2,") == std::vector<std::string>{"/data/stripe1", "/data/stripe2"});
+    CHECK(loadConfig({{"REPLAY_INPUTS", "16"}, {"NMOS_HOST_ADDRESS", "10.0.0.1"}}, {}).config.inputs == 16);
+    CHECK_THROWS_AS(stripes("data/stripe1"), ConfigError);
+    CHECK_THROWS_AS(stripes("/data/replay"), ConfigError);       // REPLAY_STORAGE_DIR itself
+    CHECK_THROWS_AS(stripes("/data/replay/more"), ConfigError);  // inside it
+    CHECK_THROWS_AS(stripes("/data"), ConfigError);              // around it
+    CHECK_THROWS_AS(stripes("/data/s1,/data/s1/"), ConfigError); // twice
 }
 
 TEST_CASE("output domain is created once and only removed when the id matches")

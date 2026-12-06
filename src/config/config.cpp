@@ -289,7 +289,7 @@ std::map<std::string, std::vector<std::string>> parseNmosTags(std::string const&
 
 std::vector<std::string> configKeys()
 {
-    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
+    return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_STORAGE_STRIPES", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RIFE_PROVIDER", "REPLAY_GPU", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
         "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_OUTPUT_SLACK_GRAINS", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS", "REPLAY_WRITE_QUEUE_MB",
@@ -656,6 +656,47 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         throw ConfigError("REPLAY_STATE_DIR is empty");
     }
     cfg.storageDir = take(values, "REPLAY_STORAGE_DIR", "/data/replay");
+    {
+        // Comma-separated absolute directories, none of them REPLAY_STORAGE_DIR or inside another.
+        std::stringstream list(take(values, "REPLAY_STORAGE_STRIPES", ""));
+        std::string item;
+        auto const trimmed = [](std::string text) {
+            while (!text.empty() && text.back() == '/')
+            {
+                text.pop_back();
+            }
+            return text;
+        };
+        while (std::getline(list, item, ','))
+        {
+            auto const first = item.find_first_not_of(" \t");
+            item = first == std::string::npos ? std::string{} : trimmed(item.substr(first, item.find_last_not_of(" \t") - first + 1));
+            if (item.empty())
+            {
+                continue;
+            }
+            if (item.front() != '/')
+            {
+                throw ConfigError("REPLAY_STORAGE_STRIPES entries must be absolute directories");
+            }
+            for (auto const& other : [&] {
+                     auto all = cfg.storageStripes;
+                     all.push_back(trimmed(cfg.storageDir));
+                     return all;
+                 }())
+            {
+                if (item == other || item.rfind(other + "/", 0) == 0 || other.rfind(item + "/", 0) == 0)
+                {
+                    throw ConfigError("REPLAY_STORAGE_STRIPES: " + item + " overlaps " + other);
+                }
+            }
+            cfg.storageStripes.push_back(item);
+        }
+        if (cfg.storageStripes.size() > 15)
+        {
+            throw ConfigError("REPLAY_STORAGE_STRIPES has more than 15 directories");
+        }
+    }
     cfg.bufferHours = parseDouble("REPLAY_BUFFER_HOURS", take(values, "REPLAY_BUFFER_HOURS", "2"), 0.01, 48);
     cfg.jpegQuality = parseInt("REPLAY_JPEG_QUALITY", take(values, "REPLAY_JPEG_QUALITY", "92"), 1, 100);
     auto const codec = lower(take(values, "REPLAY_CODEC", "jpeg"));
@@ -1050,6 +1091,15 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_INPUTS=" << config.inputs << "\n";
     out << "REPLAY_CHANNELS=" << config.channels << "\n";
     out << "REPLAY_STORAGE_DIR=" << config.storageDir << "\n";
+    if (!config.storageStripes.empty())
+    {
+        out << "REPLAY_STORAGE_STRIPES=";
+        for (std::size_t i = 0; i < config.storageStripes.size(); ++i)
+        {
+            out << (i ? "," : "") << config.storageStripes[i];
+        }
+        out << "\n";
+    }
     out << "REPLAY_BUFFER_HOURS=" << config.bufferHours << "\n";
     out << "REPLAY_JPEG_QUALITY=" << config.jpegQuality << "\n";
     out << "REPLAY_CODEC=" << pictureCodecName(config.codec) << "\n";

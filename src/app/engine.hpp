@@ -637,6 +637,13 @@ private:
     [[nodiscard]] FrameRing const* ringOf(int camera) const;
     [[nodiscard]] FrameRing* ringOf(int camera);
     void removeStaleCameras();
+    // REPLAY_STORAGE_DIR, then the REPLAY_STORAGE_STRIPES.
+    [[nodiscard]] std::vector<std::string> storageRoots() const;
+    // Camera `index`'s buffer directories: <root>/cam<index> of every root, the list rotated by the
+    // camera, so the cameras start their segments on different volumes.
+    [[nodiscard]] std::vector<std::string> cameraDirs(int index) const;
+    // What the camera buffers still grow into on REPLAY_STORAGE_DIR (uploads and exports go there).
+    [[nodiscard]] std::uint64_t cameraGrowthOnPrimary() const;
     void continueSerial();
     Frame10 frameAt(int camera, std::uint64_t taiNs, bool* found) const;
     // The stored frame nearest `taiNs` decoded straight into `v210` (house format). `found` says

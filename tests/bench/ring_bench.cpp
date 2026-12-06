@@ -5,9 +5,10 @@
 // reader found late or missing, and the write queue (docs/benchmarks, IMPLEMENTATION_PLAN.md).
 //
 //   ring-bench --dir /data/replay --cameras 16 --seconds 600 [--fps 50] [--frame-kb 389]
-//              [--queue-mb 128] [--buffer-s 300] [--segment-s 10] [--report-s 10]
+//              [--queue-mb 128] [--buffer-s 300] [--segment-s 10] [--report-s 10] [--stripes /b,/c]
 //
-// --queue-mb 0 writes on the camera thread (the behaviour before the write queue).
+// --queue-mb 0 writes on the camera thread (the behaviour before the write queue). --stripes spreads
+// every camera's segments over --dir and those directories, the list rotated per camera (as the engine).
 #include "record/ring.hpp"
 
 #include <algorithm>
@@ -108,6 +109,20 @@ int main(int argc, char** argv)
     double const bufferSeconds = std::stod(arg(argc, argv, "--buffer-s", "300"));
     int const segmentSeconds = std::stoi(arg(argc, argv, "--segment-s", "10"));
     double const reportSeconds = std::stod(arg(argc, argv, "--report-s", "10"));
+    std::vector<std::string> roots{dir};
+    {
+        std::string const list = arg(argc, argv, "--stripes", "");
+        std::size_t start = 0;
+        while (start < list.size())
+        {
+            auto const end = std::min(list.find(',', start), list.size());
+            if (end > start)
+            {
+                roots.push_back(list.substr(start, end - start));
+            }
+            start = end + 1;
+        }
+    }
     auto const period = static_cast<std::uint64_t>(1e9 / fps);
     auto const audioSamples = static_cast<std::size_t>(48000.0 / fps) * 2;
 
@@ -127,14 +142,19 @@ int main(int argc, char** argv)
     for (int c = 0; c < cameras; ++c)
     {
         auto cam = std::make_unique<Camera>();
-        auto const path = dir + "/cam" + std::to_string(c + 1);
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-        cam->ring = std::make_unique<replay::FrameRing>(path, static_cast<std::uint64_t>(bufferSeconds * 1e9), segmentSeconds, queueBytes);
+        std::vector<std::string> dirs;
+        for (std::size_t k = 0; k < roots.size(); ++k)
+        {
+            dirs.push_back(roots[(static_cast<std::size_t>(c) + k) % roots.size()] + "/cam" + std::to_string(c + 1));
+            std::error_code ec;
+            std::filesystem::remove_all(dirs.back(), ec);
+        }
+        cam->ring = std::make_unique<replay::FrameRing>(dirs.front(), static_cast<std::uint64_t>(bufferSeconds * 1e9), segmentSeconds, queueBytes,
+            std::vector<std::string>(dirs.begin() + 1, dirs.end()));
         cams.push_back(std::move(cam));
     }
-    std::printf("{\"event\":\"start\",\"dir\":\"%s\",\"cameras\":%d,\"fps\":%.3f,\"frame_bytes\":%zu,\"mb_per_s\":%.1f,\"queue_mb\":%llu,\"buffer_s\":%.0f}\n",
-        dir.c_str(), cameras, fps, frameBytes, static_cast<double>(frameBytes + audioSamples * 4) * fps * cameras / 1e6,
+    std::printf("{\"event\":\"start\",\"dir\":\"%s\",\"stripes\":%zu,\"cameras\":%d,\"fps\":%.3f,\"frame_bytes\":%zu,\"mb_per_s\":%.1f,\"queue_mb\":%llu,\"buffer_s\":%.0f}\n",
+        dir.c_str(), roots.size() - 1, cameras, fps, frameBytes, static_cast<double>(frameBytes + audioSamples * 4) * fps * cameras / 1e6,
         static_cast<unsigned long long>(queueBytes >> 20), bufferSeconds);
     std::fflush(stdout);
 

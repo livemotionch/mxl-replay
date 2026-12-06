@@ -264,6 +264,8 @@ std::optional<std::vector<Entry>> readIndex(std::string const& segmentPath, int 
 struct FrameRing::Impl
 {
     std::string directory;
+    // `directory` first, then the stripes; segment k is created in dirs[k % size] (or the next that works).
+    std::vector<std::string> dirs;
     std::uint64_t retentionNs = 0;
     std::uint64_t segmentNs = 0;
     // Guards the index, segments, ranges, totals and read descriptors. Never held during a read or write.
@@ -769,12 +771,14 @@ struct FrameRing::Impl
 
     void scan()
     {
-        std::error_code ec;
-        std::filesystem::create_directories(directory, ec);
         std::vector<std::filesystem::path> files;
         std::vector<std::filesystem::path> indexFiles;
         int legacy = 0;
-        for (auto const& item : std::filesystem::directory_iterator(directory, ec))
+        for (auto const& dir : dirs)
+        {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        for (auto const& item : std::filesystem::directory_iterator(dir, ec))
         {
             auto const name = item.path().filename().string();
             if (isLegacyName(name))
@@ -792,6 +796,7 @@ struct FrameRing::Impl
                 indexFiles.push_back(item.path());
             }
         }
+        }
         // An index whose segment is gone (deleted by hand, or by an older version).
         for (auto const& path : indexFiles)
         {
@@ -808,8 +813,10 @@ struct FrameRing::Impl
         {
             logInfo("legacy_segments_removed", {{"directory", directory}, {"files", std::to_string(legacy)}});
         }
-        // seg-<20-digit TAI>.bin: name order is time order.
-        std::sort(files.begin(), files.end());
+        // seg-<20-digit TAI>.bin: name order is time order, over all the directories.
+        std::sort(files.begin(), files.end(), [](auto const& a, auto const& b) {
+            return std::pair{a.filename(), a} < std::pair{b.filename(), b};
+        });
         std::size_t indexed = 0;
         for (auto const& path : files)
         {
@@ -883,24 +890,45 @@ struct FrameRing::Impl
         }
         char name[48];
         std::snprintf(name, sizeof(name), "seg-%020llu.bin", static_cast<unsigned long long>(tai));
-        auto const path = directory + "/" + name;
-        int const fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
-        if (fd < 0)
+        std::uint32_t seq = 0;
         {
-            int const error = errno;
             std::lock_guard lock{mutex};
-            failed("segment_open_failed", path, error);
-            return false;
+            seq = nextSegment;
         }
-        if (!writeAll(fd, kMagic, sizeof(kMagic)) || !writeAll(fd, &kVersion, sizeof(kVersion)))
+        // The stripe of this segment, or the next one that takes it (a full or failed volume).
+        std::string path;
+        int fd = -1;
+        for (std::size_t k = 0; k < dirs.size() && fd < 0; ++k)
         {
-            int const error = errno;
-            ::close(fd);
-            // On a full disk every frame would otherwise leave an empty file behind.
-            ::unlink(path.c_str());
-            std::lock_guard lock{mutex};
-            failed("segment_write_failed", path, error);
-            return false;
+            path = dirs[(seq + k) % dirs.size()] + "/" + name;
+            fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+            if (fd < 0)
+            {
+                int const error = errno;
+                std::lock_guard lock{mutex};
+                if (k + 1 == dirs.size())
+                {
+                    failed("segment_open_failed", path, error);
+                    return false;
+                }
+                logWarn("segment_stripe_skipped", {{"path", path}, {"error", std::strerror(error)}});
+                continue;
+            }
+            if (!writeAll(fd, kMagic, sizeof(kMagic)) || !writeAll(fd, &kVersion, sizeof(kVersion)))
+            {
+                int const error = errno;
+                ::close(fd);
+                fd = -1;
+                // On a full disk every frame would otherwise leave an empty file behind.
+                ::unlink(path.c_str());
+                std::lock_guard lock{mutex};
+                if (k + 1 == dirs.size())
+                {
+                    failed("segment_write_failed", path, error);
+                    return false;
+                }
+                logWarn("segment_stripe_skipped", {{"path", path}, {"error", std::strerror(error)}});
+            }
         }
         Segment segment;
         segment.path = path;
@@ -919,10 +947,19 @@ struct FrameRing::Impl
     }
 };
 
-FrameRing::FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes)
+FrameRing::FrameRing(std::string directory, std::uint64_t retentionNs, int segmentSeconds, std::uint64_t writeQueueBytes,
+    std::vector<std::string> stripes)
     : impl_(std::make_unique<Impl>())
 {
     impl_->directory = std::move(directory);
+    impl_->dirs.push_back(impl_->directory);
+    for (auto& stripe : stripes)
+    {
+        if (!stripe.empty() && std::find(impl_->dirs.begin(), impl_->dirs.end(), stripe) == impl_->dirs.end())
+        {
+            impl_->dirs.push_back(std::move(stripe));
+        }
+    }
     impl_->retentionNs = retentionNs;
     impl_->segmentNs = static_cast<std::uint64_t>(std::max(1, segmentSeconds)) * 1000000000ull;
     impl_->queueCapacity = writeQueueBytes;

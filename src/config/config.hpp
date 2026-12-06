@@ -96,6 +96,9 @@ struct Config
     int inputs = 4;
     int channels = 2;
     std::string storageDir = "/data/replay";
+    // More directories (each on its own volume) the camera buffers' segments rotate over, with
+    // storageDir (REPLAY_STORAGE_STRIPES). The library, exports and caches stay in storageDir.
+    std::vector<std::string> storageStripes;
     double bufferHours = 2;
     int jpegQuality = 92;
     // The stored picture codec (REPLAY_CODEC: jpeg or vmx) and VMX's settings (REPLAY_VMX_PROFILE,
