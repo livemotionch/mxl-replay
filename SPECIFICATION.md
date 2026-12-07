@@ -966,6 +966,9 @@ with what the status shows. The contract is the Livemotion stack's `docs/tally-i
   lost link is the baseline and never plays (a reconnect that reports red again, or red
   that rose while the link was lost, does not play); a lost link never plays. Preview
   never plays.
+- Status `lists_version` (1.8.7-lm.13): counts up at every change of the lists a client shows (clips, playlists,
+  tags, marks, audio items; a successful write to their API, an import, a render's clip). A client reads its lists
+  again when it changes, from the status the events WebSocket pushes, instead of polling them.
 - Status (and the `/api/v1/events` WebSocket, which sends the status): `tsl_enable`; per
   channel `play_on_tally`, `tsl_lh`, `tsl_rh`, `tsl_text_tally`, `tally` (IS-07 as above;
   TSL: text, else RH, else LH), `tally_play_ns` (TAI of the last red-light play) and

@@ -2533,6 +2533,15 @@ TEST_CASE("post_roll in the clip API, the config export and an old catalog; clea
     auto const offId = idOf(off.body);
     CHECK_FALSE(engine->clip(offId).postRoll);
     CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"post_roll":"yes"})").status == 400);
+    // Every change of the lists counts up the status's lists_version; a refused one does not.
+    auto const lists = engine->listsVersion();
+    CHECK(engine->statusJson().find("\"lists_version\":" + std::to_string(lists)) != std::string::npos);
+    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + onId, "{\"post_roll\":false}").status == 200);
+    CHECK(engine->listsVersion() > lists);
+    auto const after = engine->listsVersion();
+    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + onId, "{\"post_roll\":3}").status == 400);
+    CHECK(call(*engine, "GET", "/api/v1/clips").status == 200);
+    CHECK(engine->listsVersion() == after);
     CHECK(call(*engine, "PATCH", "/api/v1/clips/" + offId, R"({"post_roll":"no"})").status == 400);
     CHECK(call(*engine, "GET", "/api/v1/clips/clip-999").status == 404);
     auto const patched = call(*engine, "PATCH", "/api/v1/clips/" + onId, R"({"post_roll":false})");

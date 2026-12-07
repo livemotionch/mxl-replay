@@ -1703,6 +1703,19 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
 HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml, std::string const& operatorHtml)
 {
     auto response = respond(engine, request, indexHtml, operatorHtml);
+    // A change of the lists clients show: the status says so at once (lists_version), every client reads them again.
+    if (request.method != "GET" && !request.method.empty() && response.status < 400)
+    {
+        auto const& path = request.path;
+        for (char const* prefix : {"/api/v1/clips", "/api/v1/playlists", "/api/v1/tags", "/api/v1/marks", "/api/v1/audio", "/api/v1/uploads", "/api/v1/config/import"})
+        {
+            if (path.rfind(prefix, 0) == 0)
+            {
+                engine.listsChanged();
+                break;
+            }
+        }
+    }
     // A command (cue, play, speed, angle, mode) starts the flows of its next grains now, not at the next grain.
     if (request.method != "GET" && engine.bufferReady())
     {

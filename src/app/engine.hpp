@@ -145,6 +145,10 @@ public:
     // clips again. Call once, before recording, playout or the API use the engine.
     void openBuffer();
     [[nodiscard]] bool bufferReady() const { return bufferReady_; }
+    // The lists (clips, playlists, tags, marks, audio items) changed: the status's lists_version counts up, so every
+    // client reads them again at once instead of at its next poll.
+    void listsChanged() { listsVersion_.fetch_add(1, std::memory_order_relaxed); }
+    [[nodiscard]] std::uint64_t listsVersion() const { return listsVersion_.load(std::memory_order_relaxed); }
 
     [[nodiscard]] Config const& config() const { return config_; }
     [[nodiscard]] Metrics& metrics() { return metrics_; }
@@ -866,6 +870,8 @@ private:
     std::uint64_t clipSerial_ = 1;
     // Bumped by every catalog change a channel's cached playlist depends on.
     std::uint64_t catalogVersion_ = 0;
+    // Bumped by every change of the lists a client shows (listsChanged()); in the status as lists_version.
+    std::atomic<std::uint64_t> listsVersion_{0};
     std::string libraryDir_;
     PreviewMosaic* mosaic_ = nullptr;
     std::uint64_t mosaicStep_ = 1;

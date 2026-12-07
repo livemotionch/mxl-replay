@@ -3225,6 +3225,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         clip.groupId = grouped ? group : "";
         catalog_.upsertClip(clip);
         ++catalogVersion_;
+        listsChanged();
         if (auto* ring = ringOf(camera))
         {
             ring->protect(clip.inNs, clip.outNs);
@@ -3281,6 +3282,7 @@ ClipEdit Engine::updateClip(ClipRef clip, bool force)
     }
     catalog_.upsertClip(clip);
     ++catalogVersion_;
+    listsChanged();
     if (moved && holdsRange(existing))
     {
         // The new range first: frames both ranges share stay protected throughout.
@@ -3308,6 +3310,7 @@ bool Engine::deleteClip(std::string const& id)
         }
         catalog_.deleteClip(id);
         ++catalogVersion_;
+        listsChanged();
         // A consolidated clip released its range already; releasing it again could remove
         // another clip's identical range.
         ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr;
@@ -3339,6 +3342,7 @@ std::string Engine::copyClip(std::string const& id, std::string const& name)
     clip.renderState.clear();
     catalog_.upsertClip(clip);
     ++catalogVersion_;
+    listsChanged();
     // The same frames: one more protected range over them, so deleting either clip keeps the other's.
     if (holdsRange(clip))
     {
@@ -3389,6 +3393,7 @@ void Engine::setTagList(std::vector<std::string> const& tags)
     std::lock_guard lock{mutex_};
     catalog_.setState(kTagListKey, tagListJson(tags));
     ++catalogVersion_;
+    listsChanged();
 }
 
 bool Engine::addTag(std::string const& name, std::string& error)
@@ -3406,6 +3411,7 @@ bool Engine::addTag(std::string const& name, std::string& error)
         tags.push_back(tag);
         catalog_.setState(kTagListKey, tagListJson(tags));
         ++catalogVersion_;
+        listsChanged();
     }
     return true;
 }
@@ -3479,6 +3485,7 @@ bool Engine::renameTag(std::string const& from, std::string const& to, std::stri
     }
     catalog_.setState(kTagListKey, tagListJson(renamed));
     ++catalogVersion_;
+    listsChanged();
     return true;
 }
 
@@ -3628,6 +3635,7 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     playlist.aux = aux;
     catalog_.upsertPlaylist(playlist);
     ++catalogVersion_;
+    listsChanged();
     return playlist.id;
 }
 
@@ -3645,6 +3653,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     }
     catalog_.upsertPlaylist(stored);
     ++catalogVersion_;
+    listsChanged();
     // A channel playing the playlist stays on its entry: the same clip nearest its old place,
     // else the same place (or the last entry).
     int const size = static_cast<int>(stored.entries.size());
@@ -3697,6 +3706,7 @@ bool Engine::deletePlaylist(std::string const& id)
     }
     catalog_.deletePlaylist(id);
     ++catalogVersion_;
+    listsChanged();
     // A channel whose idle playlist it was has none any more.
     bool changed = false;
     for (std::size_t i = 0; i < channels_.size(); ++i)
@@ -4128,6 +4138,7 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
         std::lock_guard lock{mutex_};
         catalog_.upsertAudioItem(item);
         ++catalogVersion_;
+        listsChanged();
         error.clear();
         return audioId;
     }
@@ -4154,6 +4165,7 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     clip.end = EndAction::Freeze;
     catalog_.upsertClip(clip);
     ++catalogVersion_;
+    listsChanged();
     return clip.id;
 }
 
@@ -4190,6 +4202,7 @@ bool Engine::renameAudioItem(std::string const& id, std::string const& name)
     item.name = name;
     catalog_.upsertAudioItem(item);
     ++catalogVersion_;
+    listsChanged();
     return true;
 }
 
@@ -4211,6 +4224,7 @@ bool Engine::deleteAudioItem(std::string const& id)
         }
     }
     ++catalogVersion_;
+    listsChanged();
     std::error_code ec;
     std::filesystem::remove(audioItemPath(id), ec);
     return true;
@@ -4280,6 +4294,7 @@ bool Engine::consolidate(std::string const& id, std::string& error)
     clip.library = true;
     catalog_.upsertClip(clip);
     ++catalogVersion_;
+    listsChanged();
     if (clip.camera >= 1 && clip.camera <= static_cast<int>(cameras_.size()))
     {
         cameras_[static_cast<std::size_t>(clip.camera - 1)].ring.unprotect(clip.inNs, clip.outNs);
@@ -4621,6 +4636,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             auto const previous = catalog_.clip(clip.id);
             catalog_.upsertClip(clip);
             ++catalogVersion_;
+            listsChanged();
             if (auto* ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr)
             {
                 ring->protect(clip.inNs, clip.outNs);
@@ -4677,6 +4693,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
             catalog_.upsertPlaylist(playlist);
             ++catalogVersion_;
+            listsChanged();
         }
         // The tag list, when the export has one that reads.
         if (auto const* tags = doc.get("tags"); tags != nullptr)
@@ -5470,7 +5487,8 @@ std::string Engine::statusJson() const
         return jsonString(it == routes_.end() ? std::string{} : it->second.state);
     };
     out << "{\"version\":\"" << REPLAY_VERSION << "\",\"mxl\":\"" << REPLAY_MXL_REVISION << "\",\"nmos_cpp\":\"" << REPLAY_NMOS_CPP_REVISION
-        << "\",\"label\":" << jsonString(deviceLabel(config_)) << ",\"tai_ns\":" << now << ",\"frame_ns\":" << period
+        << "\",\"label\":" << jsonString(deviceLabel(config_)) << ",\"tai_ns\":" << now << ",\"lists_version\":" << listsVersion()
+        << ",\"frame_ns\":" << period
         << ",\"format\":" << jsonString(config_.format.token()) << ",\"gpu\":" << (gpuInterpolate() ? "true" : "false")
         << ",\"flow\":" << jsonString(flowModuleName(config_.flowModule)) << ",\"preset\":" << jsonString(presetName(config_.preset))
         << ",\"interp_method\":" << jsonString(config_.bidirectional ? "bidir" : "legacy") << ",\"flow_modules\":[\"dis-cuda\""
@@ -5760,6 +5778,7 @@ void Engine::removeUnfinishedRenders()
         return;
     }
     ++catalogVersion_;
+    listsChanged();
     auto const clips = catalog_.clips();
     for (auto const& clip : removed)
     {
@@ -6253,6 +6272,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         result.name = job.clipName + " · " + std::to_string(percent) + " % " + engineLabel(job.engine);
         catalog_.upsertClip(result);
         ++catalogVersion_;
+        listsChanged();
         renderLinks_[result.id] = RenderLink{clip.camera, clip.inNs, job.speed, origin, 0, false};
     }
     {
@@ -6291,6 +6311,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
             renderLinks_.erase(result.id);
             catalog_.deleteClip(result.id);
             ++catalogVersion_;
+            listsChanged();
         }
         {
             std::lock_guard lock{renderMutex_};
@@ -6680,6 +6701,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
         renderLinks_.erase(result.id);
         catalog_.setRenderState(result.id, "done");
         ++catalogVersion_;
+        listsChanged();
     }
     progress(total);
     return true;
