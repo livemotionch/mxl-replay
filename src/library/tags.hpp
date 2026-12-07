@@ -21,4 +21,19 @@ bool readTagList(Json const& tags, std::vector<std::string>& out, std::string& p
 // `tags` with every `from` (case-insensitive) as `to`, once; unchanged when it has no `from`.
 [[nodiscard]] std::string renameTag(std::string const& tags, std::string const& from, std::string const& to);
 [[nodiscard]] bool sameTag(std::string const& a, std::string const& b);
+
+// Tag colours (1.8.7-lm.14): a tag's colour as "#rrggbb", kept by the tag's lower-case name. Stored apart from the
+// list, so the list stays an array of names.
+using TagColours = std::vector<std::pair<std::string, std::string>>;
+// "#rrggbb" (any case, given back lower-case), or empty when `text` is not one.
+[[nodiscard]] std::string cleanColour(std::string const& text);
+// The key a tag's colour is kept by.
+[[nodiscard]] std::string tagKey(std::string const& tag);
+// From a JSON object {"<tag>": "#rrggbb"}: the colours that read (others left out).
+[[nodiscard]] TagColours readTagColours(Json const& doc);
+[[nodiscard]] std::string tagColoursJson(TagColours const& colours);
+// The colour of `tag`, empty without one.
+[[nodiscard]] std::string colourOf(TagColours const& colours, std::string const& tag);
+// `colours` with `tag`'s colour set (an empty colour removes it).
+[[nodiscard]] TagColours withColour(TagColours colours, std::string const& tag, std::string const& colour);
 } // namespace replay

@@ -3371,6 +3371,19 @@ std::vector<std::string> storedTagList(Catalog const& catalog)
     return tags;
 }
 
+constexpr char const* kTagColoursKey = "tag_colours";
+
+TagColours storedTagColours(Catalog const& catalog)
+{
+    auto const text = catalog.state(kTagColoursKey);
+    Json doc;
+    if (text.empty() || !parseJson(text, doc))
+    {
+        return {};
+    }
+    return readTagColours(doc);
+}
+
 std::string tagListJson(std::vector<std::string> const& tags)
 {
     std::string out = "[";
@@ -3442,7 +3455,31 @@ std::vector<Engine::TagUse> Engine::tagUse() const
         }
     }
     std::stable_sort(out.begin(), out.end(), [](TagUse const& a, TagUse const& b) { return a.clips > b.clips; });
+    auto const colours = storedTagColours(catalog_);
+    for (auto& use : out)
+    {
+        use.colour = colourOf(colours, use.name);
+    }
     return out;
+}
+
+bool Engine::setTagColour(std::string const& tag, std::string const& colour, std::string& error)
+{
+    if (cleanTag(tag).empty())
+    {
+        error = "a tag is 1–40 characters without commas";
+        return false;
+    }
+    auto const value = cleanColour(colour);
+    if (!colour.empty() && value.empty())
+    {
+        error = "a colour is #rrggbb";
+        return false;
+    }
+    std::lock_guard lock{mutex_};
+    catalog_.setState(kTagColoursKey, tagColoursJson(withColour(storedTagColours(catalog_), tag, value)));
+    listsChanged();
+    return true;
 }
 
 bool Engine::renameTag(std::string const& from, std::string const& to, std::string& error, int& changed)
@@ -3484,6 +3521,20 @@ bool Engine::renameTag(std::string const& from, std::string const& to, std::stri
         return false;
     }
     catalog_.setState(kTagListKey, tagListJson(renamed));
+    // The colour goes with the name (onto a tag that had none: a rename onto another keeps the other's).
+    auto colours = storedTagColours(catalog_);
+    if (auto const colour = colourOf(colours, from); !colour.empty())
+    {
+        if (colourOf(colours, tag).empty() || sameTag(from, tag))
+        {
+            colours = withColour(std::move(colours), tag, colour);
+        }
+        if (!sameTag(from, tag))
+        {
+            colours = withColour(std::move(colours), from, "");
+        }
+        catalog_.setState(kTagColoursKey, tagColoursJson(colours));
+    }
     ++catalogVersion_;
     listsChanged();
     return true;
@@ -4490,7 +4541,7 @@ std::string Engine::exportConfigJson() const
         }
         out << "],\"aux\":" << auxJson(playlist.aux) << '}';
     }
-    out << "],\"tags\":" << tagListJson(storedTagList(catalog_)) << '}';
+    out << "],\"tags\":" << tagListJson(storedTagList(catalog_)) << ",\"tag_colours\":" << tagColoursJson(storedTagColours(catalog_)) << '}';
     return out.str();
 }
 
@@ -4704,6 +4755,10 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             {
                 catalog_.setState(kTagListKey, tagListJson(list));
             }
+        }
+        if (auto const* colours = doc.get("tag_colours"); colours != nullptr)
+        {
+            catalog_.setState(kTagColoursKey, tagColoursJson(readTagColours(*colours)));
         }
         continueSerial();
         result.ok = true;

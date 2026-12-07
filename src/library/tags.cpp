@@ -123,4 +123,86 @@ std::string renameTag(std::string const& tags, std::string const& from, std::str
     }
     return found ? joinTags(out) : tags;
 }
+std::string cleanColour(std::string const& text)
+{
+    auto t = text;
+    while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front())))
+    {
+        t.erase(t.begin());
+    }
+    while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back())))
+    {
+        t.pop_back();
+    }
+    if (t.size() != 7 || t[0] != '#')
+    {
+        return {};
+    }
+    for (std::size_t i = 1; i < t.size(); ++i)
+    {
+        if (!std::isxdigit(static_cast<unsigned char>(t[i])))
+        {
+            return {};
+        }
+    }
+    return lower(t);
+}
+
+std::string tagKey(std::string const& tag)
+{
+    return lower(cleanTag(tag));
+}
+
+TagColours readTagColours(Json const& doc)
+{
+    TagColours out;
+    if (doc.kind != Json::Kind::Object)
+    {
+        return out;
+    }
+    for (auto const& [name, value] : doc.members)
+    {
+        auto const key = tagKey(name);
+        auto const colour = value.kind == Json::Kind::String ? cleanColour(value.text) : std::string{};
+        if (!key.empty() && !colour.empty())
+        {
+            out = withColour(std::move(out), key, colour);
+        }
+    }
+    return out;
+}
+
+std::string tagColoursJson(TagColours const& colours)
+{
+    std::string out = "{";
+    for (auto const& [key, colour] : colours)
+    {
+        out += (out.size() > 1 ? ",\"" : "\"") + jsonEscape(key) + "\":\"" + colour + "\"";
+    }
+    return out + "}";
+}
+
+std::string colourOf(TagColours const& colours, std::string const& tag)
+{
+    auto const key = tagKey(tag);
+    for (auto const& [k, colour] : colours)
+    {
+        if (k == key)
+        {
+            return colour;
+        }
+    }
+    return {};
+}
+
+TagColours withColour(TagColours colours, std::string const& tag, std::string const& colour)
+{
+    auto const key = tagKey(tag);
+    std::erase_if(colours, [&](auto const& c) { return c.first == key; });
+    if (!key.empty() && !colour.empty())
+    {
+        colours.emplace_back(key, colour);
+    }
+    return colours;
+}
 } // namespace replay

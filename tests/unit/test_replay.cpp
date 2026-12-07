@@ -1650,16 +1650,28 @@ TEST_CASE("api edits clips and playlists and serves previews")
     REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"tags\":\"goal, Home\"}").status == 200);
     auto const used = call(*engine, "GET", "/api/v1/tags").body;
     CHECK(used.rfind("{\"tags\":[{\"name\":\"Goal\",\"clips\":", 0) == 0); // the most used first
-    CHECK(used.find("{\"name\":\"Home\",\"clips\":1}") != std::string::npos); // on a clip, not on the list
-    CHECK(used.find("{\"name\":\"Penalty\",\"clips\":0}") != std::string::npos);
+    CHECK(used.find("{\"name\":\"Home\",\"clips\":1,\"colour\":\"\"}") != std::string::npos); // on a clip, not on the list
+    CHECK(used.find("{\"name\":\"Penalty\",\"clips\":0,\"colour\":\"\"}") != std::string::npos);
+    // A tag's colour (1.8.7-lm.14): #rrggbb, kept lower-case and by any case of the name; anything else 400.
+    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"goal\",\"colour\":\"#E5484D\"}}").status == 200);
+    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Save\",\"colour\":\"red\"}}").status == 400);
+    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Save\"}}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v1/tags", "{\"name\":\"Card\",\"colour\":\"#ffb020\"}").status == 200);
+    auto const coloured = call(*engine, "GET", "/api/v1/tags").body;
+    CHECK_MESSAGE(coloured.find("\"name\":\"Goal\",\"clips\":2,\"colour\":\"#e5484d\"") != std::string::npos, coloured);
+    CHECK(coloured.find("\"name\":\"Card\",\"clips\":0,\"colour\":\"#ffb020\"") != std::string::npos);
+    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Card\",\"colour\":\"\"}}").status == 200);
+    CHECK(call(*engine, "GET", "/api/v1/tags").body.find("\"name\":\"Card\",\"clips\":0,\"colour\":\"\"") != std::string::npos);
     auto const renamed = call(*engine, "PUT", "/api/v1/tags", "{\"rename\":{\"from\":\"Goal\",\"to\":\"Tor\"}}");
     CHECK(renamed.status == 200);
     // Every clip tagged "goal" (any case), this one and an earlier one of this test.
     CHECK_MESSAGE(renamed.body.find("\"renamed\":2}") != std::string::npos, renamed.body);
     CHECK(engine->clip(id).tags == "Tor, Home");
-    CHECK(engine->tagList() == std::vector<std::string>{"Tor", "Save", "Penalty"});
+    CHECK(engine->tagList() == std::vector<std::string>{"Tor", "Save", "Penalty", "Card"});
+    // The colour went with the name.
+    CHECK(call(*engine, "GET", "/api/v1/tags").body.find("\"name\":\"Tor\",\"clips\":2,\"colour\":\"#e5484d\"") != std::string::npos);
     CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"rename\":{\"from\":\"Nope\",\"to\":\"X\"}}").status == 400);
-    CHECK(engine->exportConfigJson().find("\"tags\":[\"Tor\",\"Save\",\"Penalty\"]") != std::string::npos);
+    CHECK(engine->exportConfigJson().find("\"tags\":[\"Tor\",\"Save\",\"Penalty\",\"Card\"],\"tag_colours\":{\"tor\":\"#e5484d\"}") != std::string::npos);
     CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 200);
     CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 404);
 

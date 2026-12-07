@@ -1348,8 +1348,9 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         return json(200, std::string("{\"state\":\"") + shotStateName(state) + "\"}");
     }
     // The shared tag list (docs/concepts/clip-tags.md). GET: every tag of the list or of a clip with the clips that
-    // have it, most used first. POST {"name"} adds one; PUT {"tags"} replaces the list; PUT {"rename":{"from","to"}}
-    // renames one on the list and on every clip.
+    // have it and its colour, most used first. POST {"name", "colour"?} adds one; PUT {"tags"} replaces the list; PUT
+    // {"rename":{"from","to"}} renames one on the list and on every clip; PUT {"colour":{"name","colour"}} sets a tag's
+    // colour ("#rrggbb"; "" takes it away).
     if (path == "/api/v1/tags" && (method == "GET" || method == "POST" || method == "PUT"))
     {
         auto const answer = [&](std::string const& extra = {}) {
@@ -1357,7 +1358,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             bool first = true;
             for (auto const& use : engine.tagUse())
             {
-                out += std::string(first ? "" : ",") + "{\"name\":\"" + jsonEscape(use.name) + "\",\"clips\":" + std::to_string(use.clips) + "}";
+                out += std::string(first ? "" : ",") + "{\"name\":\"" + jsonEscape(use.name) + "\",\"clips\":" + std::to_string(use.clips) + ",\"colour\":\"" + use.colour + "\"}";
                 first = false;
             }
             return json(200, out + "]" + extra + "}");
@@ -1371,9 +1372,30 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 return error(400, problem);
             }
+            std::string colour;
+            if (fields.string("colour", colour) && !colour.empty() && !engine.setTagColour(name, colour, problem))
+            {
+                return error(400, problem);
+            }
         }
         else if (method == "PUT")
         {
+            // {"colour": {"name", "colour"}}: a tag's colour ("" takes it away).
+            if (auto const* colour = body.get("colour"))
+            {
+                Fields parts(*colour);
+                std::string name;
+                std::string value;
+                if (colour->kind != Json::Kind::Object || !parts.string("name", name) || !parts.string("colour", value))
+                {
+                    return error(400, "colour needs name and colour");
+                }
+                if (!engine.setTagColour(name, value, problem))
+                {
+                    return error(400, problem);
+                }
+                return answer();
+            }
             if (auto const* rename = body.get("rename"))
             {
                 Fields names(*rename);

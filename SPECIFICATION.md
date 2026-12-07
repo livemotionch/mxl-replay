@@ -532,6 +532,11 @@ The flow step (1–5) is a module behind one interface:
   (`index.sqlite`) and the config export (`tags`); until one is stored the list is a default
   (Goal, Chance, Save, Foul, Card, Offside, Corner, Free kick, Home, Away, Crowd, Coach).
   Clips keep their `tags` as a comma list.
+  A tag has a **colour** (1.8.7-lm.14): `colour` in each tag of `GET` (`"#rrggbb"`, `""`
+  without one); `PUT {"colour":{"name","colour"}}` sets it (`""` takes it away; anything but
+  `#rrggbb` is 400), `POST {"name","colour"}` adds a tag with one. Kept by the tag's
+  lower-case name apart from the list; a rename takes it along (onto a tag without one);
+  in the config export as `tag_colours` (`{"<tag>":"#rrggbb"}`).
 
 ---
 

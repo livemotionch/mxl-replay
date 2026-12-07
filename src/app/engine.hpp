@@ -270,7 +270,12 @@ public:
     {
         std::string name;
         int clips = 0;
+        // "#rrggbb", or empty: no colour of its own (1.8.7-lm.14).
+        std::string colour;
     };
+    // A tag's colour ("#rrggbb"; empty removes it). False with `error` for a tag that is not one or a colour that is
+    // not "#rrggbb".
+    bool setTagColour(std::string const& tag, std::string const& colour, std::string& error);
     [[nodiscard]] std::vector<TagUse> tagUse() const;
     // Renames a tag on the list and on every clip that has it (into an existing tag: the two become one). False with
     // `error` when `to` is not a tag or `from` is on neither. `changed`: the clips renamed.
