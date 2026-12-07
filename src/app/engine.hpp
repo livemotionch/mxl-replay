@@ -195,6 +195,10 @@ public:
     void setPosition(int channel, std::uint64_t taiNs);
     void markIn(int channel);
     void markOut(int channel);
+    // Clears only that mark (1.8.7-lm.13): the clip, playlist, position and transport stay. Without OUT a clip on the
+    // channel plays on past where it was.
+    void clearIn(int channel);
+    void clearOut(int channel);
     void gotoIn(int channel);
     void gotoOut(int channel);
     void setAngle(int channel, int camera);
@@ -241,8 +245,9 @@ public:
 
     // Empty id and a message in error when protection would exceed the cap. An empty colour
     // keeps the camera's colour. `angles` (cameras): one clip per camera in one group, as `allAngles` (which wins).
+    // `postRoll`: the clips' post-roll flag (ON by default).
     std::string createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour = {},
-        std::string const& tags = {}, std::vector<int> const& angles = {});
+        std::string const& tags = {}, std::vector<int> const& angles = {}, bool postRoll = true);
     // Stores the clip's fields. A new IN or OUT lands on the nearest recorded frame and the
     // protected range moves with it; growing the range at the protection cap needs `force`.
     ClipEdit updateClip(ClipRef clip, bool force = false);
@@ -628,6 +633,10 @@ private:
         ClipRef nextClip;
         bool autoAdvance = false;
     };
+    // Post-roll at OUT (1.8.7-lm.13, SPECIFICATION.md §7): the channel would freeze there (`plan` ends in a freeze and
+    // no idle playlist takes over), its clip has post_roll on, it plays forward and the recording goes on after OUT
+    // (a camera's, not an upload's or a rendered clip's). Then it plays on, the clip let go (lock held).
+    [[nodiscard]] bool postRolls(int channel, ClipEnd const& plan) const;
 
     // Encode into `pending`; pushFrames() writes them after the engine lock is released.
     void flushHouse(CameraRuntime& camera, CameraConfig const& cfg, std::vector<StoredFrame>& pending);
@@ -713,6 +722,8 @@ private:
     // Back to live on the channel (lock held). Uploads have no live picture: live follows camera 1.
     void goLive(ChannelRuntime& runtime);
     static void clearMarks(ChannelRuntime& runtime);
+    // Lets go of the channel's clip or playlist, its IN and OUT too (uncue, post-roll; lock held).
+    static void letGo(ChannelRuntime& runtime);
     // Clips keep REPLAY_PROTECT_MAX_PCT of the storage budget or more (lock held).
     [[nodiscard]] bool protectionFull() const;
     // A clip that holds a protected range: not one consolidated out of a camera buffer.

@@ -2145,11 +2145,69 @@ Engine::ClipEnd Engine::planClipEnd(ChannelRuntime const& runtime, Catalog::Play
     return plan;
 }
 
+bool Engine::postRolls(int channel, ClipEnd const& plan) const
+{
+    auto const& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    // Only where the end is a freeze: a clip's or a last entry's freeze (or a `next` with no entry left). Black, loop,
+    // a next entry played or cued, return to live, a looped playlist's wrap and the idle playlist keep their end.
+    bool const freezes = !plan.idleNext && (plan.action == EndAction::Freeze || (plan.action == EndAction::Next && plan.next < 0));
+    if (!freezes || runtime.clipId.empty() || !runtime.hasOut || runtime.liveMode || runtime.black || runtime.scheduler.speed <= 0)
+    {
+        return false;
+    }
+    // An idle playlist that would start at the freeze plays instead.
+    if (auto const& idleId = config_.channelList[static_cast<std::size_t>(channel - 1)].idlePlaylist; !idleId.empty())
+    {
+        ClipRef first;
+        if (firstPlayable(catalog_, findPlaylist(catalog_, idleId), first) >= 0)
+        {
+            return false;
+        }
+    }
+    auto const clip = catalog_.clip(runtime.clipId);
+    int const camera = runtime.scheduler.camera;
+    if (clip.id.empty() || !clip.postRoll || clip.camera == kLibraryCamera || camera == kLibraryCamera)
+    {
+        return false;
+    }
+    // The recording goes on after OUT: the frame after it is stored (index only, no read).
+    auto const* ring = ringOf(camera);
+    if (ring == nullptr)
+    {
+        return false;
+    }
+    auto const period = sourcePeriod(camera);
+    auto const after = runtime.outNs + period;
+    auto const nearest = ring->nearestNs(after);
+    return ring->newestNs() > runtime.outNs && nearest > runtime.outNs && nearest - runtime.outNs <= 2 * period;
+}
+
+void Engine::letGo(ChannelRuntime& runtime)
+{
+    runtime.mix.active = false;
+    runtime.idle = false;
+    runtime.black = false;
+    runtime.clipId.clear();
+    runtime.playlistId.clear();
+    runtime.playlistIndex = -1;
+    runtime.shot.clipId.clear();
+    clearMarks(runtime);
+}
+
 void Engine::finishClip(int channel)
 {
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     auto const list = runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
     auto const plan = planClipEnd(runtime, list);
+    if (postRolls(channel, plan))
+    {
+        // Post-roll: on through the recording at the same speed, as if the clip had been uncued here.
+        logInfo("post_roll", {{"channel", std::to_string(channel)}, {"clip", runtime.clipId}});
+        letGo(runtime);
+        runtime.scheduler.playing = true;
+        runtime.shot.state = ShotState::Playing;
+        return;
+    }
     if (plan.idleNext)
     {
         runtime.playlistIndex = plan.next;
@@ -2179,7 +2237,8 @@ void Engine::finishClip(int channel)
     };
     if (plan.action == EndAction::Loop)
     {
-        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.inNs);
+        // From IN; with IN cleared (clear-in), from the clip's.
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.hasIn ? runtime.inNs : catalog_.clip(runtime.clipId).inNs);
         runtime.scheduler.playing = true;
         runtime.shot.state = ShotState::Playing;
     }
@@ -2264,6 +2323,13 @@ void Engine::readAhead(int channel)
     runtime.nextStart.valid = false;
     auto const& list = currentPlaylist(channel);
     auto const plan = planClipEnd(runtime, list);
+    if (postRolls(channel, plan))
+    {
+        // Post-roll: the recording after OUT plays on. Its first second is read now; nextStart stays unset, so
+        // planDecodes decodes on past OUT as for any other position.
+        post(camera, runtime.outNs, runtime.outNs + span);
+        return;
+    }
     // The clip after OUT: its first second read, its first frames decoded ahead at its speed (planDecodes).
     auto const next = [&](int nextCamera, std::uint64_t inNs, double nextSpeed) {
         post(nextCamera, inNs, inNs + kReadAheadNs);
@@ -2279,7 +2345,7 @@ void Engine::readAhead(int channel)
     }
     else if (plan.action == EndAction::Loop)
     {
-        next(camera, runtime.inNs, runtime.scheduler.targetSpeed);
+        next(camera, runtime.hasIn ? runtime.inNs : catalog_.clip(runtime.clipId).inNs, runtime.scheduler.targetSpeed);
     }
     else if (plan.action != EndAction::ReturnToLive && !idleId.empty())
     {
@@ -2357,14 +2423,7 @@ void Engine::uncue(int channel)
     {
         return;
     }
-    runtime.mix.active = false;
-    runtime.idle = false;
-    runtime.black = false;
-    runtime.clipId.clear();
-    runtime.playlistId.clear();
-    runtime.playlistIndex = -1;
-    runtime.shot.clipId.clear();
-    clearMarks(runtime);
+    letGo(runtime);
     runtime.shot.state = runtime.scheduler.playing ? ShotState::Playing : ShotState::Paused;
 }
 
@@ -2562,6 +2621,30 @@ void Engine::markOut(int channel)
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     runtime.hasOut = true;
     runtime.outNs = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+}
+
+void Engine::clearIn(int channel)
+{
+    std::lock_guard lock{mutex_};
+    if (channel < 1 || channel > static_cast<int>(channels_.size()))
+    {
+        return;
+    }
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    runtime.hasIn = false;
+    runtime.inNs = 0;
+}
+
+void Engine::clearOut(int channel)
+{
+    std::lock_guard lock{mutex_};
+    if (channel < 1 || channel > static_cast<int>(channels_.size()))
+    {
+        return;
+    }
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    runtime.hasOut = false;
+    runtime.outNs = 0;
 }
 
 void Engine::gotoIn(int channel)
@@ -3058,7 +3141,7 @@ void Engine::applyTallyInput(bool camera, int index, TallyKind kind, bool value,
 }
 
 std::string Engine::createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour,
-    std::string const& tags, std::vector<int> const& angles)
+    std::string const& tags, std::vector<int> const& angles, bool postRoll)
 {
     std::lock_guard lock{mutex_};
     error.clear();
@@ -3138,6 +3221,7 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         }
         clip.tags = tags;
         clip.end = EndAction::Freeze;
+        clip.postRoll = postRoll;
         clip.groupId = grouped ? group : "";
         catalog_.upsertClip(clip);
         ++catalogVersion_;
@@ -4365,7 +4449,7 @@ std::string Engine::exportConfigJson() const
             << ",\"out_ns\":" << clip.outNs << ",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\""
             << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\""
             << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId)
-            << "\",\"time_scale\":" << clip.timeScale << "}";
+            << "\",\"time_scale\":" << clip.timeScale << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << "}";
     }
     out << "],\"playlists\":[";
     first = true;
@@ -4529,6 +4613,9 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             field = item.get("library");
             clip.library = field != nullptr && jsonBool(*field).value_or(false);
             clip.groupId = text(item, "group");
+            // An export from before post-roll has none: ON, as for a new clip.
+            field = item.get("post_roll");
+            clip.postRoll = field == nullptr || jsonBool(*field).value_or(true);
             // The imported range is protected now, not at the next start; a clip it replaces
             // releases its own (after: frames both ranges share stay protected).
             auto const previous = catalog_.clip(clip.id);

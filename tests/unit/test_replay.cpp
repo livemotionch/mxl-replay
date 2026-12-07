@@ -1067,7 +1067,8 @@ TEST_CASE("pause, a clip's end and black fade the audio out to silence, play and
     engine.setPosition(1, base + 30 * period);
     engine.markOut(1);
     std::string error;
-    auto const id = engine.createClip(1, "goal", false, false, error);
+    // Without post-roll: the clip freezes at OUT.
+    auto const id = engine.createClip(1, "goal", false, false, error, {}, {}, {}, false);
     REQUIRE(error.empty());
     engine.live(1);
 
@@ -1700,6 +1701,8 @@ TEST_CASE("playlist entries bring their speed, end action and auto-advance; a pa
     };
     auto const first = clipFrom(0, 4);
     auto const second = clipFrom(10, 14);
+    // The last entry freezes at its end, without post-roll.
+    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + second, "{\"post_roll\":false}").status == 200);
     auto const id = engine->createPlaylist("two", {PlaylistEntry{first, 0.5, EndAction::Next, false}, PlaylistEntry{second, 1.0, EndAction::Freeze, true}});
     engine->playPlaylist(1, id);
     CHECK(engine->render(1, 0).speed == doctest::Approx(0.5));
@@ -1831,9 +1834,10 @@ TEST_CASE("a playlist keeps deleted clips as skipped entries and a playing chann
     };
     CHECK(call(*engine, "PUT", "/api/v1/playlists/" + id, entries({first, second, gone})).status == 200);
     CHECK(call(*engine, "PUT", "/api/v1/playlists/" + id, entries({first, "clip-999"})).status == 400);
-    // Play into the second entry, then move it to the front: the channel stays on it.
+    // Play into the second entry (before its OUT: it is the last and post-rolls there), then move it to the front: the
+    // channel stays on it.
     engine->playPlaylist(1, id);
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         (void)engine->render(1, 0);
     }
@@ -2128,8 +2132,9 @@ TEST_CASE("a looped playlist wraps at its last entry's freeze or black; return-t
     CHECK(has("\"playlist_index\":0"));
     CHECK(has("\"playing\":true"));
 
-    // Without loop the same list stops on the freeze.
+    // Without loop the same list stops on the freeze (post-roll off; with it on it plays on, the playlist let go).
     CHECK(call(*engine, "PUT", "/api/v1/playlists/" + wrapped, "{\"loop\":false}").status == 200);
+    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + b, "{\"post_roll\":false}").status == 200);
     engine->playPlaylist(1, wrapped);
     for (int i = 0; i < 5; ++i)
     {
@@ -2346,5 +2351,253 @@ TEST_CASE("a clip's motion and audio apply while it is on the channel, the chann
     CHECK(engine->clip(id).audio.empty());
     CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"warp"})").status == 400);
     engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go; off, black, loop, next, live, a wrap and the idle playlist keep their end")
+{
+    auto const dir = freshDir("mxl-replay-post-roll");
+    auto engine = recordedEngine(dir, 60);
+    auto const clipFrom = [&](int in, int out) {
+        engine->setPosition(1, frameTime(in));
+        engine->markIn(1);
+        engine->setPosition(1, frameTime(out));
+        engine->markOut(1);
+        std::string error;
+        auto id = engine->createClip(1, "", false, false, error);
+        REQUIRE(error.empty());
+        return id;
+    };
+    auto const field = [](std::string const& body, std::string const& key) {
+        auto const at = body.find("\"" + key + "\":") + key.size() + 3;
+        return body.substr(at, body.find_first_of(",}", at) - at);
+    };
+    auto const status = [&](std::string const& key) { return field(engine->statusJson(), key); };
+    // The positions of `grains` rendered grains.
+    auto const render = [&](int grains) {
+        std::vector<std::uint64_t> positions;
+        for (int i = 0; i < grains; ++i)
+        {
+            positions.push_back(engine->render(1, 0).positionNs);
+        }
+        return positions;
+    };
+    auto const a = clipFrom(5, 10);
+    auto const b = clipFrom(20, 24);
+    CHECK(engine->clip(a).postRoll);
+
+    SUBCASE("on: past OUT at the same speed, the clip, IN and OUT let go, still playing")
+    {
+        engine->playClip(1, a);
+        auto const positions = render(12);
+        // One frame a grain, straight through OUT: no stall.
+        for (std::size_t i = 1; i < positions.size(); ++i)
+        {
+            CHECK(positions[i] - positions[i - 1] == 20000000ull);
+        }
+        CHECK(positions.back() > frameTime(12));
+        CHECK(status("clip") == "\"\"");
+        CHECK(status("has_in") == "false");
+        CHECK(status("has_out") == "false");
+        CHECK(status("shot") == "\"playing\"");
+        CHECK(status("playing") == "true");
+        CHECK(status("clip_remaining_ns") == "null");
+        // At half speed too: it keeps the speed.
+        engine->playClip(1, a);
+        engine->setSpeed(1, 0.5);
+        render(30);
+        CHECK(status("clip") == "\"\"");
+        CHECK(status("target_speed") == "0.5");
+        CHECK(status("playing") == "true");
+        // A pause holds where it is, as on any other position.
+        engine->pause(1);
+        auto const held = render(1).back();
+        CHECK(render(3).back() == held);
+    }
+    SUBCASE("off: the clip freezes at OUT as before")
+    {
+        REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + a, "{\"post_roll\":false}").status == 200);
+        CHECK_FALSE(engine->clip(a).postRoll);
+        engine->playClip(1, a);
+        CHECK(render(12).back() == frameTime(10));
+        CHECK(status("clip") == "\"" + a + "\"");
+        CHECK(status("shot") == "\"ended\"");
+        CHECK(status("playing") == "false");
+        CHECK(status("has_out") == "true");
+    }
+    SUBCASE("black, loop and return-to-live keep their end")
+    {
+        for (auto const end : {"black", "loop", "return-to-live"})
+        {
+            REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + a, std::string("{\"end\":\"") + end + "\"}").status == 200);
+            engine->playClip(1, a);
+            auto const last = render(9).back();
+            if (std::string(end) == "return-to-live")
+            {
+                CHECK(status("live") == "true");
+            }
+            else
+            {
+                CHECK(status("clip") == "\"" + a + "\"");
+                CHECK(last <= frameTime(10));
+                CHECK(status("black") == (std::string(end) == "black" ? "true" : "false"));
+            }
+            engine->live(1);
+        }
+    }
+    SUBCASE("a playlist: a next entry played or cued, a looped playlist's wrap; its last entry's freeze post-rolls")
+    {
+        auto const played = engine->createPlaylist("played", {PlaylistEntry{a, 1, EndAction::Next, true}, PlaylistEntry{b, 1, EndAction::Freeze, true}});
+        engine->playPlaylist(1, played);
+        render(5);
+        CHECK(status("clip") == "\"" + b + "\"");
+        CHECK(status("playing") == "true");
+        // b is the last entry and ends on freeze: it plays on, the playlist let go.
+        render(8);
+        CHECK(status("playlist") == "\"\"");
+        CHECK(status("clip") == "\"" + std::string{} + "\"");
+        CHECK(status("playing") == "true");
+        CHECK(status("playlist_remaining_ns") == "null");
+
+        auto const cued = engine->createPlaylist("cued", {PlaylistEntry{a, 1, EndAction::Next, false}, PlaylistEntry{b, 1, EndAction::Freeze, true}});
+        engine->playPlaylist(1, cued);
+        render(10);
+        CHECK(status("clip") == "\"" + b + "\"");
+        CHECK(status("shot") == "\"cued\"");
+
+        auto const looped = engine->createPlaylist("looped", {PlaylistEntry{a, 1, EndAction::Next, true}, PlaylistEntry{b, 1, EndAction::Freeze, false}});
+        REQUIRE(call(*engine, "PUT", "/api/v1/playlists/" + looped, "{\"loop\":true}").status == 200);
+        engine->playPlaylist(1, looped);
+        // Several passes: it never lets go.
+        for (int i = 0; i < 30; ++i)
+        {
+            render(1);
+            CHECK(status("playlist") == "\"" + looped + "\"");
+            CHECK(status("playing") == "true");
+        }
+    }
+    SUBCASE("the idle playlist plays at a freeze, and its entries play on")
+    {
+        auto const idle = engine->createPlaylist("idle", {PlaylistEntry{b}});
+        engine->playClip(1, a);
+        std::string error;
+        REQUIRE(engine->setIdlePlaylist(1, idle, error));
+        render(10);
+        CHECK(status("idle") == "true");
+        CHECK(status("clip") == "\"" + b + "\"");
+        render(30);
+        CHECK(status("idle") == "true");
+        CHECK(status("playlist") == "\"" + idle + "\"");
+    }
+    SUBCASE("no recording after OUT: an upload, and an OUT on the newest frame, freeze")
+    {
+        auto const newest = clipFrom(55, 59);
+        CHECK(engine->clip(newest).postRoll);
+        engine->playClip(1, newest);
+        CHECK(render(10).back() == frameTime(59));
+        CHECK(status("clip") == "\"" + newest + "\"");
+        CHECK(status("shot") == "\"ended\"");
+
+        Frame10 still;
+        still.allocate(64, 32);
+        still.fill(700, 512, 512);
+        auto const jpeg = encodeJpeg422(still, 90);
+        std::string error;
+        auto const upload = engine->upload(jpeg.data(), jpeg.size(), "still", error);
+        REQUIRE_FALSE(upload.empty());
+        CHECK(engine->clip(upload).postRoll);
+        engine->playClip(1, upload);
+        render(5);
+        CHECK(status("clip") == "\"" + upload + "\"");
+        CHECK(status("shot") == "\"ended\"");
+        CHECK(status("playing") == "false");
+    }
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("post_roll in the clip API, the config export and an old catalog; clear-in and clear-out clear one mark")
+{
+    auto const dir = freshDir("mxl-replay-post-roll-api");
+    auto engine = recordedEngine(dir, 20);
+    engine->setPosition(1, frameTime(2));
+    engine->markIn(1);
+    engine->setPosition(1, frameTime(6));
+    engine->markOut(1);
+    auto const on = call(*engine, "POST", "/api/v1/clips", R"({"channel":1})");
+    REQUIRE(on.status == 201);
+    auto const onId = idOf(on.body);
+    CHECK(call(*engine, "GET", "/api/v1/clips/" + onId).body.find("\"post_roll\":true") != std::string::npos);
+    auto const off = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"post_roll":false})");
+    REQUIRE(off.status == 201);
+    auto const offId = idOf(off.body);
+    CHECK_FALSE(engine->clip(offId).postRoll);
+    CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"post_roll":"yes"})").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + offId, R"({"post_roll":"no"})").status == 400);
+    CHECK(call(*engine, "GET", "/api/v1/clips/clip-999").status == 404);
+    auto const patched = call(*engine, "PATCH", "/api/v1/clips/" + onId, R"({"post_roll":false})");
+    CHECK(patched.status == 200);
+    CHECK(patched.body.find("\"post_roll\":false") != std::string::npos);
+    CHECK(call(*engine, "GET", "/api/v1/clips").body.find("\"post_roll\":false") != std::string::npos);
+    // A copy keeps the flag.
+    auto const copy = call(*engine, "POST", "/api/v1/clips/" + offId + "/copy", "{}");
+    REQUIRE(copy.status == 201);
+    CHECK(copy.body.find("\"post_roll\":false") != std::string::npos);
+
+    // The config export keeps it; an import without the field turns it on.
+    auto const exported = engine->exportConfigJson();
+    CHECK(exported.find("\"post_roll\":false") != std::string::npos);
+    CHECK(engine->importConfigJson("{\"clips\":[{\"id\":\"c8\",\"camera\":1,\"in_ns\":" + std::to_string(frameTime(1)) + ",\"out_ns\":" + std::to_string(frameTime(3)) +
+                                   ",\"post_roll\":false},{\"id\":\"c9\",\"camera\":1,\"in_ns\":" + std::to_string(frameTime(1)) + ",\"out_ns\":" +
+                                   std::to_string(frameTime(3)) + "}]}")
+              .ok);
+    CHECK_FALSE(engine->clip("c8").postRoll);
+    CHECK(engine->clip("c9").postRoll);
+
+    // clear-in and clear-out clear only their mark; the clip on the channel stays.
+    REQUIRE(engine->shotClick(1, onId) == ShotState::Cued);
+    auto const has = [&](std::string const& body, std::string const& text) { return body.find(text) != std::string::npos; };
+    auto cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-in"})");
+    CHECK(cleared.status == 200);
+    CHECK(has(cleared.body, "\"has_in\":false"));
+    CHECK(has(cleared.body, "\"has_out\":true"));
+    CHECK(has(cleared.body, "\"clip\":\"" + onId + "\""));
+    cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-out"})");
+    CHECK(cleared.status == 200);
+    CHECK(has(cleared.body, "\"has_out\":false"));
+    CHECK(has(cleared.body, "\"clip\":\"" + onId + "\""));
+    CHECK(has(cleared.body, "\"shot\":\"cued\""));
+    auto const bad = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear"})");
+    CHECK(bad.status == 400);
+    CHECK(has(bad.body, "clear-in, clear-out"));
+    // On a live channel they clear the mark and nothing else.
+    engine->live(1);
+    engine->markIn(1);
+    cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-in"})");
+    CHECK(cleared.status == 200);
+    CHECK(has(cleared.body, "\"has_in\":false"));
+    CHECK(has(cleared.body, "\"live\":true"));
+    engine.reset();
+
+    // A catalog from before post-roll: its clips get it on.
+    auto const path = dir / "old.sqlite";
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+        CHECK(sqlite3_exec(db,
+                  "CREATE TABLE clips (id TEXT PRIMARY KEY, name TEXT, camera INTEGER, in_ns INTEGER, out_ns INTEGER, speed REAL, motion TEXT, audio TEXT,"
+                  " colour TEXT, tags TEXT, end_action TEXT, group_id TEXT, library INTEGER);"
+                  "INSERT INTO clips VALUES ('c1','old',1,10,20,1,'','','#fff','','freeze','',0);",
+                  nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    Catalog catalog;
+    catalog.open(path.string());
+    CHECK(catalog.clip("c1").postRoll);
+    auto clip = catalog.clip("c1");
+    clip.postRoll = false;
+    catalog.upsertClip(clip);
+    CHECK_FALSE(catalog.clip("c1").postRoll);
+    catalog.close();
     std::filesystem::remove_all(dir);
 }

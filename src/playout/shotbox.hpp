@@ -50,6 +50,10 @@ struct ClipRef
     // A clip rendered ahead: "rendering" from its creation until its last picture is stored, then "done". Empty for
     // every other clip. A clip still "rendering" at start is a render the replay did not finish: it is removed.
     std::string renderState;
+    // Post-roll (1.8.7-lm.13, as on an LSM): at OUT, where the clip would freeze, the channel plays on through the
+    // recording instead, the clip let go (SPECIFICATION.md §7). Uploads and rendered clips have no recording after
+    // OUT: they freeze.
+    bool postRoll = true;
 };
 
 // The transition into a playlist entry from the one before (SPECIFICATION.md §7, 1.6.0).

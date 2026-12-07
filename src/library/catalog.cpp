@@ -75,7 +75,8 @@ void Catalog::open(std::string const& path)
     addColumns("playlist_entries", {{"transition", "TEXT NOT NULL DEFAULT 'cut'"}, {"transition_frames", "INTEGER NOT NULL DEFAULT 0"},
                                        {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"},
                                        {"skip", "INTEGER NOT NULL DEFAULT 0"}});
-    addColumns("clips", {{"time_scale", "REAL NOT NULL DEFAULT 1"}, {"render_state", "TEXT NOT NULL DEFAULT ''"}});
+    // post_roll (1.8.7-lm.13): ON for every clip from before too, as for a new one.
+    addColumns("clips", {{"time_scale", "REAL NOT NULL DEFAULT 1"}, {"render_state", "TEXT NOT NULL DEFAULT ''"}, {"post_roll", "INTEGER NOT NULL DEFAULT 1"}});
     // Once (user_version 1, 1.8.7-lm.4): a clip made on a channel copied the channel's modes, an upload was
     // stored with interpolate and mute, and a cue made them the channel's. A clip's modes are its own now, empty
     // plays with the channel's: clips from before get empty ones, except rendered clips (repeat, mute).
@@ -109,12 +110,12 @@ void Catalog::upsertClip(ClipRef const& clip)
 {
     sqlite3_stmt* stmt = nullptr;
     char const* sql =
-        "INSERT INTO clips (id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale,render_state) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "INSERT INTO clips (id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale,render_state,post_roll) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(id) DO UPDATE SET name=excluded.name, camera=excluded.camera, in_ns=excluded.in_ns, out_ns=excluded.out_ns,"
         "speed=excluded.speed, motion=excluded.motion, audio=excluded.audio, colour=excluded.colour, tags=excluded.tags,"
         "end_action=excluded.end_action, group_id=excluded.group_id, library=excluded.library, time_scale=excluded.time_scale,"
-        "render_state=excluded.render_state";
+        "render_state=excluded.render_state, post_roll=excluded.post_roll";
     sqlite3_prepare_v2(db_, sql, -1, &stmt, nullptr);
     sqlite3_bind_text(stmt, 1, clip.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 2, clip.name.c_str(), -1, SQLITE_TRANSIENT);
@@ -131,6 +132,7 @@ void Catalog::upsertClip(ClipRef const& clip)
     sqlite3_bind_int(stmt, 13, clip.library ? 1 : 0);
     sqlite3_bind_double(stmt, 14, clip.timeScale > 0 ? clip.timeScale : 1.0);
     sqlite3_bind_text(stmt, 15, clip.renderState.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 16, clip.postRoll ? 1 : 0);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
 }
@@ -146,7 +148,7 @@ void Catalog::deleteClip(std::string const& id)
 
 namespace
 {
-constexpr char const* kClipColumns = "SELECT id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale,render_state FROM clips";
+constexpr char const* kClipColumns = "SELECT id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library,time_scale,render_state,post_roll FROM clips";
 
 // One row of kClipColumns.
 ClipRef readClip(sqlite3_stmt* stmt)
@@ -174,6 +176,7 @@ ClipRef readClip(sqlite3_stmt* stmt)
     }
     auto const renderState = sqlite3_column_text(stmt, 14);
     clip.renderState = renderState != nullptr ? reinterpret_cast<char const*>(renderState) : "";
+    clip.postRoll = sqlite3_column_int(stmt, 15) != 0;
     return clip;
 }
 } // namespace

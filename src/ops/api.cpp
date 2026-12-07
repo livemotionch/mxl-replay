@@ -199,7 +199,7 @@ std::string clipJson(ClipRef const& clip, Config const& cfg)
         << "\",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\"" << jsonEscape(clip.audio) << "\",\"colour\":\""
         << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\"" << endActionName(clip.end)
         << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\",\"time_scale\":" << clip.timeScale
-        << ",\"real_duration_ns\":" << static_cast<std::uint64_t>(static_cast<double>(clip.outNs - clip.inNs) * clip.timeScale) << "}";
+        << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << ",\"real_duration_ns\":" << static_cast<std::uint64_t>(static_cast<double>(clip.outNs - clip.inNs) * clip.timeScale) << "}";
     return out.str();
 }
 
@@ -527,6 +527,14 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         {
             engine.markOut(channel);
         }
+        else if (which == "clear-in")
+        {
+            engine.clearIn(channel);
+        }
+        else if (which == "clear-out")
+        {
+            engine.clearOut(channel);
+        }
         else if (which == "goto-in")
         {
             engine.gotoIn(channel);
@@ -537,7 +545,7 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
         }
         else
         {
-            return error(400, "which must be in, out, goto-in or goto-out");
+            return error(400, "which must be in, out, clear-in, clear-out, goto-in or goto-out");
         }
     }
     else if (action == "angle")
@@ -678,6 +686,7 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
     fields.string("tags", clip.tags);
     bool force = false; // a longer range at the protection cap
     fields.boolean("force", force);
+    fields.boolean("post_roll", clip.postRoll);
     std::string text;
     bool ok = true;
     if (fields.string("motion", text))
@@ -1167,6 +1176,8 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         fields.string("tags", tags);
         fields.boolean("all_angles", allAngles);
         fields.boolean("force", force);
+        bool postRoll = true; // ON unless the request turns it off
+        fields.boolean("post_roll", postRoll);
         if (!fields.error().empty())
         {
             return error(400, fields.error());
@@ -1194,7 +1205,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             }
         }
         std::string problem;
-        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags, angles);
+        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags, angles, postRoll);
         if (id.empty())
         {
             // 409 only for the protection cap: the caller may retry with force.
@@ -1206,6 +1217,11 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     {
         auto const id = pathId(path, "/api/v1/clips/");
         auto const action = path.find('/', std::string("/api/v1/clips/").size()) == std::string::npos ? std::string{} : suffixAfter(path, "/");
+        if (action.empty() && method == "GET")
+        {
+            auto const clip = engine.clip(id);
+            return clip.id.empty() ? error(404, "unknown clip") : json(200, clipJson(clip, engine.config()));
+        }
         if (action.empty() && method == "PATCH")
         {
             return patchClip(engine, id, body);

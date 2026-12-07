@@ -467,6 +467,8 @@ TEST_CASE("an uploaded WAV is an audio item; the aux track plays at its level, d
     auto engine = twoToneEngine(dir);
     auto const a = clipOf(*engine, 10, 20);
     auto const b = clipOf(*engine, 40, 50);
+    // The playlist ends on b's freeze: without post-roll.
+    REQUIRE(request(*engine, "PATCH", "/api/v1/clips/" + b, "{\"post_roll\":false}").status == 200);
     // A 2 s WAV at 44.1 kHz, constant 0.4: 48 kHz float after the upload.
     std::vector<float> tone(44100 * 2 * 2, 0.4F);
     auto const wav = writeWav(tone, 2, 44100);

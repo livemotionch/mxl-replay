@@ -177,6 +177,21 @@ TEST_CASE("the next playlist entry's first frames are read before OUT; the frame
         CHECK(seen.startsAt(at(25), false));
         CHECK(seen.startsAt(at(40)));
     }
+    SUBCASE("post-roll: the frames after OUT are read before OUT; off, they are not read at OUT")
+    {
+        auto const c = clipOf(*engine, 20, 29);
+        engine->playClip(1, c);
+        render(1);
+        CHECK(seen.startsAt(at(29)));
+        engine->live(1);
+        auto clip = engine->clip(c);
+        clip.postRoll = false;
+        REQUIRE(engine->updateClip(clip) == ClipEdit::Ok);
+        seen.clear();
+        engine->playClip(1, c);
+        render(1);
+        CHECK_FALSE(seen.startsAt(at(29)));
+    }
     SUBCASE("a cued clip (play on a red light) has its first frames read at the cue")
     {
         CHECK(engine->shotClick(1, b) == ShotState::Cued);

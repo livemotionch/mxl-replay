@@ -242,7 +242,12 @@ of sequences beyond playlists, compressed outputs, HDR.
   step is one frame (two fields); field-accurate jog and slow motion are out of scope: a
   paused or repeated woven frame shows both its fields, so fast motion combs, and `blend`
   and `interpolate` work on woven frames.
-- **Mark IN / OUT** at the current position; **Go to IN**, **Go to OUT**.
+- **Mark IN / OUT** at the current position; **Go to IN**, **Go to OUT**; **Clear IN**, **Clear OUT**
+  (1.8.7-lm.13). `POST /api/v1/channels/{n}/marks {"which"}` with `in`, `out`, `clear-in`,
+  `clear-out`, `goto-in` or `goto-out` (400 otherwise). `clear-in` / `clear-out` clear only that
+  mark (`has_in` / `has_out` false); the clip or playlist on the channel, its position and transport
+  stay (a clip without OUT plays on past where it was). On a live channel they clear the mark and
+  nothing else.
 - **Play** from the current position at the current speed; **Pause**; **Back to live**.
 - **Speed**: continuous 0–200 % via a speed fader (UI slider, mouse wheel, keys),
   plus presets 25, 33, 50, 66, 75, 100 %. Speed changes ramp over a configurable
@@ -433,6 +438,26 @@ The flow step (1–5) is a module behind one interface:
   (the list wraps and plays on); that entry's own `loop` (the clip repeats) and
   `return-to-live` still apply.
 - End action per clip: `freeze` (default), `black`, `loop`, `next`, `return-to-live`.
+- **Post-roll** per clip (1.8.7-lm.13, as on an EVS LSM): `post_roll` (bool, default true) in the
+  clip JSON (`GET /api/v1/clips`, `GET /api/v1/clips/{id}`, the answers of `PATCH` and `copy`),
+  `PATCH /api/v1/clips/{id}`, optionally `POST /api/v1/clips` (all its clips), the catalog
+  (column `post_roll`, 1 for the clips of an older catalog) and the config export (an import
+  without it: true). A new clip, an upload, a rendered clip and an import without the field get
+  true; a copy keeps its clip's. When a clip with post-roll reaches its OUT playing forward and
+  its end would be a **freeze**, the channel does not freeze: it plays on through the recording at
+  the same speed, as if the clip had been uncued at that moment (§8.2a *Uncue*: clip and playlist
+  let go, IN and OUT cleared, shot `playing`), until the operator pauses, cues something else or
+  goes live. A freeze here is the clip's own `freeze` played alone, or the end of a playlist on its
+  last playable entry's `freeze` (or `next` with no entry left; not looped). Not for `black`,
+  `loop`, a next entry played or cued, `return-to-live`, a looped playlist's wrap, the idle
+  playlist, or a freeze at which an idle playlist starts. Only where the recording goes on: the
+  channel's camera has a frame within two frames after OUT and newer than OUT. A clip of an
+  upload or a rendered clip (camera 0, the library), and a clip whose OUT is the newest recorded
+  frame or beyond it, freeze as before. The frames after OUT are read ahead before OUT, and with
+  no next clip planned the decode worker decodes on past OUT, so the channel does not stall
+  there. With post-roll the countdowns are unchanged up to OUT; after it the channel has no clip,
+  so `clip_remaining_ns` and `playlist_remaining_ns` are null. Logged as `post_roll`. With
+  `post_roll` false the clip ends as before.
 - **Skip**: an entry's `skip` (default false; the API, the catalog and the config export) makes
   playback pass over it as over a deleted clip: the end of the entry before, Next, a loop's wrap,
   the idle playlist and the first entry of a cue all take the entry after it; it is left out of
@@ -708,7 +733,7 @@ REST under `/api/v1/…` (cameras, channels: transport/position/speed/angle, cli
 playlists, library, uploads, exports, config) and WebSocket `/api/v1/events`
 (positions, states, thumbnails at low rate, alarms) so several UIs stay in sync and
 other systems (e.g. a control surface or a vision mixer macro) can drive the replay.
-Clips are edited with `PATCH /api/v1/clips/{id}` (also `camera`, one of the inputs; not for an upload's clip), duplicated with `POST /api/v1/clips/{id}/copy {"name"?}` (the
+Clips are read with `GET /api/v1/clips/{id}` (404 for an unknown id), edited with `PATCH /api/v1/clips/{id}` (also `camera`, one of the inputs; not for an upload's clip; `post_roll`, §7), duplicated with `POST /api/v1/clips/{id}/copy {"name"?}` (the
 same fields under a new id, named "<name> (copy)" by default, protecting the same range; deleting either keeps the
 other's) and playlists read, replaced and
 deleted at `/api/v1/playlists/{id}` (with the entries' transitions and the `aux` track, 1.6.0);
