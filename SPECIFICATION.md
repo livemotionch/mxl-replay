@@ -1348,12 +1348,14 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
 - **Entries.** Every playlist entry has an `id`, `e-<n>` (the entry id;
   `entry_id` in paths and bodies). It is unique in the replay, never used
   again, kept by moves and edits; a new entry gets a new one. Stored with
-  the entry. At the first start of 1.8.7-lm.15 every stored entry gets one,
-  playlist by playlist in order.
+  the entry; the counter is kept in the catalog, so an id is never used
+  again, also not after a restart. At the first start of 1.8.7-lm.15 every
+  stored entry gets one, playlist by playlist in the order the playlists
+  were made, each playlist's entries in their order.
 - **Tags.** Every tag of the shared tag list has an `id`, `tag-<n>`, never
   used again. A clip's tags are tag ids, so every tag a clip has is on the
-  list. At the first start of 1.8.7-lm.15: the list's tags get ids in list
-  order; every tag a clip has that is not on the list (compared without
+  list. At the first start of 1.8.7-lm.15: the list's tags (the stored list,
+  or the default list when none was stored) get ids in list order; every tag a clip has that is not on the list (compared without
   case) is added at the end in the order the clips are stored; each clip's
   comma list becomes ids (a name twice on a clip: once); each colour kept by
   lower-case name goes to its tag. The list's order is each tag's `pos`
@@ -1379,10 +1381,13 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   committed once per sync tick (40 ms), or at once together with an
   out-of-turn tick (§14.6). One batch per tick at most.
 - Every change of a field of §14.4 is in exactly one batch. Implementation:
-  the catalog collections (clips, playlists, tags, marks, audio) emit their
-  ops where they change; channels, cameras, operators and the config are
-  compared field by field with what was last committed, at the end of each
-  write and at each sync tick, and the differences become `patch` ops.
+  every collection is compared entity by entity, field by field, with what
+  was last committed, at the end of each write and at each sync tick; the
+  differences become the ops. Channels, cameras, operators and the config
+  are compared every time; a catalog collection (clips, playlists, tags,
+  marks, audio) only when the catalog wrote to it since the last commit (it
+  counts its writes per part), and the playlists also when the clips
+  changed (`duration_ns`). A write that changes nothing makes no batch.
 - **Ops.** A new entity is a `put`; a changed one a `patch` of the
   top-level fields that changed, each whole (§4.4.4 of the stack's doc: no
   paths into fields). A playlist whose entries change sends `entries`
@@ -1390,7 +1395,8 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   the rev of its own last change, so clients redraw only that entry. A tag
   order change patches `pos` of every tag that moved, in one batch.
 - **The ring** keeps the batches of the last 10 s, at most 4096 batches and
-  at most 8 MiB of encoded ops; the oldest leave first.
+  at most 8 MiB of encoded ops; the oldest leave first. The newest batch
+  stays (until it is 10 s old) however large it is.
 
 ### 14.3 The sync endpoint
 
@@ -1403,22 +1409,37 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   ping goes out every 5 s; a connection that answered none of the last two,
   or whose socket took no byte for 5 s while it had data to write, is
   closed with 4003, so a vanished client frees its place within 10 s.
-- **Answering `sub`.** Under the engine lock (the one batches are
-  committed under) the replay takes the snapshot, or the ring's batches
-  after `since.rev`, at the newest rev R and attaches the connection to
-  every batch after R, in one step; the encoding and sending happen after
-  the lock. A `sub` on a connection that already has one first drops
-  everything not yet written on it (queued batches, the pending tick). A
-  `sub` whose `collections` differ from the connection's previous `sub`
-  gets a snapshot.
-- Each connection has its own send queue of batches; at 8 MiB unsent, or
-  when its oldest unsent batch leaves the ring, it is closed with 4002.
+- **Answering `sub`.** Under the lock batches are committed with (every
+  commit takes it inside the engine lock) the replay takes the snapshot, or
+  the ring's batches after `since.rev`, at the newest rev R and attaches the
+  connection to every batch after R, in one step; the encoding and sending
+  happen after the lock. A `sub` on a connection that already has one first
+  drops everything not yet written on it (queued batches, the pending
+  tick; a message half written is finished). A `sub` whose `collections`
+  differ from the connection's previous `sub` gets a snapshot.
+- **Messages it cannot use** close the connection with 4000: not a JSON
+  object, an unknown `t`, a binary message, no `sub` within 5 s, an unknown
+  collection or stream, or a field of the wrong type. A `sub` whose `proto`
+  is not 1 (or absent) closes with 4001. In `motion`, `ids: []` subscribes
+  no row of that stream; an `hz` at or above the stream's rate takes every
+  tick. Before closing with a code of the 4000 range the replay sends
+  `{"t":"error","code","message"}`, `code` one of `bad_message` (4000),
+  `proto` (4001), `too_slow` (4002), `dead` (4003), `too_many` (4005),
+  `new_epoch` (4006); a dead socket (4003) is closed without waiting. A
+  client's close frame is answered with the same code.
+- Each connection has its own send queue of batches; at 8 MiB of changes
+  not yet written to its socket (snapshots and ticks not counted), or when
+  its oldest batch not yet written leaves the ring (also one already in its
+  queue), it is closed with 4002.
 - **One pending tick** per connection, written after its queued batches.
   A tick due (regular or out of turn) while one is pending replaces it with
   a tick of every row the connection subscribes, taken then, `oot` when
   either was. So a slow client never loses a stop.
-- The ticks of all streams due at the same time go in one `tick` message.
-  A connection subscribed to no stream gets an empty tick every 500 ms.
+- The ticks of all streams due at the same time go in one `tick` message,
+  with the rows out of turn when they fall on the same moment (`oot`). A
+  connection that got no message for `idle_ms` less one tick (460 ms) gets
+  an empty tick, so one subscribed to no stream gets one about every
+  480 ms and none waits longer than 500 ms.
 - Collections have no order (§4.4.2 of the stack's doc): the snapshot
   lists clips, playlists, marks and audio items in the order they were
   made; clients sort them. The tag list's order is the tags' `pos`.
@@ -1487,7 +1508,7 @@ are in the `channels` stream, the meters in `meters`.
 | `tally_play_ns` | int | when red last played it | same |
 | `own_audio` | bool | the entry's own audio | `own_audio` |
 | `transition` | object\|null | the transition into the entry: `{kind: "cut"\|"mix", frames, audio_frames}`; null when none runs | `transition` without `done` |
-| `aux_source` | str | the aux track playing; `""` none | `aux.source` |
+| `aux_source` | str | the aux track playing (its gain above 0); `""` none | `aux.source` |
 
 Gone from the channel: `speed`, `target_speed`, `position_ns`,
 `timecode`, `clip_remaining_ns`, `playlist_remaining_ns`, `transition.done`,
@@ -1633,9 +1654,10 @@ or nothing.
 
 - `channels`: `pos_ns` the position (was `position_ns`). `pos_rate` how
   fast it moves now, in ns of position per ns of time: 0 cued, paused,
-  ended or black, the speed while playing (negative backwards), 1 live.
+  ended or black, the speed times `rate` while playing (negative
+  backwards; `rate` is above 1 only on a clip rendered ahead), 1 live.
   `pos_max_ns` where a forward play stops: the clip's OUT while it plays
-  forward toward OUT and does not play on past it (post-roll, §7), else
+  forward at or before OUT and does not play on past it (post-roll, §7), else
   null (live, the buffer without a clip, post-roll). `pos_min_ns` the same
   backwards: IN while it plays backwards on a clip, else null. Clients
   extrapolate no further; a clip that goes on at OUT (next, loop) moves by
@@ -1644,11 +1666,11 @@ or nothing.
   timecode of the last output grain as `tc_mode` says (was `timecode`).
   `clip_left_ns`, `list_left_ns` the countdowns (was `clip_remaining_ns`,
   `playlist_remaining_ns`). `left_rate` −1 while they count down (playing
-  forward toward OUT), else 0. `mix_done` frames of the running transition
+  forward toward OUT with the fader above 0 and time left), else 0. `mix_done` frames of the running transition
   done, else null. `aux_pos_ns`, `aux_gain_db` (0.1 dB), `aux_ducked`: the
   aux track, null without one.
 - `cameras`: the buffer on the timeline and the age of the newest frame
-  (was `last_frame_age_s`).
+  (was `last_frame_age_s`; seconds, to the millisecond).
 - `meters`: `peaks` is an array of `audio_channels` peaks in dBFS, 0.1 dB,
   −100 silent (§5.4): a channel's output, a camera's input, and per
   operator each camera at its synced pick (was
@@ -1656,7 +1678,7 @@ or nothing.
 - `picks` (operators, §8.9 and docs/plans/multiview.md §2): `pos_ns` the
   followed channel's position at its last grain (was `multiview.position_ns`),
   `frame_ns` and `offset_ns` the camera's frame there (null: none).
-- `stats` and `storage`: as the status had them.
+- `stats` and `storage`: as the status had them, read once a second.
 - Ticks are taken on the sync thread every 40 ms (not on the grain grid);
   `tai_ns` is when. The 1/s streams go with every 25th tick.
 
@@ -1680,9 +1702,10 @@ The triggers are recorded where they happen (a per-channel "course
 changed" flag set by the command, or by the playout thread at the grain it
 happens), not found by comparing fields: a play at the same speed or a
 jump to the same timecode on another camera still ticks. The batch of the
-change (a shot now `playing`) goes before the tick. At most one
-out-of-turn tick per channel per 10 ms; one asked for sooner is sent 10 ms
-after the last. The playout thread signals the sync thread, so the
+change (a shot now `playing`) goes before the tick. Out-of-turn ticks go
+at most every 10 ms (all channels together: the rows of every channel
+that changed course since the last one); one asked for sooner is sent
+10 ms after the last. The playout thread signals the sync thread, so the
 engine's own events tick within one grain.
 
 ### 14.7 `GET /api/v2/state`
@@ -1699,7 +1722,10 @@ GET /api/v2/state/<collection>/<id>
 ```
 
 Without `c` every collection; `motion` only when asked, the newest row of
-every id. The stack's Tally page reads `GET /api/v2/state?c=channels,cameras`
+every id. Both commit the engine's changes first, so they show the newest
+rev. An unknown collection or stream is 400 `bad_request`; an unknown
+collection or entity in the path 404 `not_found` (the error form of
+§14.8). The stack's Tally page reads `GET /api/v2/state?c=channels,cameras`
 (`api.tally_state`: `state.cameras`, `state.channels`, rows by `id`).
 
 ### 14.8 Commands
