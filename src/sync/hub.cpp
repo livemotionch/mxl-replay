@@ -1,0 +1,931 @@
+#include "sync/hub.hpp"
+
+#include "sync/websocket.hpp"
+#include "util/json.hpp"
+#include "util/logging.hpp"
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <deque>
+#include <optional>
+#include <set>
+
+namespace replay::sync
+{
+namespace
+{
+using Clock = std::chrono::steady_clock;
+
+char const* closeName(int code)
+{
+    switch (code)
+    {
+    case kBadMessage:
+        return "bad_message";
+    case kProto:
+        return "proto";
+    case kTooSlow:
+        return "too_slow";
+    case kDead:
+        return "dead";
+    case kTooMany:
+        return "too_many";
+    case kNewEpoch:
+        return "new_epoch";
+    default:
+        return "closed";
+    }
+}
+
+std::string quote(std::string const& text)
+{
+    return "\"" + jsonEscape(text) + "\"";
+}
+
+// A row id as compared: a JSON number's literal, or a string's text.
+std::optional<std::string> idText(Json const& value)
+{
+    if (value.kind == Json::Kind::Number || value.kind == Json::Kind::String)
+    {
+        return value.text;
+    }
+    return std::nullopt;
+}
+} // namespace
+
+struct Hub::Conn
+{
+    int fd = -1;
+    ws::Decoder decoder{true, 1u << 20};
+    struct Frame
+    {
+        std::string data;
+        bool change = false;
+        std::uint64_t rev = 0; // a change's
+    };
+    std::deque<Frame> out;
+    std::size_t offset = 0;      // bytes of out.front() written
+    std::size_t outBytes = 0;    // unsent bytes in `out`
+    std::size_t changeBytes = 0; // unsent bytes of change messages in `out`
+    bool answered = false;
+    bool hadSub = false;
+    Mask collections = kAll;
+    std::uint64_t cursor = 0;
+    std::uint64_t generation = 0;
+    struct Sub
+    {
+        bool on = false;
+        std::vector<std::string> ids; // sorted; empty: every row
+        int every = 1;                // every k-th tick of the stream
+    };
+    std::vector<Sub> motion;
+    struct Pending
+    {
+        std::string s;
+        bool oot = false;
+        std::uint64_t rev = 0;
+        std::uint64_t taiNs = 0;
+    };
+    std::optional<Pending> pending;
+    Clock::time_point created = Clock::now();
+    Clock::time_point lastQueued = Clock::now();
+    Clock::time_point lastProgress = Clock::now();
+    Clock::time_point nextPing = Clock::now();
+    int pingsUnanswered = 0;
+    bool closing = false;
+    bool gone = false;
+    Clock::time_point closeAt{};
+    std::string agent;
+
+    [[nodiscard]] bool wants(std::size_t stream, std::string const& id) const
+    {
+        if (stream >= motion.size() || !motion[stream].on)
+        {
+            return false;
+        }
+        auto const& ids = motion[stream].ids;
+        return ids.empty() || std::binary_search(ids.begin(), ids.end(), id);
+    }
+};
+
+Hub::Hub(Store& store, Source& source, HubOptions options)
+    : store_(store)
+    , source_(source)
+    , options_(options)
+    , streams_(source.streams())
+{
+}
+
+Hub::~Hub()
+{
+    stop();
+}
+
+void Hub::start()
+{
+    if (run_.load())
+    {
+        return;
+    }
+    wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    run_.store(true);
+    thread_ = std::thread([this] { loop(); });
+}
+
+void Hub::stop()
+{
+    if (!run_.exchange(false))
+    {
+        return;
+    }
+    wakeUp();
+    if (thread_.joinable())
+    {
+        thread_.join();
+    }
+    for (auto& conn : conns_)
+    {
+        auto const frame = ws::closeFrame(1001, "stopping");
+        (void)::send(conn->fd, frame.data(), frame.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        ::close(conn->fd);
+    }
+    conns_.clear();
+    count_.store(0);
+    {
+        std::lock_guard lock{attachMu_};
+        for (auto const& [fd, leftover] : attaching_)
+        {
+            ::close(fd);
+        }
+        attaching_.clear();
+    }
+    if (wakeFd_ >= 0)
+    {
+        ::close(wakeFd_);
+        wakeFd_ = -1;
+    }
+}
+
+void Hub::wakeUp()
+{
+    if (wakeFd_ >= 0)
+    {
+        std::uint64_t one = 1;
+        (void)!::write(wakeFd_, &one, sizeof(one));
+    }
+}
+
+void Hub::attach(int fd, std::string leftover)
+{
+    {
+        std::lock_guard lock{attachMu_};
+        attaching_.emplace_back(fd, std::move(leftover));
+    }
+    wakeUp();
+}
+
+void Hub::courseChanged()
+{
+    courseAsked_.store(true);
+    wakeUp();
+}
+
+void Hub::committed()
+{
+    wakeUp();
+}
+
+std::string Hub::helloJson() const
+{
+    std::string out = "{\"t\":\"hello\",\"proto\":1,\"server\":" + quote(source_.server());
+    {
+        std::lock_guard lock{store_.mutex()};
+        out += ",\"epoch\":" + quote(store_.epochLocked()) + ",\"rev\":" + std::to_string(store_.revLocked());
+    }
+    out += ",\"ring_ms\":" + std::to_string(store_.limits().ringAge.count()) + ",\"idle_ms\":" + std::to_string(options_.idle.count()) + ",\"collections\":[";
+    auto const& names = store_.collections();
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        out += (i > 0 ? "," : "") + quote(names[i]);
+    }
+    out += "],\"motion\":{";
+    for (std::size_t i = 0; i < streams_.size(); ++i)
+    {
+        auto const& stream = streams_[i];
+        out += (i > 0 ? "," : "") + quote(stream.name) + ":{\"hz\":" + std::to_string(stream.hz) + ",\"cols\":[";
+        for (std::size_t c = 0; c < stream.cols.size(); ++c)
+        {
+            out += (c > 0 ? "," : "") + quote(stream.cols[c]);
+        }
+        out += "]";
+        if (!stream.advance.empty())
+        {
+            out += ",\"advance\":" + stream.advance;
+        }
+        out += "}";
+    }
+    return out + "}}";
+}
+
+std::string Hub::motionJson(std::vector<Stream> const& streams, Capture const& capture, std::vector<bool> const& wanted)
+{
+    std::string out = "{";
+    bool first = true;
+    for (std::size_t s = 0; s < streams.size(); ++s)
+    {
+        if (s >= wanted.size() || !wanted[s])
+        {
+            continue;
+        }
+        out += (first ? "" : ",") + quote(streams[s].name) + ":{\"cols\":[";
+        first = false;
+        for (std::size_t c = 0; c < streams[s].cols.size(); ++c)
+        {
+            out += (c > 0 ? "," : "") + quote(streams[s].cols[c]);
+        }
+        out += "],\"rows\":[";
+        if (s < capture.rows.size())
+        {
+            for (std::size_t r = 0; r < capture.rows[s].size(); ++r)
+            {
+                out += (r > 0 ? "," : "") + capture.rows[s][r].json;
+            }
+        }
+        out += "]}";
+    }
+    return out + "}";
+}
+
+void Hub::queue(Conn& conn, std::string frame, bool change, std::uint64_t rev)
+{
+    if (conn.out.empty())
+    {
+        conn.lastProgress = Clock::now();
+    }
+    conn.outBytes += frame.size();
+    if (change)
+    {
+        conn.changeBytes += frame.size();
+    }
+    conn.out.push_back({std::move(frame), change, rev});
+    conn.lastQueued = Clock::now();
+}
+
+void Hub::queueControl(Conn& conn, std::string frame)
+{
+    if (conn.out.empty())
+    {
+        conn.lastProgress = Clock::now();
+    }
+    conn.outBytes += frame.size();
+    // Never inside a frame that is half written.
+    auto const at = conn.offset > 0 ? conn.out.begin() + 1 : conn.out.begin();
+    conn.out.insert(at, Conn::Frame{std::move(frame), false, 0});
+}
+
+void Hub::dropUnsent(Conn& conn)
+{
+    std::size_t keep = conn.offset > 0 ? 1 : 0;
+    while (conn.out.size() > keep)
+    {
+        auto& frame = conn.out.back();
+        conn.outBytes -= frame.data.size();
+        if (frame.change)
+        {
+            conn.changeBytes -= frame.data.size();
+        }
+        conn.out.pop_back();
+    }
+    conn.pending.reset();
+}
+
+void Hub::closeWith(Conn& conn, int code, std::string const& message)
+{
+    if (conn.closing)
+    {
+        return;
+    }
+    logInfo("sync_close", {{"code", std::to_string(code)}, {"reason", message}, {"agent", conn.agent}});
+    dropUnsent(conn);
+    if (code >= 4000)
+    {
+        queue(conn, ws::frame(ws::Text, "{\"t\":\"error\",\"code\":" + quote(closeName(code)) + ",\"message\":" + quote(message) + "}"));
+    }
+    queue(conn, ws::closeFrame(code, closeName(code)));
+    conn.closing = true;
+    // A dead socket takes nothing: closed at once.
+    conn.closeAt = Clock::now() + (code == kDead ? std::chrono::milliseconds(0) : std::chrono::milliseconds(1000));
+}
+
+void Hub::flush(Conn& conn)
+{
+    while (!conn.out.empty())
+    {
+        auto& frame = conn.out.front();
+        auto const n = ::send(conn.fd, frame.data.data() + conn.offset, frame.data.size() - conn.offset, MSG_NOSIGNAL | MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        {
+            return;
+        }
+        if (n <= 0)
+        {
+            conn.gone = true;
+            return;
+        }
+        conn.lastProgress = Clock::now();
+        conn.offset += static_cast<std::size_t>(n);
+        conn.outBytes -= static_cast<std::size_t>(n);
+        if (frame.change)
+        {
+            conn.changeBytes -= static_cast<std::size_t>(n);
+        }
+        if (conn.offset == frame.data.size())
+        {
+            conn.out.pop_front();
+            conn.offset = 0;
+        }
+    }
+}
+
+void Hub::pump(Conn& conn)
+{
+    if (conn.closing || !conn.answered)
+    {
+        return;
+    }
+    auto const newest = store_.rev();
+    // The oldest batch not sent yet: queued here (not begun), else the next one in the ring.
+    std::uint64_t unsent = conn.cursor < newest ? conn.cursor + 1 : 0;
+    for (std::size_t i = conn.offset > 0 ? 1 : 0; i < conn.out.size(); ++i)
+    {
+        if (conn.out[i].change)
+        {
+            unsent = conn.out[i].rev;
+            break;
+        }
+    }
+    if (unsent != 0)
+    {
+        auto const oldest = store_.ringOldest();
+        if (oldest == 0 || oldest > unsent)
+        {
+            closeWith(conn, kTooSlow, "changes left the ring before they were sent");
+            return;
+        }
+    }
+    if (conn.cursor < newest)
+    {
+        if (store_.bytesAfter(conn.cursor) + conn.changeBytes > options_.maxQueueBytes)
+        {
+            closeWith(conn, kTooSlow, "more than " + std::to_string(options_.maxQueueBytes) + " bytes of changes unsent");
+            return;
+        }
+    }
+    while (conn.outBytes < options_.highWater)
+    {
+        if (conn.pending && conn.cursor >= conn.pending->rev)
+        {
+            auto const& p = *conn.pending;
+            queue(conn, ws::frame(ws::Text, "{\"t\":\"tick\",\"rev\":" + std::to_string(conn.cursor) + ",\"tai_ns\":" + std::to_string(p.taiNs) +
+                                                (p.oot ? ",\"oot\":true" : "") + ",\"s\":{" + p.s + "}}"));
+            conn.pending.reset();
+            continue;
+        }
+        if (conn.cursor < newest)
+        {
+            auto const batch = store_.batch(conn.cursor + 1);
+            if (!batch)
+            {
+                closeWith(conn, kTooSlow, "changes left the ring before they were sent");
+                return;
+            }
+            if (conn.collections == kAll)
+            {
+                queue(conn, ws::frame(ws::Text, batch->change), true, batch->rev);
+            }
+            else
+            {
+                queue(conn, ws::frame(ws::Text, "{\"t\":\"change\",\"rev\":" + std::to_string(batch->rev) + ",\"ops\":[" + Store::opsJson({batch}, conn.collections) + "]}"),
+                    true, batch->rev);
+            }
+            conn.cursor = batch->rev;
+            continue;
+        }
+        break;
+    }
+}
+
+std::string Hub::tickJson(Conn const& conn, Capture const& capture, std::vector<std::pair<int, std::string>> const* only) const
+{
+    // Used for full ticks (`only` null: every subscribed row) and out-of-turn ones (only those rows).
+    std::string s;
+    for (std::size_t i = 0; i < streams_.size() && i < capture.rows.size(); ++i)
+    {
+        std::string rows;
+        for (auto const& row : capture.rows[i])
+        {
+            if (!conn.wants(i, row.id))
+            {
+                continue;
+            }
+            if (only != nullptr && std::none_of(only->begin(), only->end(), [&](auto const& o) { return o.first == static_cast<int>(i) && o.second == row.id; }))
+            {
+                continue;
+            }
+            rows += (rows.empty() ? "" : ",") + row.json;
+        }
+        if (!rows.empty())
+        {
+            s += (s.empty() ? "" : ",") + quote(streams_[i].name) + ":[" + rows + "]";
+        }
+    }
+    return s;
+}
+
+void Hub::tickAll(Capture const& capture, bool regular, std::vector<std::pair<int, std::string>> const& oot)
+{
+    auto const now = Clock::now();
+    auto const index = ticks_.load();
+    auto const baseHz = std::max<long>(1, 1000 / std::max<long>(1, static_cast<long>(options_.tick.count())));
+    for (auto& holder : conns_)
+    {
+        auto& conn = *holder;
+        if (!conn.answered || conn.closing)
+        {
+            continue;
+        }
+        auto const offer = [&](std::string s, bool isOot) {
+            if (conn.pending)
+            {
+                // One pending tick: replaced by one of every subscribed row, taken now.
+                conn.pending = Conn::Pending{tickJson(conn, capture, nullptr), conn.pending->oot || isOot, capture.rev, capture.taiNs};
+                return;
+            }
+            conn.pending = Conn::Pending{std::move(s), isOot, capture.rev, capture.taiNs};
+        };
+        // The rows due now: the streams whose turn it is (regular) and the rows out of turn, in one tick.
+        std::vector<bool> due(streams_.size(), false);
+        if (regular)
+        {
+            for (std::size_t i = 0; i < streams_.size(); ++i)
+            {
+                if (i >= conn.motion.size() || !conn.motion[i].on)
+                {
+                    continue;
+                }
+                auto const period = std::max<long>(1, std::lround(static_cast<double>(baseHz) / std::max(1, streams_[i].hz)));
+                auto const n = static_cast<long>(index);
+                due[i] = n % period == 0 && (n / period) % conn.motion[i].every == 0;
+            }
+        }
+        bool isOot = false;
+        std::string s;
+        for (std::size_t i = 0; i < streams_.size() && i < capture.rows.size(); ++i)
+        {
+            std::string rows;
+            for (auto const& row : capture.rows[i])
+            {
+                if (!conn.wants(i, row.id))
+                {
+                    continue;
+                }
+                bool const out = std::any_of(oot.begin(), oot.end(), [&](auto const& o) { return o.first == static_cast<int>(i) && o.second == row.id; });
+                isOot = isOot || out;
+                if (due[i] || out)
+                {
+                    rows += (rows.empty() ? "" : ",") + row.json;
+                }
+            }
+            if (!rows.empty())
+            {
+                s += (s.empty() ? "" : ",") + quote(streams_[i].name) + ":[" + rows + "]";
+            }
+        }
+        // Liveness: a message at least every idle_ms, an empty tick when nothing else went.
+        if (!s.empty() || (regular && now - conn.lastQueued >= options_.idle - options_.tick))
+        {
+            offer(std::move(s), isOot);
+        }
+    }
+}
+
+void Hub::answerSub(Conn& conn, std::uint64_t sinceRev, std::string const& sinceEpoch, bool haveSince, Mask mask)
+{
+    // Everything not yet written goes; the answer is taken at R and the connection follows the batches after R, in
+    // one step under the store's lock.
+    dropUnsent(conn);
+    std::optional<std::vector<std::shared_ptr<Batch const>>> batches;
+    Snapshot snapshot;
+    std::uint64_t rev = 0;
+    std::string epoch;
+    bool const sameCollections = !conn.hadSub || conn.collections == mask;
+    {
+        std::lock_guard lock{store_.mutex()};
+        rev = store_.revLocked();
+        epoch = store_.epochLocked();
+        if (haveSince && sinceEpoch == epoch && sameCollections)
+        {
+            batches = store_.batchesAfterLocked(sinceRev);
+        }
+        if (!batches)
+        {
+            snapshot = store_.snapshotLocked(mask);
+        }
+        conn.cursor = rev;
+    }
+    if (batches)
+    {
+        queue(conn, ws::frame(ws::Text, "{\"t\":\"changes\",\"epoch\":" + quote(epoch) + ",\"from\":" + std::to_string(sinceRev) +
+                                            ",\"to\":" + std::to_string(rev) + ",\"ops\":[" + Store::opsJson(*batches, mask) + "]}"));
+    }
+    else
+    {
+        queue(conn, ws::frame(ws::Text, "{\"t\":\"snapshot\",\"epoch\":" + quote(epoch) + ",\"rev\":" + std::to_string(rev) +
+                                            ",\"state\":" + store_.stateJson(snapshot, mask) + "}"));
+    }
+    conn.answered = true;
+    conn.hadSub = true;
+    conn.collections = mask;
+}
+
+void Hub::handleMessage(Conn& conn, std::string const& text)
+{
+    Json message;
+    if (!parseJson(text, message) || message.kind != Json::Kind::Object)
+    {
+        closeWith(conn, kBadMessage, "not a JSON object");
+        return;
+    }
+    auto const* t = message.get("t");
+    auto const type = t != nullptr && t->kind == Json::Kind::String ? t->text : std::string{};
+    // The motion part of a sub or a motion message; false (and closed) when it names an unknown stream.
+    auto const readMotion = [&](Json const* motion, std::vector<Conn::Sub>& subs) {
+        subs.assign(streams_.size(), Conn::Sub{});
+        if (motion == nullptr || motion->kind == Json::Kind::Null)
+        {
+            return true;
+        }
+        if (motion->kind != Json::Kind::Object)
+        {
+            closeWith(conn, kBadMessage, "motion must be an object");
+            return false;
+        }
+        for (auto const& [name, value] : motion->members)
+        {
+            auto const it = std::find_if(streams_.begin(), streams_.end(), [&](Stream const& s) { return s.name == name; });
+            if (it == streams_.end())
+            {
+                closeWith(conn, kBadMessage, "unknown stream " + name);
+                return false;
+            }
+            auto& sub = subs[static_cast<std::size_t>(it - streams_.begin())];
+            sub.on = true;
+            if (value.kind != Json::Kind::Object && value.kind != Json::Kind::Null)
+            {
+                closeWith(conn, kBadMessage, "motion." + name + " must be an object");
+                return false;
+            }
+            if (auto const* ids = value.get("ids"); ids != nullptr && ids->kind != Json::Kind::Null)
+            {
+                if (ids->kind != Json::Kind::Array)
+                {
+                    closeWith(conn, kBadMessage, "motion." + name + ".ids must be an array");
+                    return false;
+                }
+                for (auto const& id : ids->items)
+                {
+                    auto const text = idText(id);
+                    if (!text)
+                    {
+                        closeWith(conn, kBadMessage, "motion." + name + ".ids: an id is a string or a number");
+                        return false;
+                    }
+                    sub.ids.push_back(*text);
+                }
+                std::sort(sub.ids.begin(), sub.ids.end());
+                // An empty list subscribes no row (not every row).
+                if (sub.ids.empty())
+                {
+                    sub.on = false;
+                }
+            }
+            if (auto const* hz = value.get("hz"); hz != nullptr && hz->kind != Json::Kind::Null)
+            {
+                auto const rate = jsonDouble(*hz);
+                if (hz->kind != Json::Kind::Number || !rate || !(*rate > 0))
+                {
+                    closeWith(conn, kBadMessage, "motion." + name + ".hz must be a number above 0");
+                    return false;
+                }
+                sub.every = std::max(1, static_cast<int>(std::ceil(static_cast<double>(it->hz) / *rate - 1e-9)));
+            }
+        }
+        return true;
+    };
+    if (type == "sub")
+    {
+        auto const* proto = message.get("proto");
+        if (proto == nullptr || proto->kind != Json::Kind::Number || proto->text != "1")
+        {
+            closeWith(conn, kProto, "this server speaks proto 1");
+            return;
+        }
+        Mask mask = kAll;
+        if (auto const* collections = message.get("collections"); collections != nullptr && collections->kind != Json::Kind::Null)
+        {
+            if (collections->kind != Json::Kind::Array)
+            {
+                closeWith(conn, kBadMessage, "collections must be an array");
+                return;
+            }
+            mask = 0;
+            for (auto const& item : collections->items)
+            {
+                auto const index = item.kind == Json::Kind::String ? store_.collectionIndex(item.text) : -1;
+                if (index < 0)
+                {
+                    closeWith(conn, kBadMessage, "unknown collection " + (item.kind == Json::Kind::String ? item.text : std::string("?")));
+                    return;
+                }
+                mask |= Mask{1} << index;
+            }
+        }
+        std::vector<Conn::Sub> subs;
+        if (!readMotion(message.get("motion"), subs))
+        {
+            return;
+        }
+        bool haveSince = false;
+        std::string sinceEpoch;
+        std::uint64_t sinceRev = 0;
+        if (auto const* since = message.get("since"); since != nullptr && since->kind != Json::Kind::Null)
+        {
+            auto const* epoch = since->kind == Json::Kind::Object ? since->get("epoch") : nullptr;
+            auto const* rev = since->kind == Json::Kind::Object ? since->get("rev") : nullptr;
+            auto const revValue = rev != nullptr && rev->kind == Json::Kind::Number ? jsonUnsigned(*rev) : std::nullopt;
+            if (epoch == nullptr || epoch->kind != Json::Kind::String || !revValue)
+            {
+                closeWith(conn, kBadMessage, "since must be {epoch, rev}");
+                return;
+            }
+            haveSince = true;
+            sinceEpoch = epoch->text;
+            sinceRev = *revValue;
+        }
+        if (auto const* agent = message.get("agent"); agent != nullptr && agent->kind == Json::Kind::String)
+        {
+            conn.agent = agent->text.substr(0, 200);
+        }
+        conn.motion = std::move(subs);
+        answerSub(conn, sinceRev, sinceEpoch, haveSince, mask);
+        return;
+    }
+    if (type == "motion")
+    {
+        std::vector<Conn::Sub> subs;
+        if (readMotion(message.get("motion"), subs))
+        {
+            conn.motion = std::move(subs);
+        }
+        return;
+    }
+    closeWith(conn, kBadMessage, type.empty() ? "a message needs t" : "unknown message " + type);
+}
+
+void Hub::loop()
+{
+    auto nextTick = Clock::now() + options_.tick;
+    auto lastOot = Clock::now() - options_.ootGap;
+    bool ootPending = false;
+    std::vector<std::pair<int, std::string>> deferred;
+    std::uint64_t generation = store_.generation();
+    char buf[65536];
+    while (run_.load())
+    {
+        {
+            std::lock_guard lock{attachMu_};
+            for (auto& [fd, leftover] : attaching_)
+            {
+                int const flags = ::fcntl(fd, F_GETFL, 0);
+                ::fcntl(fd, F_SETFL, (flags < 0 ? 0 : flags) | O_NONBLOCK);
+                auto conn = std::make_unique<Conn>();
+                conn->fd = fd;
+                conn->generation = generation;
+                conn->nextPing = Clock::now() + options_.ping;
+                if (conns_.size() >= options_.maxConnections)
+                {
+                    logWarn("sync_refused", {{"connections", std::to_string(conns_.size())}});
+                    closeWith(*conn, kTooMany, "at most " + std::to_string(options_.maxConnections) + " sync connections");
+                }
+                else
+                {
+                    queue(*conn, ws::frame(ws::Text, helloJson()));
+                    if (!leftover.empty())
+                    {
+                        std::vector<ws::Message> messages;
+                        conn->decoder.feed(leftover.data(), leftover.size(), messages);
+                        for (auto const& m : messages)
+                        {
+                            if (m.opcode == ws::Text)
+                            {
+                                handleMessage(*conn, m.payload);
+                            }
+                        }
+                    }
+                }
+                conns_.push_back(std::move(conn));
+            }
+            attaching_.clear();
+        }
+        auto now = Clock::now();
+        auto wakeAt = nextTick;
+        if (ootPending)
+        {
+            wakeAt = std::min(wakeAt, lastOot + options_.ootGap);
+        }
+        auto const wait = std::chrono::duration_cast<std::chrono::milliseconds>(wakeAt - now).count();
+        std::vector<pollfd> fds;
+        fds.push_back(pollfd{wakeFd_, POLLIN, 0});
+        for (auto const& conn : conns_)
+        {
+            fds.push_back(pollfd{conn->fd, static_cast<short>(POLLIN | (conn->out.empty() ? 0 : POLLOUT)), 0});
+        }
+        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::clamp<long long>(wait, 0, 100)));
+        if ((fds[0].revents & POLLIN) != 0)
+        {
+            std::uint64_t value = 0;
+            (void)!::read(wakeFd_, &value, sizeof(value));
+        }
+        for (std::size_t i = 1; i < fds.size() && i - 1 < conns_.size(); ++i)
+        {
+            auto& conn = *conns_[i - 1];
+            if ((fds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0 || conn.gone)
+            {
+                continue;
+            }
+            auto const n = ::recv(conn.fd, buf, sizeof(buf), MSG_DONTWAIT);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            {
+                continue;
+            }
+            if (n <= 0)
+            {
+                conn.gone = true;
+                continue;
+            }
+            if (conn.closing)
+            {
+                continue;
+            }
+            std::vector<ws::Message> messages;
+            if (!conn.decoder.feed(buf, static_cast<std::size_t>(n), messages))
+            {
+                closeWith(conn, kBadMessage, conn.decoder.error());
+            }
+            for (auto const& m : messages)
+            {
+                if (conn.closing)
+                {
+                    break;
+                }
+                switch (m.opcode)
+                {
+                case ws::Text:
+                    handleMessage(conn, m.payload);
+                    break;
+                case ws::Ping:
+                    queueControl(conn, ws::frame(ws::Pong, m.payload));
+                    break;
+                case ws::Pong:
+                    conn.pingsUnanswered = 0;
+                    break;
+                case ws::Close:
+                    dropUnsent(conn);
+                    queue(conn, ws::closeFrame(ws::closeCode(m.payload) == 1005 ? 1000 : ws::closeCode(m.payload)));
+                    conn.closing = true;
+                    conn.closeAt = Clock::now() + std::chrono::milliseconds(200);
+                    break;
+                default:
+                    closeWith(conn, kBadMessage, "binary messages are not used");
+                    break;
+                }
+            }
+        }
+        now = Clock::now();
+        // A new epoch (an import): every connection goes, its client comes back for a snapshot.
+        if (auto const g = store_.generation(); g != generation)
+        {
+            generation = g;
+            for (auto& conn : conns_)
+            {
+                if (conn->generation != g)
+                {
+                    closeWith(*conn, kNewEpoch, "the state was replaced");
+                }
+            }
+        }
+        if (courseAsked_.exchange(false))
+        {
+            ootPending = true;
+        }
+        bool const regular = now >= nextTick;
+        bool const ootNow = ootPending && now >= lastOot + options_.ootGap;
+        if (regular || ootNow)
+        {
+            auto const capture = source_.capture();
+            for (auto const& key : capture.oot)
+            {
+                if (std::find(deferred.begin(), deferred.end(), key) == deferred.end())
+                {
+                    deferred.push_back(key);
+                }
+            }
+            std::vector<std::pair<int, std::string>> oot;
+            if (!deferred.empty() && now >= lastOot + options_.ootGap)
+            {
+                oot = std::move(deferred);
+                deferred.clear();
+                lastOot = now;
+                ootPending = false;
+            }
+            else
+            {
+                ootPending = !deferred.empty();
+            }
+            tickAll(capture, regular, oot);
+            if (regular)
+            {
+                ticks_.fetch_add(1);
+                nextTick += options_.tick;
+                if (nextTick < now)
+                {
+                    nextTick = now + options_.tick;
+                }
+            }
+            store_.expire();
+        }
+        for (auto& holder : conns_)
+        {
+            auto& conn = *holder;
+            if (conn.gone)
+            {
+                continue;
+            }
+            if (!conn.closing)
+            {
+                if (!conn.hadSub && now - conn.created > options_.subWait)
+                {
+                    closeWith(conn, kBadMessage, "no sub within " + std::to_string(options_.subWait.count()) + " ms");
+                }
+                else if (!conn.out.empty() && now - conn.lastProgress > options_.stall)
+                {
+                    closeWith(conn, kDead, "the socket took nothing for " + std::to_string(options_.stall.count()) + " ms");
+                }
+                else if (now >= conn.nextPing)
+                {
+                    if (conn.pingsUnanswered >= 2)
+                    {
+                        closeWith(conn, kDead, "no pong to the last two pings");
+                    }
+                    else
+                    {
+                        queueControl(conn, ws::frame(ws::Ping, {}));
+                        ++conn.pingsUnanswered;
+                        conn.nextPing = now + options_.ping;
+                    }
+                }
+            }
+            pump(conn);
+            flush(conn);
+        }
+        now = Clock::now();
+        auto const before = conns_.size();
+        conns_.erase(std::remove_if(conns_.begin(), conns_.end(),
+                         [&](std::unique_ptr<Conn> const& conn) {
+                             bool const done = conn->gone || (conn->closing && (conn->out.empty() || now >= conn->closeAt));
+                             if (done)
+                             {
+                                 ::shutdown(conn->fd, SHUT_RDWR);
+                                 ::close(conn->fd);
+                             }
+                             return done;
+                         }),
+            conns_.end());
+        if (conns_.size() != before || count_.load() != conns_.size())
+        {
+            count_.store(conns_.size());
+        }
+    }
+}
+} // namespace replay::sync

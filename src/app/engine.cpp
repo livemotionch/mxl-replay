@@ -298,6 +298,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     }
     catalog_.open(catalogPath);
     continueSerial();
+    migrateTags();
     removeStaleCameras();
     // Free space and speed per volume: stripes on one filesystem count once.
     std::uint64_t freeBytes = 0;
@@ -457,12 +458,16 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
             readAheadObserver_(request, bytes);
         }
     });
+    // Instance sync (SPECIFICATION.md §14): the store at rev 1 until the buffer is indexed (openBuffer loads it).
+    initSync();
     logInfo("replay_ready", {{"storage", config_.storageDir}, {"stripes", std::to_string(config_.storageStripes.size())}, {"state", config_.stateDir}, {"inputs", std::to_string(config_.inputs)},
         {"channels", std::to_string(config_.channels)}});
 }
 
 Engine::~Engine()
 {
+    // First: the hub's thread captures from the engine.
+    stopSync();
     stopRenders();
     stopExports();
     if (workers_)
@@ -541,6 +546,8 @@ void Engine::openBuffer()
         startIdle(channel);
     }
     bufferReady_ = true;
+    // The state as loaded is rev 1 of a new epoch.
+    resetSync();
     auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     logInfo("buffer_ready", {{"cameras", std::to_string(cameras_.size())}, {"seconds", std::to_string(seconds)}});
 }
@@ -2196,6 +2203,8 @@ void Engine::letGo(ChannelRuntime& runtime)
 
 void Engine::finishClip(int channel)
 {
+    // A clip at OUT changes course whatever follows (SPECIFICATION.md §14.6).
+    courseChanged(channel);
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     auto const list = runtime.playlistId.empty() ? Catalog::Playlist{} : findPlaylist(catalog_, runtime.playlistId);
     auto const plan = planClipEnd(runtime, list);
@@ -2382,12 +2391,15 @@ bool Engine::startIdle(int channel)
     runtime.shot.clipId = list.id;
     runtime.shot.state = ShotState::Playing;
     logInfo("idle_playlist", {{"channel", std::to_string(channel)}, {"playlist", list.id}});
+    courseChanged(channel);
     return true;
 }
 
 void Engine::stop(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2414,6 +2426,8 @@ void Engine::stop(int channel)
 void Engine::uncue(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2478,6 +2492,8 @@ bool Engine::setIdlePlaylist(int channel, std::string const& id, std::string& er
 void Engine::play(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2492,6 +2508,8 @@ void Engine::play(int channel)
 void Engine::pause(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2505,6 +2523,8 @@ void Engine::pause(int channel)
 void Engine::live(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2554,6 +2574,8 @@ bool Engine::protectionFull() const
 void Engine::setSpeed(int channel, double speed)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2564,6 +2586,8 @@ void Engine::setSpeed(int channel, double speed)
 void Engine::scrubFrames(int channel, int frames)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2577,6 +2601,8 @@ void Engine::scrubFrames(int channel, int frames)
 void Engine::scrubSeconds(int channel, double seconds)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2590,6 +2616,8 @@ void Engine::scrubSeconds(int channel, double seconds)
 void Engine::setPosition(int channel, std::uint64_t taiNs)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2650,6 +2678,8 @@ void Engine::clearOut(int channel)
 void Engine::gotoIn(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2666,6 +2696,8 @@ void Engine::gotoIn(int channel)
 void Engine::gotoOut(int channel)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -2682,6 +2714,8 @@ void Engine::gotoOut(int channel)
 void Engine::setAngle(int channel, int camera)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -3356,7 +3390,9 @@ std::string Engine::copyClip(std::string const& id, std::string const& name)
 
 namespace
 {
+// Before 1.8.7-lm.15: the list as an array of names, the colours by lower-case name.
 constexpr char const* kTagListKey = "tag_list";
+constexpr char const* kTagColoursKey = "tag_colours";
 
 std::vector<std::string> storedTagList(Catalog const& catalog)
 {
@@ -3370,8 +3406,6 @@ std::vector<std::string> storedTagList(Catalog const& catalog)
     }
     return tags;
 }
-
-constexpr char const* kTagColoursKey = "tag_colours";
 
 TagColours storedTagColours(Catalog const& catalog)
 {
@@ -3393,20 +3427,259 @@ std::string tagListJson(std::vector<std::string> const& tags)
     }
     return out + "]";
 }
+
+// The tag list with ids (1.8.7-lm.15, SPECIFICATION.md §14.1): [{"id","name","colour"}] in list order.
+constexpr char const* kTagsKey = "tags";
+
+std::string tagsJson(std::vector<Engine::Tag> const& tags)
+{
+    std::string out = "[";
+    for (auto const& tag : tags)
+    {
+        out += (out.size() > 1 ? "," : "") + std::string("{\"id\":") + jsonString(tag.id) + ",\"name\":" + jsonString(tag.name) + ",\"colour\":" + jsonString(tag.colour) + "}";
+    }
+    return out + "]";
+}
+
+// The serial of "tag-<n>" (0: not one).
+std::uint64_t tagSerial(std::string const& id)
+{
+    if (id.rfind("tag-", 0) != 0 || id.size() <= 4 || id.find_first_not_of("0123456789", 4) != std::string::npos)
+    {
+        return 0;
+    }
+    return std::strtoull(id.c_str() + 4, nullptr, 10);
+}
+
+std::vector<std::string> splitIds(std::string const& ids)
+{
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start < ids.size())
+    {
+        auto const end = std::min(ids.find(',', start), ids.size());
+        auto id = ids.substr(start, end - start);
+        while (!id.empty() && id.front() == ' ')
+        {
+            id.erase(id.begin());
+        }
+        while (!id.empty() && id.back() == ' ')
+        {
+            id.pop_back();
+        }
+        if (!id.empty())
+        {
+            out.push_back(std::move(id));
+        }
+        start = end + 1;
+    }
+    return out;
+}
+
+std::string joinIds(std::vector<std::string> const& ids)
+{
+    std::string out;
+    for (auto const& id : ids)
+    {
+        out += (out.empty() ? "" : ",") + id;
+    }
+    return out;
+}
 } // namespace
+
+std::vector<Engine::Tag> Engine::storedTags() const
+{
+    std::vector<Tag> out;
+    Json doc;
+    if (!parseJson(catalog_.state(kTagsKey), doc) || doc.kind != Json::Kind::Array)
+    {
+        return out;
+    }
+    for (auto const& item : doc.items)
+    {
+        auto const text = [&](char const* key) {
+            auto const* field = item.get(key);
+            return field != nullptr ? jsonText(*field).value_or("") : std::string{};
+        };
+        Tag tag{text("id"), text("name"), text("colour")};
+        if (!tag.id.empty() && !tag.name.empty())
+        {
+            out.push_back(std::move(tag));
+        }
+    }
+    return out;
+}
+
+void Engine::storeTags(std::vector<Tag> const& tags)
+{
+    catalog_.setState(kTagsKey, tagsJson(tags));
+    ++catalogVersion_;
+    listsChanged();
+}
+
+std::string Engine::newTagId(std::vector<Tag> const& tags)
+{
+    std::uint64_t highest = 0;
+    for (auto const& tag : tags)
+    {
+        highest = std::max(highest, tagSerial(tag.id));
+    }
+    return catalog_.nextTagId(highest + 1);
+}
+
+void Engine::migrateTags()
+{
+    if (!catalog_.state(kTagsKey).empty())
+    {
+        return;
+    }
+    // The first start of 1.8.7-lm.15 (SPECIFICATION.md §14.1): the list's tags get ids in list order; a clip's tag not
+    // on the list (without case) joins it at the end, in the order the clips are stored; each clip's names become
+    // ids (a name twice on a clip: once); the colours kept by lower-case name go to their tags.
+    std::vector<Tag> tags;
+    auto const find = [&](std::string const& name) {
+        return std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+    };
+    auto const add = [&](std::string const& name) {
+        auto it = find(name);
+        if (it == tags.end())
+        {
+            tags.push_back({newTagId(tags), name, {}});
+            it = tags.end() - 1;
+        }
+        return it->id;
+    };
+    for (auto const& name : storedTagList(catalog_))
+    {
+        add(name);
+    }
+    auto clips = catalog_.clips(true);
+    for (auto& clip : clips)
+    {
+        std::vector<std::string> ids;
+        for (auto const& name : splitTags(clip.tags))
+        {
+            auto const tag = cleanTag(name);
+            if (tag.empty())
+            {
+                continue;
+            }
+            auto const id = add(tag);
+            if (std::find(ids.begin(), ids.end(), id) == ids.end())
+            {
+                ids.push_back(id);
+            }
+        }
+        auto const joined = joinIds(ids);
+        if (joined != clip.tags)
+        {
+            clip.tags = joined;
+            catalog_.upsertClip(clip);
+        }
+    }
+    auto const colours = storedTagColours(catalog_);
+    for (auto& tag : tags)
+    {
+        tag.colour = colourOf(colours, tag.name);
+    }
+    storeTags(tags);
+    logInfo("tags_migrated", {{"tags", std::to_string(tags.size())}, {"clips", std::to_string(clips.size())}});
+}
+
+std::vector<Engine::Tag> Engine::tags() const
+{
+    std::lock_guard lock{mutex_};
+    return storedTags();
+}
+
+std::string Engine::tagIdsFor(std::string const& names)
+{
+    std::lock_guard lock{mutex_};
+    auto tags = storedTags();
+    bool made = false;
+    std::vector<std::string> ids;
+    for (auto const& raw : splitTags(names))
+    {
+        auto const name = cleanTag(raw);
+        if (name.empty())
+        {
+            continue;
+        }
+        auto it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+        if (it == tags.end())
+        {
+            tags.push_back({newTagId(tags), name, {}});
+            it = tags.end() - 1;
+            made = true;
+        }
+        if (std::find(ids.begin(), ids.end(), it->id) == ids.end())
+        {
+            ids.push_back(it->id);
+        }
+    }
+    if (made)
+    {
+        storeTags(tags);
+    }
+    return joinIds(ids);
+}
+
+std::string Engine::tagNames(std::string const& ids) const
+{
+    std::lock_guard lock{mutex_};
+    auto const tags = storedTags();
+    std::vector<std::string> names;
+    for (auto const& id : splitIds(ids))
+    {
+        auto const it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return t.id == id; });
+        if (it != tags.end())
+        {
+            names.push_back(it->name);
+        }
+    }
+    return joinTags(names);
+}
 
 std::vector<std::string> Engine::tagList() const
 {
     std::lock_guard lock{mutex_};
-    return storedTagList(catalog_);
+    std::vector<std::string> names;
+    for (auto const& tag : storedTags())
+    {
+        names.push_back(tag.name);
+    }
+    return names;
 }
 
-void Engine::setTagList(std::vector<std::string> const& tags)
+void Engine::setTagList(std::vector<std::string> const& names)
 {
     std::lock_guard lock{mutex_};
-    catalog_.setState(kTagListKey, tagListJson(tags));
-    ++catalogVersion_;
-    listsChanged();
+    // /api/v1 (until it goes): the names in this order, each keeping its id (any case; the name as given); a tag left
+    // out goes unless a clip has it (then it stays, after the others).
+    auto const before = storedTags();
+    std::vector<Tag> after;
+    for (auto const& name : names)
+    {
+        auto const it = std::find_if(before.begin(), before.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+        after.push_back(it != before.end() ? Tag{it->id, name, it->colour} : Tag{newTagId(before), name, {}});
+    }
+    std::set<std::string> used;
+    for (auto const& clip : catalog_.clips())
+    {
+        for (auto const& id : splitIds(clip.tags))
+        {
+            used.insert(id);
+        }
+    }
+    for (auto const& tag : before)
+    {
+        bool const listed = std::any_of(after.begin(), after.end(), [&](Tag const& t) { return t.id == tag.id; });
+        if (!listed && used.count(tag.id) != 0)
+        {
+            after.push_back(tag);
+        }
+    }
+    storeTags(after);
 }
 
 bool Engine::addTag(std::string const& name, std::string& error)
@@ -3418,13 +3691,11 @@ bool Engine::addTag(std::string const& name, std::string& error)
         return false;
     }
     std::lock_guard lock{mutex_};
-    auto tags = storedTagList(catalog_);
-    if (std::none_of(tags.begin(), tags.end(), [&](std::string const& t) { return sameTag(t, tag); }))
+    auto tags = storedTags();
+    if (std::none_of(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, tag); }))
     {
-        tags.push_back(tag);
-        catalog_.setState(kTagListKey, tagListJson(tags));
-        ++catalogVersion_;
-        listsChanged();
+        tags.push_back({newTagId(tags), tag, {}});
+        storeTags(tags);
     }
     return true;
 }
@@ -3433,39 +3704,32 @@ std::vector<Engine::TagUse> Engine::tagUse() const
 {
     std::lock_guard lock{mutex_};
     std::vector<TagUse> out;
-    auto const find = [&](std::string const& tag) {
-        return std::find_if(out.begin(), out.end(), [&](TagUse const& use) { return sameTag(use.name, tag); });
-    };
-    for (auto const& tag : storedTagList(catalog_))
+    auto const tags = storedTags();
+    for (auto const& tag : tags)
     {
-        out.push_back({tag, 0});
+        out.push_back({tag.name, 0, tag.colour});
     }
     for (auto const& clip : catalog_.clips())
     {
-        for (auto const& tag : splitTags(clip.tags))
+        for (auto const& id : splitIds(clip.tags))
         {
-            if (auto it = find(tag); it != out.end())
+            for (std::size_t i = 0; i < tags.size(); ++i)
             {
-                ++it->clips;
-            }
-            else
-            {
-                out.push_back({tag, 1});
+                if (tags[i].id == id)
+                {
+                    ++out[i].clips;
+                }
             }
         }
     }
     std::stable_sort(out.begin(), out.end(), [](TagUse const& a, TagUse const& b) { return a.clips > b.clips; });
-    auto const colours = storedTagColours(catalog_);
-    for (auto& use : out)
-    {
-        use.colour = colourOf(colours, use.name);
-    }
     return out;
 }
 
 bool Engine::setTagColour(std::string const& tag, std::string const& colour, std::string& error)
 {
-    if (cleanTag(tag).empty())
+    auto const name = cleanTag(tag);
+    if (name.empty())
     {
         error = "a tag is 1–40 characters without commas";
         return false;
@@ -3477,8 +3741,16 @@ bool Engine::setTagColour(std::string const& tag, std::string const& colour, std
         return false;
     }
     std::lock_guard lock{mutex_};
-    catalog_.setState(kTagColoursKey, tagColoursJson(withColour(storedTagColours(catalog_), tag, value)));
-    listsChanged();
+    // A tag that is not on the list yet is made (every tag with a colour is on the list).
+    auto tags = storedTags();
+    auto it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+    if (it == tags.end())
+    {
+        tags.push_back({newTagId(tags), name, {}});
+        it = tags.end() - 1;
+    }
+    it->colour = value;
+    storeTags(tags);
     return true;
 }
 
@@ -3492,51 +3764,55 @@ bool Engine::renameTag(std::string const& from, std::string const& to, std::stri
         return false;
     }
     std::lock_guard lock{mutex_};
-    auto tags = storedTagList(catalog_);
-    bool found = false;
-    std::vector<std::string> renamed;
-    for (auto const& t : tags)
-    {
-        auto const name = sameTag(t, from) ? tag : t;
-        found = found || sameTag(t, from);
-        if (std::none_of(renamed.begin(), renamed.end(), [&](std::string const& r) { return sameTag(r, name); }))
-        {
-            renamed.push_back(name);
-        }
-    }
-    for (auto clip : catalog_.clips())
-    {
-        auto const tagsAfter = replay::renameTag(clip.tags, from, tag);
-        if (tagsAfter != clip.tags)
-        {
-            clip.tags = tagsAfter;
-            catalog_.upsertClip(clip);
-            ++changed;
-            found = true;
-        }
-    }
-    if (!found)
+    auto tags = storedTags();
+    auto const source = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, from); });
+    if (source == tags.end())
     {
         error = "no tag " + from;
         return false;
     }
-    catalog_.setState(kTagListKey, tagListJson(renamed));
-    // The colour goes with the name (onto a tag that had none: a rename onto another keeps the other's).
-    auto colours = storedTagColours(catalog_);
-    if (auto const colour = colourOf(colours, from); !colour.empty())
+    auto const sourceId = source->id;
+    auto const target = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, tag) && t.id != sourceId; });
+    // Into another tag's name (without case) the two become one: its clips get the other, it goes. Its colour goes to
+    // the other when that has none.
+    std::string const targetId = target != tags.end() ? target->id : std::string{};
+    for (auto clip : catalog_.clips())
     {
-        if (colourOf(colours, tag).empty() || sameTag(from, tag))
+        auto ids = splitIds(clip.tags);
+        if (std::find(ids.begin(), ids.end(), sourceId) == ids.end())
         {
-            colours = withColour(std::move(colours), tag, colour);
+            continue;
         }
-        if (!sameTag(from, tag))
+        ++changed;
+        if (targetId.empty())
         {
-            colours = withColour(std::move(colours), from, "");
+            continue;
         }
-        catalog_.setState(kTagColoursKey, tagColoursJson(colours));
+        std::vector<std::string> merged;
+        for (auto const& id : ids)
+        {
+            auto const now = id == sourceId ? targetId : id;
+            if (std::find(merged.begin(), merged.end(), now) == merged.end())
+            {
+                merged.push_back(now);
+            }
+        }
+        clip.tags = joinIds(merged);
+        catalog_.upsertClip(clip);
     }
-    ++catalogVersion_;
-    listsChanged();
+    if (target != tags.end())
+    {
+        if (target->colour.empty())
+        {
+            target->colour = source->colour;
+        }
+        tags.erase(source);
+    }
+    else
+    {
+        source->name = tag;
+    }
+    storeTags(tags);
     return true;
 }
 
@@ -3610,6 +3886,8 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
 
 void Engine::playClip(int channel, std::string const& clipId)
 {
+    std::lock_guard lock{mutex_};
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return;
@@ -3631,6 +3909,8 @@ void Engine::playClip(int channel, std::string const& clipId)
 ShotState Engine::shotClick(int channel, std::string const& id)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return ShotState::Idle;
@@ -3682,6 +3962,11 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     playlist.id = "playlist-" + std::to_string(clipSerial_++);
     playlist.name = name.empty() ? playlist.id : name;
     playlist.entries = entries;
+    // Every entry of a new playlist is new: the catalog gives each an id never used before.
+    for (auto& entry : playlist.entries)
+    {
+        entry.id.clear();
+    }
     playlist.loop = loop;
     playlist.aux = aux;
     catalog_.upsertPlaylist(playlist);
@@ -3693,7 +3978,8 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
 bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
 {
     std::lock_guard lock{mutex_};
-    if (findPlaylist(catalog_, playlist.id).id.empty())
+    auto const before = findPlaylist(catalog_, playlist.id);
+    if (before.id.empty())
     {
         return false;
     }
@@ -3702,11 +3988,48 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     {
         stored.name = stored.id;
     }
+    // Entry ids (SPECIFICATION.md §14.1): an entry keeps the id it names when the playlist has it; one without an id (a
+    // list written whole, /api/v1) takes the id of the first entry of the playlist with its clip not taken yet, else a
+    // new one.
+    std::set<std::string> taken;
+    for (auto& entry : stored.entries)
+    {
+        bool const known = !entry.id.empty() && taken.count(entry.id) == 0 &&
+                           std::any_of(before.entries.begin(), before.entries.end(), [&](PlaylistEntry const& old) { return old.id == entry.id; });
+        if (known)
+        {
+            taken.insert(entry.id);
+        }
+        else
+        {
+            entry.id.clear();
+        }
+    }
+    for (auto& entry : stored.entries)
+    {
+        if (!entry.id.empty())
+        {
+            continue;
+        }
+        for (auto const& old : before.entries)
+        {
+            if (old.clipId == entry.clipId && taken.count(old.id) == 0)
+            {
+                entry.id = old.id;
+                taken.insert(old.id);
+                break;
+            }
+        }
+        if (entry.id.empty())
+        {
+            entry.id = catalog_.nextEntryId();
+        }
+    }
     catalog_.upsertPlaylist(stored);
     ++catalogVersion_;
     listsChanged();
-    // A channel playing the playlist stays on its entry: the same clip nearest its old place,
-    // else the same place (or the last entry).
+    // A channel playing the playlist stays on its entry: the entry with its id, else the same clip nearest its old
+    // place, else the same place (or the last entry).
     int const size = static_cast<int>(stored.entries.size());
     for (auto& runtime : channels_)
     {
@@ -3714,8 +4037,19 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
         {
             continue;
         }
+        std::string const entryId = !runtime.entryGone && runtime.playlistIndex >= 0 && runtime.playlistIndex < static_cast<int>(before.entries.size())
+                                        ? before.entries[static_cast<std::size_t>(runtime.playlistIndex)].id
+                                        : std::string{};
         int best = -1;
-        for (int i = 0; i < size; ++i)
+        for (int i = 0; i < size && !entryId.empty(); ++i)
+        {
+            if (stored.entries[static_cast<std::size_t>(i)].id == entryId)
+            {
+                best = i;
+            }
+        }
+        bool const byId = best >= 0;
+        for (int i = 0; i < size && !byId; ++i)
         {
             if (stored.entries[static_cast<std::size_t>(i)].clipId == runtime.clipId &&
                 (best < 0 || std::abs(i - runtime.playlistIndex) < std::abs(best - runtime.playlistIndex)))
@@ -3798,6 +4132,8 @@ Catalog::Playlist Engine::playlist(std::string const& id) const
 bool Engine::playPlaylist(int channel, std::string const& id, bool play, int from)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         return false;
@@ -3855,6 +4191,8 @@ int Engine::nextPlayable(Catalog::Playlist const& list, int index, bool wrap) co
 bool Engine::nextEntry(int channel, std::string& error)
 {
     std::lock_guard lock{mutex_};
+    // Out of turn (SPECIFICATION.md §14.6): taken after this command, under the same lock.
+    courseChanged(channel);
     if (channel < 1 || channel > static_cast<int>(channels_.size()))
     {
         error = "unknown channel";
@@ -4513,7 +4851,7 @@ std::string Engine::exportConfigJson() const
         first = false;
         out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
             << ",\"out_ns\":" << clip.outNs << ",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\""
-            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\""
+            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(tagNames(clip.tags)) << "\",\"end\":\""
             << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId)
             << "\",\"time_scale\":" << clip.timeScale << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << "}";
     }
@@ -4541,7 +4879,14 @@ std::string Engine::exportConfigJson() const
         }
         out << "],\"aux\":" << auxJson(playlist.aux) << '}';
     }
-    out << "],\"tags\":" << tagListJson(storedTagList(catalog_)) << ",\"tag_colours\":" << tagColoursJson(storedTagColours(catalog_)) << '}';
+    // Version 1 as before (names; SPECIFICATION.md §14.12 brings version 2 with ids): the list's names, the colours
+    // by lower-case name.
+    TagColours colours;
+    for (auto const& tag : storedTags())
+    {
+        colours = withColour(std::move(colours), tag.name, tag.colour);
+    }
+    out << "],\"tags\":" << tagListJson(tagList()) << ",\"tag_colours\":" << tagColoursJson(colours) << '}';
     return out.str();
 }
 
@@ -4669,7 +5014,8 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             clip.motion = text(item, "motion");
             clip.audio = text(item, "audio");
             clip.colour = text(item, "colour");
-            clip.tags = text(item, "tags");
+            // Names (an export of version 1) become tags as at the first start (SPECIFICATION.md §14.1).
+            clip.tags = tagIdsFor(text(item, "tags"));
             bool endOk = false;
             clip.end = parseEndAction(text(item, "end"), &endOk);
             if (!endOk)
@@ -4746,21 +5092,44 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             ++catalogVersion_;
             listsChanged();
         }
-        // The tag list, when the export has one that reads.
+        // The tag list, when the export has one that reads: its names first in its order (a tag of that name keeps its
+        // id), then the tags only clips have. The colours by name.
         if (auto const* tags = doc.get("tags"); tags != nullptr)
         {
             std::vector<std::string> list;
             std::string ignored;
             if (readTagList(*tags, list, ignored))
             {
-                catalog_.setState(kTagListKey, tagListJson(list));
+                auto const before = storedTags();
+                std::vector<Tag> after;
+                for (auto const& name : list)
+                {
+                    auto const it = std::find_if(before.begin(), before.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+                    after.push_back(it != before.end() ? Tag{it->id, name, it->colour} : Tag{newTagId(before), name, {}});
+                }
+                for (auto const& tag : before)
+                {
+                    if (std::none_of(after.begin(), after.end(), [&](Tag const& t) { return t.id == tag.id; }))
+                    {
+                        after.push_back(tag);
+                    }
+                }
+                storeTags(after);
             }
         }
         if (auto const* colours = doc.get("tag_colours"); colours != nullptr)
         {
-            catalog_.setState(kTagColoursKey, tagColoursJson(readTagColours(*colours)));
+            auto const read = readTagColours(*colours);
+            auto tags = storedTags();
+            for (auto& tag : tags)
+            {
+                tag.colour = colourOf(read, tag.name);
+            }
+            storeTags(tags);
         }
         continueSerial();
+        // An import replaces the state (SPECIFICATION.md §14.12): a new epoch, every sync connection closed (4006).
+        resetSync();
         result.ok = true;
         return result;
     }
@@ -6314,7 +6683,7 @@ bool Engine::runRender(RenderJob& job, std::string& error)
     result.motion = "repeat";
     result.audio = "mute";
     result.library = true;
-    result.tags = "rendered," + job.engine;
+    result.tags = tagIdsFor("rendered, " + job.engine);
     result.end = EndAction::Freeze;
     // Stored frames 1 / speed per real frame: plays as it happened at 100 %, every rendered frame at the render speed.
     result.timeScale = job.speed;

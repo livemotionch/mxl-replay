@@ -708,6 +708,23 @@ struct HttpServer::Impl
                     {
                         drop.push_back(job.fd);
                     }
+                    else if (response.upgrade)
+                    {
+                        std::string leftover;
+                        {
+                            std::lock_guard lock{connMu};
+                            for (auto& conn : conns)
+                            {
+                                if (conn.fd == job.fd)
+                                {
+                                    leftover = std::move(conn.buffer);
+                                    conn.buffer.clear();
+                                }
+                            }
+                        }
+                        handedOff.push_back(job.fd);
+                        response.upgrade(job.fd, std::move(leftover));
+                    }
                     else
                     {
                         upgraded.push_back(job.fd);

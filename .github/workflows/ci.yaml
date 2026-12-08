@@ -127,6 +127,11 @@ jobs:
           chmod +x tests/integration/upload.sh
           tests/integration/upload.sh build/mxl-replay
 
+      - name: Integration (instance sync)
+        run: |
+          chmod +x tests/integration/sync.sh
+          tests/integration/sync.sh build/mxl-replay
+
       - name: Integration (render worker)
         run: |
           chmod +x tests/integration/worker.sh

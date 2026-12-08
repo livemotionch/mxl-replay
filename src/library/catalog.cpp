@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -74,7 +75,7 @@ void Catalog::open(std::string const& path)
                                 {"aux_release_ms", "INTEGER NOT NULL DEFAULT 500"}});
     addColumns("playlist_entries", {{"transition", "TEXT NOT NULL DEFAULT 'cut'"}, {"transition_frames", "INTEGER NOT NULL DEFAULT 0"},
                                        {"audio_frames", "INTEGER NOT NULL DEFAULT -1"}, {"own_audio", "INTEGER NOT NULL DEFAULT 1"},
-                                       {"skip", "INTEGER NOT NULL DEFAULT 0"}});
+                                       {"skip", "INTEGER NOT NULL DEFAULT 0"}, {"entry_id", "TEXT NOT NULL DEFAULT ''"}});
     // post_roll (1.8.7-lm.13): ON for every clip from before too, as for a new one.
     addColumns("clips", {{"time_scale", "REAL NOT NULL DEFAULT 1"}, {"render_state", "TEXT NOT NULL DEFAULT ''"}, {"post_roll", "INTEGER NOT NULL DEFAULT 1"}});
     // Once (user_version 1, 1.8.7-lm.4): a clip made on a channel copied the channel's modes, an upload was
@@ -95,6 +96,90 @@ void Catalog::open(std::string const& path)
         exec(db_, "UPDATE clips SET motion='', audio='' WHERE id NOT LIKE 'render-clip-%' AND COALESCE(tags,'') NOT LIKE 'rendered,%';"
                   "PRAGMA user_version=1;");
     }
+    // Entry ids (1.8.7-lm.15, SPECIFICATION.md §14.1): the entry counter continues past every id stored, and every
+    // stored entry without one gets one, playlist by playlist in the order the playlists were made, each in its order.
+    std::uint64_t highest = 0;
+    std::vector<sqlite3_int64> missing;
+    {
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3_prepare_v2(db_,
+            "SELECT e.rowid, COALESCE(e.entry_id,'') FROM playlist_entries e LEFT JOIN playlists p ON p.id = e.playlist "
+            "ORDER BY p.rowid, e.position",
+            -1, &stmt, nullptr);
+        while (sqlite3_step(stmt) == SQLITE_ROW)
+        {
+            auto const* text = sqlite3_column_text(stmt, 1);
+            std::string const id = text != nullptr ? reinterpret_cast<char const*>(text) : "";
+            if (id.empty())
+            {
+                missing.push_back(sqlite3_column_int64(stmt, 0));
+            }
+            else if (id.rfind("e-", 0) == 0 && id.size() > 2 && id.find_first_not_of("0123456789", 2) == std::string::npos)
+            {
+                highest = std::max<std::uint64_t>(highest, std::strtoull(id.c_str() + 2, nullptr, 10));
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    auto const stored = state("entry_serial");
+    if (stored.empty() || std::strtoull(stored.c_str(), nullptr, 10) <= highest)
+    {
+        setState("entry_serial", std::to_string(std::max<std::uint64_t>(highest + 1, stored.empty() ? 1 : std::strtoull(stored.c_str(), nullptr, 10))));
+    }
+    if (!missing.empty())
+    {
+        exec(db_, "BEGIN;");
+        sqlite3_stmt* stmt = nullptr;
+        sqlite3_prepare_v2(db_, "UPDATE playlist_entries SET entry_id=? WHERE rowid=?", -1, &stmt, nullptr);
+        for (auto const rowid : missing)
+        {
+            auto const id = nextEntryId();
+            sqlite3_reset(stmt);
+            sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(stmt, 2, rowid);
+            sqlite3_step(stmt);
+        }
+        sqlite3_finalize(stmt);
+        exec(db_, "COMMIT;");
+    }
+}
+
+std::uint64_t Catalog::version(Part part) const
+{
+    std::lock_guard lock{versionMu_};
+    return versions_[static_cast<int>(part)];
+}
+
+std::uint64_t Catalog::stateVersion(std::string const& key) const
+{
+    std::lock_guard lock{versionMu_};
+    auto const it = stateVersions_.find(key);
+    return it == stateVersions_.end() ? 0 : it->second;
+}
+
+void Catalog::bump(Part part)
+{
+    std::lock_guard lock{versionMu_};
+    ++versions_[static_cast<int>(part)];
+}
+
+std::uint64_t Catalog::takeSerial(std::string const& key, std::uint64_t atLeast)
+{
+    auto const text = state(key);
+    std::uint64_t value = text.empty() ? 1 : std::strtoull(text.c_str(), nullptr, 10);
+    value = std::max<std::uint64_t>({value, atLeast, 1});
+    setState(key, std::to_string(value + 1));
+    return value;
+}
+
+std::string Catalog::nextEntryId()
+{
+    return "e-" + std::to_string(takeSerial("entry_serial", 1));
+}
+
+std::string Catalog::nextTagId(std::uint64_t atLeast)
+{
+    return "tag-" + std::to_string(takeSerial("tag_serial", atLeast));
 }
 
 void Catalog::close()
@@ -135,6 +220,7 @@ void Catalog::upsertClip(ClipRef const& clip)
     sqlite3_bind_int(stmt, 16, clip.postRoll ? 1 : 0);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Clips);
 }
 
 void Catalog::deleteClip(std::string const& id)
@@ -144,6 +230,7 @@ void Catalog::deleteClip(std::string const& id)
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Clips);
 }
 
 namespace
@@ -189,6 +276,7 @@ void Catalog::setRenderState(std::string const& id, std::string const& state)
     sqlite3_bind_text(stmt, 2, id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Clips);
 }
 
 std::vector<ClipRef> Catalog::removeUnfinishedRenders()
@@ -208,11 +296,11 @@ std::vector<ClipRef> Catalog::removeUnfinishedRenders()
     return removed;
 }
 
-std::vector<ClipRef> Catalog::clips() const
+std::vector<ClipRef> Catalog::clips(bool madeOrder) const
 {
     std::vector<ClipRef> out;
     sqlite3_stmt* stmt = nullptr;
-    sqlite3_prepare_v2(db_, (std::string(kClipColumns) + " ORDER BY name").c_str(), -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_, (std::string(kClipColumns) + (madeOrder ? " ORDER BY rowid" : " ORDER BY name")).c_str(), -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         out.push_back(readClip(stmt));
@@ -260,8 +348,13 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
     sqlite3_bind_text(stmt, 1, playlist.id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
-    sqlite3_prepare_v2(db_, "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)", -1, &stmt, nullptr);
+    std::vector<std::string> ids;
+    for (auto const& entry : playlist.entries)
+    {
+        ids.push_back(entry.id.empty() ? nextEntryId() : entry.id);
+    }
+    sqlite3_prepare_v2(db_, "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip,entry_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", -1, &stmt, nullptr);
     for (std::size_t i = 0; i < playlist.entries.size(); ++i)
     {
         auto const& entry = playlist.entries[i];
@@ -278,9 +371,11 @@ void Catalog::upsertPlaylist(Playlist const& playlist)
         sqlite3_bind_int(stmt, 9, entry.audioFrames);
         sqlite3_bind_int(stmt, 10, entry.ownAudio ? 1 : 0);
         sqlite3_bind_int(stmt, 11, entry.skip ? 1 : 0);
+        sqlite3_bind_text(stmt, 12, ids[i].c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_step(stmt);
     }
     sqlite3_finalize(stmt);
+    bump(Part::Playlists);
 }
 
 void Catalog::deletePlaylist(std::string const& id)
@@ -294,13 +389,17 @@ void Catalog::deletePlaylist(std::string const& id)
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Playlists);
 }
 
-std::vector<Catalog::Playlist> Catalog::playlists() const
+std::vector<Catalog::Playlist> Catalog::playlists(bool madeOrder) const
 {
     std::vector<Playlist> out;
     sqlite3_stmt* stmt = nullptr;
-    sqlite3_prepare_v2(db_, "SELECT id,name,loop,aux_source,aux_level_db,aux_loop,aux_fade_frames,aux_duck_db,aux_attack_ms,aux_release_ms FROM playlists ORDER BY name", -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_,
+        madeOrder ? "SELECT id,name,loop,aux_source,aux_level_db,aux_loop,aux_fade_frames,aux_duck_db,aux_attack_ms,aux_release_ms FROM playlists ORDER BY rowid"
+                  : "SELECT id,name,loop,aux_source,aux_level_db,aux_loop,aux_fade_frames,aux_duck_db,aux_attack_ms,aux_release_ms FROM playlists ORDER BY name",
+        -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         Playlist playlist;
@@ -318,7 +417,7 @@ std::vector<Catalog::Playlist> Catalog::playlists() const
         out.push_back(std::move(playlist));
     }
     sqlite3_finalize(stmt);
-    sqlite3_prepare_v2(db_, "SELECT playlist,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip FROM playlist_entries ORDER BY position", -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_, "SELECT playlist,clip_id,speed,end_action,auto_advance,transition,transition_frames,audio_frames,own_audio,skip,entry_id FROM playlist_entries ORDER BY position", -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         std::string const id = reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0));
@@ -333,6 +432,8 @@ std::vector<Catalog::Playlist> Catalog::playlists() const
         entry.audioFrames = sqlite3_column_int(stmt, 7);
         entry.ownAudio = sqlite3_column_int(stmt, 8) != 0;
         entry.skip = sqlite3_column_int(stmt, 9) != 0;
+        auto const* entryId = sqlite3_column_text(stmt, 10);
+        entry.id = entryId != nullptr ? reinterpret_cast<char const*>(entryId) : "";
         for (auto& playlist : out)
         {
             if (playlist.id == id)
@@ -357,6 +458,7 @@ void Catalog::upsertAudioItem(AudioItem const& item)
     sqlite3_bind_int64(stmt, 4, static_cast<sqlite3_int64>(item.createdNs));
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Audio);
 }
 
 void Catalog::deleteAudioItem(std::string const& id)
@@ -366,13 +468,15 @@ void Catalog::deleteAudioItem(std::string const& id)
     sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    bump(Part::Audio);
 }
 
-std::vector<Catalog::AudioItem> Catalog::audioItems() const
+std::vector<Catalog::AudioItem> Catalog::audioItems(bool madeOrder) const
 {
     std::vector<AudioItem> out;
     sqlite3_stmt* stmt = nullptr;
-    sqlite3_prepare_v2(db_, "SELECT id,name,samples,created_ns FROM audio_items ORDER BY name", -1, &stmt, nullptr);
+    sqlite3_prepare_v2(db_, madeOrder ? "SELECT id,name,samples,created_ns FROM audio_items ORDER BY rowid" : "SELECT id,name,samples,created_ns FROM audio_items ORDER BY name",
+        -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW)
     {
         AudioItem item;
@@ -407,6 +511,9 @@ void Catalog::setState(std::string const& key, std::string const& value)
     sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_step(stmt);
     sqlite3_finalize(stmt);
+    std::lock_guard lock{versionMu_};
+    ++versions_[static_cast<int>(Part::State)];
+    ++stateVersions_[key];
 }
 
 std::string Catalog::state(std::string const& key) const

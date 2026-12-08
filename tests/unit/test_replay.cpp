@@ -1528,7 +1528,8 @@ TEST_CASE("api edits clips and playlists and serves previews")
     auto clip = engine->clip(id);
     CHECK(clip.name == "say \"hi\"\tnow");
     CHECK(clip.colour == "#123456");
-    CHECK(clip.tags == "goal");
+    // Tags are ids (1.8.7-lm.15): "goal" found the default list's "Goal".
+    CHECK(engine->tagNames(clip.tags) == "Goal");
     CHECK(clip.speed == doctest::Approx(0.5));
     CHECK(engine->statusJson().find("\"target_speed\":0.5") != std::string::npos);
     auto const list = call(*engine, "GET", "/api/v1/clips").body;
@@ -1650,7 +1651,8 @@ TEST_CASE("api edits clips and playlists and serves previews")
     REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"tags\":\"goal, Home\"}").status == 200);
     auto const used = call(*engine, "GET", "/api/v1/tags").body;
     CHECK(used.rfind("{\"tags\":[{\"name\":\"Goal\",\"clips\":", 0) == 0); // the most used first
-    CHECK(used.find("{\"name\":\"Home\",\"clips\":1,\"colour\":\"\"}") != std::string::npos); // on a clip, not on the list
+    // Made on the list by the clip edit (1.8.7-lm.15: every tag a clip has is on the list).
+    CHECK(used.find("{\"name\":\"Home\",\"clips\":1,\"colour\":\"\"}") != std::string::npos);
     CHECK(used.find("{\"name\":\"Penalty\",\"clips\":0,\"colour\":\"\"}") != std::string::npos);
     // A tag's colour (1.8.7-lm.14): #rrggbb, kept lower-case and by any case of the name; anything else 400.
     CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"goal\",\"colour\":\"#E5484D\"}}").status == 200);
@@ -1666,12 +1668,12 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(renamed.status == 200);
     // Every clip tagged "goal" (any case), this one and an earlier one of this test.
     CHECK_MESSAGE(renamed.body.find("\"renamed\":2}") != std::string::npos, renamed.body);
-    CHECK(engine->clip(id).tags == "Tor, Home");
-    CHECK(engine->tagList() == std::vector<std::string>{"Tor", "Save", "Penalty", "Card"});
+    CHECK(engine->tagNames(engine->clip(id).tags) == "Tor, Home");
+    CHECK(engine->tagList() == std::vector<std::string>{"Tor", "Save", "Penalty", "Home", "Card"});
     // The colour went with the name.
     CHECK(call(*engine, "GET", "/api/v1/tags").body.find("\"name\":\"Tor\",\"clips\":2,\"colour\":\"#e5484d\"") != std::string::npos);
     CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"rename\":{\"from\":\"Nope\",\"to\":\"X\"}}").status == 400);
-    CHECK(engine->exportConfigJson().find("\"tags\":[\"Tor\",\"Save\",\"Penalty\",\"Card\"],\"tag_colours\":{\"tor\":\"#e5484d\"}") != std::string::npos);
+    CHECK(engine->exportConfigJson().find("\"tags\":[\"Tor\",\"Save\",\"Penalty\",\"Home\",\"Card\"],\"tag_colours\":{\"tor\":\"#e5484d\"}") != std::string::npos);
     CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 200);
     CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 404);
 

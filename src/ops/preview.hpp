@@ -112,8 +112,9 @@ struct PreviewStatus
     std::vector<Stream> multiview;
 };
 
-// The "preview" object of /statusz.
-[[nodiscard]] std::string previewStatusJson(Config const& cfg, PreviewStatus const& status);
+// The "preview" object of /statusz; without `frames` the streams' frame counts are left out (the sync config's
+// `preview`, SPECIFICATION.md §14.4: they change every frame).
+[[nodiscard]] std::string previewStatusJson(Config const& cfg, PreviewStatus const& status, bool frames = true);
 // GET /api/v1/preview/map: the mode, the canvas, where the page plays it, and every tile.
 [[nodiscard]] std::string previewMapJson(Config const& cfg);
 // One query parameter of a widget (SPECIFICATION.md §8.7): `channel` (1..REPLAY_CHANNELS), a `boolean`

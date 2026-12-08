@@ -22,6 +22,8 @@
 #include "playout/transition.hpp"
 #include "media/audio.hpp"
 #include "record/ring.hpp"
+#include "sync/hub.hpp"
+#include "sync/store.hpp"
 #include "tally/state.hpp"
 #include "tally/tsl.hpp"
 
@@ -248,7 +250,7 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> multiviewPreviewJpeg(int op) const;
 
     // Empty id and a message in error when protection would exceed the cap. An empty colour
-    // keeps the camera's colour. `angles` (cameras): one clip per camera in one group, as `allAngles` (which wins).
+    // keeps the camera's colour. `tags`: tag ids, comma-separated (tagIdsFor makes them from names). `angles` (cameras): one clip per camera in one group, as `allAngles` (which wins).
     // `postRoll`: the clips' post-roll flag (ON by default).
     std::string createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour = {},
         std::string const& tags = {}, std::vector<int> const& angles = {}, bool postRoll = true);
@@ -260,7 +262,20 @@ public:
     // A new clip with the clip's fields (not its group), named `name` or "<name> (copy)", protecting the same range.
     // Empty when the id is unknown.
     std::string copyClip(std::string const& id, std::string const& name = {});
-    // The shared tag list (docs/concepts/clip-tags.md), kept in the catalog; the default list until one is stored.
+    // The shared tag list (docs/concepts/clip-tags.md), kept in the catalog: every tag has an id (1.8.7-lm.15,
+    // SPECIFICATION.md §14.1) and every tag a clip has is on it. A clip's `tags` are tag ids.
+    struct Tag
+    {
+        std::string id;
+        std::string name;
+        std::string colour; // "#rrggbb", or empty
+    };
+    [[nodiscard]] std::vector<Tag> tags() const;
+    // A comma list of names as tag ids (any case finds a tag; a name with none makes one at the list's end).
+    std::string tagIdsFor(std::string const& names);
+    // Tag ids as their names ("Goal, Home"; /api/v1 and the export).
+    [[nodiscard]] std::string tagNames(std::string const& ids) const;
+    // The list's names, in order.
     [[nodiscard]] std::vector<std::string> tagList() const;
     void setTagList(std::vector<std::string> const& tags);
     // Adds a tag to the list (nothing when it is there, any case). False with `error` when it is not a tag.
@@ -426,6 +441,54 @@ public:
     ImportResult importConfigJson(std::string const& body);
 
     [[nodiscard]] std::string statusJson() const;
+
+    // Instance sync (SPECIFICATION.md §14; the stack's docs/ui-and-widgets.md §4.4). The collections, in their order.
+    enum SyncCollection : int
+    {
+        kSyncConfig,
+        kSyncChannels,
+        kSyncCameras,
+        kSyncOperators,
+        kSyncClips,
+        kSyncPlaylists,
+        kSyncTags,
+        kSyncMarks,
+        kSyncAudio,
+    };
+    [[nodiscard]] sync::Store& syncStore() { return *syncStore_; }
+    // The hub of /api/v2/sync; started by startSync() (main; tests that use it).
+    [[nodiscard]] sync::Hub& syncHub() { return *syncHub_; }
+    void startSync();
+    void stopSync();
+    // The answer of a write: the epoch and the rev of its batch (or the newest rev when it changed nothing).
+    struct Written
+    {
+        std::string epoch;
+        std::uint64_t rev = 0;
+    };
+    // Commits everything that changed since the last batch as one batch, under the engine lock: the catalog
+    // collections that changed, and channels, cameras, operators and the config compared field by field.
+    Written commitSync();
+    // A write as one batch (SPECIFICATION.md §14.2): `write` runs under the engine lock and what it changed is committed
+    // before the lock is let go, so its answer's rev covers all of it. The v2 commands wrap themselves in this.
+    template <typename F>
+    auto syncWrite(F&& write) -> std::pair<decltype(write()), Written>
+    {
+        std::lock_guard lock{mutex_};
+        auto result = write();
+        return {std::move(result), commitSync()};
+    }
+    // The channel changed course (SPECIFICATION.md §14.6): its `channels` row and the `picks` rows of the operators
+    // following it go out of turn. Lock held or not.
+    void courseChanged(int channel);
+    // The rows of every motion stream now, after committing the engine's own changes (the hub's capture).
+    sync::Capture syncCapture();
+    [[nodiscard]] std::vector<sync::Stream> syncStreams() const;
+    // GET /api/v2/state: the collections in `collections`, the streams in `motion` (by index), at one rev.
+    [[nodiscard]] std::string syncStateJson(sync::Mask collections, std::vector<bool> const& motion);
+    // Tests: every collection read again now (not compared with anything), as a snapshot's "state" at rev 1. Equal to
+    // the committed state but the revs once everything is committed: no change went past a batch.
+    [[nodiscard]] std::string syncFreshStateJson();
     // UI previews, made on request (nothing is spent while no UI asks) and kept a little while
     // for other UIs: the channel's last output grain, 640 pixels wide (150 ms); the camera's
     // newest recorded frame (1 s) and a clip's IN frame (until IN changes), decoded at 1/2–1/8
@@ -466,6 +529,29 @@ public:
     void setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer);
 
 private:
+    // The tag list (lock held).
+    [[nodiscard]] std::vector<Tag> storedTags() const;
+    void storeTags(std::vector<Tag> const& tags);
+    // A new tag id past every one of `tags` and every one used before.
+    std::string newTagId(std::vector<Tag> const& tags);
+    // The first start of 1.8.7-lm.15: names become tags (SPECIFICATION.md §14.1).
+    void migrateTags();
+    // Sync (lock held): the collections now, the ones whose catalog part changed since the last commit (all: every one).
+    std::vector<sync::CollectionState> syncState(bool all);
+    std::vector<sync::Entity> syncChannels();
+    std::vector<sync::Entity> syncCameras() const;
+    std::vector<sync::Entity> syncOperators() const;
+    sync::Entity syncConfig();
+    std::vector<sync::Entity> syncClips() const;
+    std::vector<sync::Entity> syncPlaylists() const;
+    std::vector<sync::Entity> syncTags() const;
+    std::vector<sync::Entity> syncMarks() const;
+    std::vector<sync::Entity> syncAudio() const;
+    std::vector<std::vector<sync::Row>> syncRows();
+    // A new epoch at rev 1 with the state as it is (start, an import); lock held.
+    void resetSync();
+    // Makes the store, the hub and its source (constructor).
+    void initSync();
     // A rising red on `channel` (engine lock held): plays its Cued or Paused shot when CH<n>_PLAY_ON_TALLY is set and
     // it is not live; counts tally_plays_total{channel,path} and logs `key`=`value`. True when it played.
     bool playOnTally(int channel, char const* path, char const* key, std::string const& value);
@@ -878,6 +964,18 @@ private:
     // Bumped by every change of the lists a client shows (listsChanged()); in the status as lists_version.
     std::atomic<std::uint64_t> listsVersion_{0};
     std::string libraryDir_;
+    // Instance sync: the committed state and its ring, the hub, the catalog versions last committed, the channels
+    // that changed course since the last capture (with mutex_), and the config's slow fields (render engines, read at
+    // most once a second).
+    std::unique_ptr<sync::Store> syncStore_;
+    std::unique_ptr<sync::Source> syncSource_;
+    std::unique_ptr<sync::Hub> syncHub_;
+    std::array<std::uint64_t, 5> syncVersions_{};
+    std::vector<bool> courseChanged_;
+    std::string syncEngines_;
+    std::chrono::steady_clock::time_point syncEnginesAt_{};
+    std::vector<std::vector<sync::Row>> syncSlowRows_;
+    std::chrono::steady_clock::time_point syncSlowAt_{};
     PreviewMosaic* mosaic_ = nullptr;
     std::uint64_t mosaicStep_ = 1;
     std::function<PreviewStatus()> previewStatus_;

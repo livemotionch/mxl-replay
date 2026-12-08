@@ -91,6 +91,10 @@ add_library(replay-core STATIC
     src/tally/state.cpp
     src/library/catalog.cpp
     src/library/tags.cpp
+    src/sync/store.cpp
+    src/sync/websocket.cpp
+    src/sync/hub.cpp
+    src/app/sync.cpp
     src/config/config.cpp
     src/control/operators.cpp
     src/domain/scan.cpp
@@ -217,6 +221,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_workerclient.cpp
         tests/unit/test_remoteexport.cpp
         tests/unit/test_rife_worker.cpp
+        tests/unit/test_sync.cpp
         src/worker/worker.cpp
         src/worker/exportjob.cpp
     )

@@ -166,6 +166,15 @@ HttpResponse error(int status, std::string const& message)
     return json(status, "{\"error\":\"" + jsonEscape(message) + "\"}");
 }
 
+// An /api/v2 error (SPECIFICATION.md §14.8): {"error":{"code","message"},"epoch","rev"}.
+HttpResponse v2Error(Engine& engine, int status, std::string const& code, std::string const& message)
+{
+    auto& store = engine.syncStore();
+    std::lock_guard lock{store.mutex()};
+    return json(status, "{\"error\":{\"code\":\"" + jsonEscape(code) + "\",\"message\":\"" + jsonEscape(message) + "\"},\"epoch\":\"" + store.epochLocked() +
+                            "\",\"rev\":" + std::to_string(store.revLocked()) + "}");
+}
+
 // A required field that is absent or of the wrong type.
 HttpResponse missing(Fields const& fields, std::string const& key)
 {
@@ -191,13 +200,15 @@ std::string timecode(Config const& cfg, std::uint64_t ns)
     return formatTimecode(ns, cfg.format.rateNum, cfg.format.rateDen);
 }
 
-std::string clipJson(ClipRef const& clip, Config const& cfg)
+// /api/v1 shows a clip's tags as names ("Goal, Home"), as before tag ids.
+std::string clipJson(ClipRef const& clip, Engine const& engine)
 {
+    auto const& cfg = engine.config();
     std::ostringstream out;
     out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
         << ",\"out_ns\":" << clip.outNs << ",\"in_tc\":\"" << timecode(cfg, clip.inNs) << "\",\"out_tc\":\"" << timecode(cfg, clip.outNs)
         << "\",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\"" << jsonEscape(clip.audio) << "\",\"colour\":\""
-        << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(clip.tags) << "\",\"end\":\"" << endActionName(clip.end)
+        << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(engine.tagNames(clip.tags)) << "\",\"end\":\"" << endActionName(clip.end)
         << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\",\"time_scale\":" << clip.timeScale
         << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << ",\"real_duration_ns\":" << static_cast<std::uint64_t>(static_cast<double>(clip.outNs - clip.inNs) * clip.timeScale) << "}";
     return out.str();
@@ -214,32 +225,7 @@ std::string audioItemJson(Catalog::AudioItem const& item)
 // `entries`: the entry list, or only their count (the list of all playlists).
 std::string playlistJson(Catalog::Playlist const& playlist, std::vector<ClipRef> const& clips, bool entries, std::int64_t framePeriod)
 {
-    // Each entry plays its clip at the entry's speed; a transition into an auto-advanced entry overlaps the two.
-    double duration = 0;
-    for (std::size_t i = 0; i < playlist.entries.size(); ++i)
-    {
-        auto const& entry = playlist.entries[i];
-        for (auto const& clip : clips)
-        {
-            if (clip.id == entry.clipId && !entry.skip)
-            {
-                double const speed = std::fabs(entry.speed);
-                double const length = static_cast<double>(clip.outNs > clip.inNs ? clip.outNs - clip.inNs : 0) / (speed > 0.001 ? speed : 1.0);
-                double overlap = 0;
-                if (i > 0 && framePeriod > 0 && playlist.entries[i - 1].autoAdvance && playlist.entries[i - 1].end == EndAction::Next)
-                {
-                    // At most the entry's length less the default cut crossfade (as the engine clamps it).
-                    double const planned = static_cast<double>(transitionPlan(entry).length()) * static_cast<double>(framePeriod);
-                    if (planned > 0)
-                    {
-                        double const fp = static_cast<double>(framePeriod);
-                        overlap = std::min(planned, std::max(fp, length - kDefaultCutAudioFrames * fp));
-                    }
-                }
-                duration += length - overlap;
-            }
-        }
-    }
+    auto const duration = playlistDurationNs(playlist.entries, clips, framePeriod);
     std::ostringstream out;
     out << "{\"id\":\"" << jsonEscape(playlist.id) << "\",\"name\":\"" << jsonEscape(playlist.name) << "\",\"loop\":" << (playlist.loop ? "true" : "false")
         << ",\"entries\":";
@@ -259,13 +245,13 @@ std::string playlistJson(Catalog::Playlist const& playlist, std::vector<ClipRef>
         for (std::size_t i = 0; i < playlist.entries.size(); ++i)
         {
             auto const& entry = playlist.entries[i];
-            out << (i > 0 ? "," : "") << "{\"clip_id\":\"" << jsonEscape(entry.clipId) << "\",\"speed\":" << entry.speed << ",\"end\":\""
+            out << (i > 0 ? "," : "") << "{\"id\":\"" << jsonEscape(entry.id) << "\",\"clip_id\":\"" << jsonEscape(entry.clipId) << "\",\"speed\":" << entry.speed << ",\"end\":\""
                 << endActionName(entry.end) << "\",\"auto_advance\":" << (entry.autoAdvance ? "true" : "false") << ',' << entryTransitionJson(entry)
                 << '}';
         }
         out << "],\"aux\":" << auxJson(playlist.aux);
     }
-    out << ",\"duration_ns\":" << static_cast<std::uint64_t>(duration) << '}';
+    out << ",\"duration_ns\":" << duration << '}';
     return out.str();
 }
 
@@ -289,6 +275,8 @@ bool readEntries(Json const& body, std::vector<PlaylistEntry>& entries, std::str
                 return false;
             }
             fields.number("speed", entry.speed);
+            // The entry's id (1.8.7-lm.15): an entry of the playlist keeps it; absent, the entry with that clip keeps its.
+            fields.string("id", entry.id);
             std::string end;
             if (fields.string("end", end))
             {
@@ -683,7 +671,11 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
     }
     clip.camera = static_cast<int>(camera);
     fields.string("colour", clip.colour);
-    fields.string("tags", clip.tags);
+    // Names (any case finds a tag; a new name makes one): the clip keeps their ids.
+    if (std::string names; fields.string("tags", names))
+    {
+        clip.tags = engine.tagIdsFor(names);
+    }
     bool force = false; // a longer range at the protection cap
     fields.boolean("force", force);
     fields.boolean("post_roll", clip.postRoll);
@@ -739,7 +731,7 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
     switch (engine.updateClip(clip, force))
     {
     case ClipEdit::Ok:
-        return json(200, clipJson(engine.clip(id), engine.config()));
+        return json(200, clipJson(engine.clip(id), engine));
     case ClipEdit::Unknown:
         return error(404, "unknown clip");
     case ClipEdit::NoFrame:
@@ -794,6 +786,94 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         metrics.set("storage_measured_bytes_per_second", {}, engine.storageBytesPerSecond());
         response.body = metrics.render();
         return response;
+    }
+    // Instance sync (SPECIFICATION.md §14.3): the WebSocket; a plain GET says which protocols it speaks.
+    if (path == "/api/v2/sync")
+    {
+        if (!method.empty() && method != "GET")
+        {
+            return error(405, "GET only");
+        }
+        auto const upgrade = request.headers.find("upgrade");
+        std::string value = upgrade == request.headers.end() ? std::string{} : upgrade->second;
+        std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (value != "websocket")
+        {
+            return json(426, "{\"proto\":[1]}");
+        }
+        if (!engine.syncHub().running())
+        {
+            return v2Error(engine, 503, "not_ready", "sync is not running");
+        }
+        HttpResponse response;
+        response.websocket = true;
+        response.upgrade = [&engine](int fd, std::string leftover) { engine.syncHub().attach(fd, std::move(leftover)); };
+        return response;
+    }
+    // The snapshot as a plain read (SPECIFICATION.md §14.7).
+    if (path == "/api/v2/state" && (method.empty() || method == "GET"))
+    {
+        auto& store = engine.syncStore();
+        sync::Mask mask = sync::kAll;
+        if (auto const c = queryValue(request.query, "c"); !c.empty())
+        {
+            mask = 0;
+            std::stringstream names(c);
+            std::string name;
+            while (std::getline(names, name, ','))
+            {
+                auto const index = store.collectionIndex(name);
+                if (index < 0)
+                {
+                    return v2Error(engine, 400, "bad_request", "unknown collection " + name);
+                }
+                mask |= sync::Mask{1} << index;
+            }
+        }
+        auto const streams = engine.syncStreams();
+        std::vector<bool> motion(streams.size(), false);
+        if (auto const m = queryValue(request.query, "motion"); !m.empty())
+        {
+            if (m == "1")
+            {
+                motion.assign(streams.size(), true);
+            }
+            else
+            {
+                std::stringstream names(m);
+                std::string name;
+                while (std::getline(names, name, ','))
+                {
+                    auto const it = std::find_if(streams.begin(), streams.end(), [&](sync::Stream const& s) { return s.name == name; });
+                    if (it == streams.end())
+                    {
+                        return v2Error(engine, 400, "bad_request", "unknown stream " + name);
+                    }
+                    motion[static_cast<std::size_t>(it - streams.begin())] = true;
+                }
+            }
+        }
+        return json(200, engine.syncStateJson(mask, motion));
+    }
+    if (path.rfind("/api/v2/state/", 0) == 0 && (method.empty() || method == "GET"))
+    {
+        auto const rest = path.substr(std::string("/api/v2/state/").size());
+        auto const slash = rest.find('/');
+        auto& store = engine.syncStore();
+        auto const collection = store.collectionIndex(rest.substr(0, slash));
+        if (slash == std::string::npos || collection < 0)
+        {
+            return v2Error(engine, 404, "not_found", "unknown collection");
+        }
+        engine.commitSync();
+        std::lock_guard lock{store.mutex()};
+        auto const entity = store.entityLocked(collection, rest.substr(slash + 1));
+        auto const head = "\"epoch\":\"" + store.epochLocked() + "\",\"rev\":" + std::to_string(store.revLocked());
+        if (entity.empty())
+        {
+            return json(404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such entity\"}," + head + "}");
+        }
+        return json(200, "{" + head + ",\"entity\":" + entity + "}");
     }
     if (path == "/api/v1/events" && method == "GET")
     {
@@ -1155,7 +1235,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         std::string out = "[";
         for (auto const& clip : engine.clips())
         {
-            out += (out.size() > 1 ? "," : "") + clipJson(clip, engine.config());
+            out += (out.size() > 1 ? "," : "") + clipJson(clip, engine);
         }
         return json(200, out + "]");
     }
@@ -1205,7 +1285,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             }
         }
         std::string problem;
-        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags, angles, postRoll);
+        auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags.empty() ? std::string{} : engine.tagIdsFor(tags), angles, postRoll);
         if (id.empty())
         {
             // 409 only for the protection cap: the caller may retry with force.
@@ -1220,7 +1300,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         if (action.empty() && method == "GET")
         {
             auto const clip = engine.clip(id);
-            return clip.id.empty() ? error(404, "unknown clip") : json(200, clipJson(clip, engine.config()));
+            return clip.id.empty() ? error(404, "unknown clip") : json(200, clipJson(clip, engine));
         }
         if (action.empty() && method == "PATCH")
         {
@@ -1249,7 +1329,7 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             {
                 return error(404, "unknown clip");
             }
-            return json(201, clipJson(engine.clip(copy), engine.config()));
+            return json(201, clipJson(engine.clip(copy), engine));
         }
         if (action == "consolidate" && method == "POST")
         {
@@ -1725,6 +1805,13 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
 HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml, std::string const& operatorHtml)
 {
     auto response = respond(engine, request, indexHtml, operatorHtml);
+    // Instance sync (SPECIFICATION.md §14.2): what a write changed is one batch, committed before its answer goes. An
+    // /api/v1 write runs its engine calls first and is committed here (the v2 commands commit under the engine lock,
+    // Engine::syncWrite).
+    if (request.method != "GET" && !request.method.empty() && engine.bufferReady())
+    {
+        engine.commitSync();
+    }
     // A change of the lists clients show: the status says so at once (lists_version), every client reads them again.
     if (request.method != "GET" && !request.method.empty() && response.status < 400)
     {

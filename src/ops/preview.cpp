@@ -195,8 +195,9 @@ std::string renderMediamtxConfig(Config const& cfg)
     return yml;
 }
 
-std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
+std::string previewStatusJson(Config const& cfg, PreviewStatus const& status, bool frames)
 {
+    auto const count = [&](std::uint64_t n) { return frames ? ",\"frames\":" + std::to_string(n) : std::string{}; };
     auto const plan = previewPlan(cfg);
     std::ostringstream out;
     out << "{\"mode\":" << quote(cfg.previewMode);
@@ -204,14 +205,14 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
     {
         out << ",\"publish\":" << quote(plan.ownMediamtx ? "own" : "shared") << ",\"publish_url\":" << quote(plan.publishBase)
             << ",\"path_prefix\":" << quote(cfg.previewPathPrefix) << ",\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state)
-            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << ",\"frames\":" << status.frames;
+            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << count(status.frames);
         if (plan.ownMediamtx)
         {
             out << ",\"mediamtx\":{\"running\":" << (status.mediamtxRunning ? "true" : "false") << ",\"restarts\":" << status.mediamtxRestarts << "}";
         }
         // The mosaic, then each operator's multiview.
         out << ",\"streams\":[{\"kind\":\"mosaic\",\"path\":" << quote(plan.path) << ",\"state\":" << quote(status.state)
-            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << ",\"frames\":" << status.frames << "}";
+            << ",\"error\":" << quote(status.error) << ",\"encoder\":" << quote(status.encoder) << count(status.frames) << "}";
         for (auto const& stream : plan.multiview)
         {
             PreviewStatus::Stream shown;
@@ -223,7 +224,7 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
                 }
             }
             out << ",{\"kind\":\"multiview\",\"operator\":" << stream.op << ",\"path\":" << quote(stream.path) << ",\"state\":" << quote(shown.state)
-                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames
+                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << count(shown.frames)
                 << ",\"width\":" << stream.width << ",\"height\":" << stream.height << "}";
         }
         for (auto const& mosaic : plan.operatorMosaics)
@@ -237,7 +238,7 @@ std::string previewStatusJson(Config const& cfg, PreviewStatus const& status)
                 }
             }
             out << ",{\"kind\":\"operator-mosaic\",\"operator\":" << mosaic.op << ",\"path\":" << quote(mosaic.path) << ",\"state\":" << quote(shown.state)
-                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << ",\"frames\":" << shown.frames << "}";
+                << ",\"error\":" << quote(shown.error) << ",\"encoder\":" << quote(shown.encoder) << count(shown.frames) << "}";
         }
         out << "]";
     }

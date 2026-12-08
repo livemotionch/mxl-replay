@@ -275,6 +275,8 @@ int main(int argc, char** argv)
             replay::logInfo("web_listen", {{"port", std::to_string(server.port())}});
         }
         engine.openBuffer();
+        // Instance sync (/api/v2/sync): the hub's thread commits the engine's own changes and ticks every 40 ms.
+        engine.startSync();
         engine.startRenderWorker();
         // The operators' mosaics refresh their synced tiles once the buffer is open.
         for (auto& stream : operatorMosaics)
@@ -564,6 +566,7 @@ int main(int argc, char** argv)
         engine.stopRenders();
         engine.stopExports();
         server.stop();
+        engine.stopSync();
         if (publisher)
         {
             publisher->stop();

@@ -31,6 +31,9 @@ struct HttpResponse
     // More header lines (the widget routes' CSP, CORS).
     std::vector<std::pair<std::string, std::string>> headers;
     bool websocket = false;
+    // With `websocket`: after the 101 the socket is handed over (taken out of the server, not closed) with the bytes
+    // that came after the request (the sync hub, SPECIFICATION.md §14.3). Unset: the server keeps it for broadcast().
+    std::function<void(int fd, std::string leftover)> upgrade;
     // A file sent as the body (a download): streamed from disk on a thread of its own, so a large one does not hold
     // the server; `body` is ignored. Content-Length is the file's size.
     std::string filePath;

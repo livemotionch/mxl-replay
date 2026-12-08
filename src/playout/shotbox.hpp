@@ -40,6 +40,8 @@ struct ClipRef
     std::string motion;
     std::string audio;
     std::string colour = "#f5c518";
+    // The clip's tags as tag ids, comma-separated, in the order they were added ("tag-3,tag-1"; 1.8.7-lm.15,
+    // SPECIFICATION.md §14.1). Every one is on the engine's tag list. Was a comma list of names.
     std::string tags;
     EndAction end = EndAction::Freeze;
     std::string groupId;
@@ -88,6 +90,9 @@ struct PlaylistEntry
     bool ownAudio = true;
     // Playback passes over the entry as over a deleted clip; cueing it on purpose still plays it.
     bool skip = false;
+    // "e-<n>", unique in the replay and never used again, kept by moves and edits (1.8.7-lm.15, SPECIFICATION.md
+    // §14.1). Empty for an entry not stored yet: the catalog gives it one. Last, so positional initialisers stay.
+    std::string id = {};
 };
 
 // A playlist's audio aux track (SPECIFICATION.md §5.4, 1.6.0): a clip's audio or an audio item, under the
