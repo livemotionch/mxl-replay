@@ -1359,7 +1359,11 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   case) is added at the end in the order the clips are stored; each clip's
   comma list becomes ids (a name twice on a clip: once); each colour kept by
   lower-case name goes to its tag. The list's order is each tag's `pos`
-  (0, 1, 2, …).
+  (0, 1, 2, …). The migration is one transaction: a start that fails or
+  stops half way leaves the names, and the next start migrates them. A tag
+  a clip had that is longer than 40 characters is kept as it is (a new tag
+  or a rename must be 1–40 characters: 400 otherwise; naming a tag that is
+  there finds it, whatever its length).
 - Channels, cameras and operators: their index (an integer). The config:
   `"replay"`. Clips, playlists, marks and audio items keep their ids.
 
@@ -1388,6 +1392,16 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   marks, audio) only when the catalog wrote to it since the last commit (it
   counts its writes per part), and the playlists also when the clips
   changed (`duration_ns`). A write that changes nothing makes no batch.
+  Incrementally: the catalog marks the ids it writes (clips, playlists,
+  audio items); a commit reads and encodes again only those (and the
+  playlists that hold a marked clip) and compares them with what was
+  committed; the tag and mark lists are read whole when written. A
+  transaction that rolls back marks everything. Every other entity keeps
+  its encoded form from its last change.
+- The engine's own changes and the motion rows are taken on a capture
+  thread of their own, which may wait for the engine lock (a long write);
+  the thread that writes to the sockets never does, so pings, empty
+  ticks, hellos and committed batches go on while it waits.
 - **Ops.** A new entity is a `put`; a changed one a `patch` of the
   top-level fields that changed, each whole (§4.4.4 of the stack's doc: no
   paths into fields). A playlist whose entries change sends `entries`
@@ -1395,7 +1409,8 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   the rev of its own last change, so clients redraw only that entry. A tag
   order change patches `pos` of every tag that moved, in one batch.
 - **The ring** keeps the batches of the last 10 s, at most 4096 batches and
-  at most 8 MiB of encoded ops; the oldest leave first. The newest batch
+  at most 8 MiB of encoded batches (each kept once, as its `change`
+  message); the oldest leave first. The newest batch
   stays (until it is 10 s old) however large it is.
 
 ### 14.3 The sync endpoint
@@ -1406,9 +1421,11 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
 - `hello`: `server` is `mxl-replay <version>`, `ring_ms` 10000, `idle_ms`
   500, `collections` in the order of §14.4, `motion` the streams of §14.5.
 - At most 32 sync connections; the next is closed with 4005. A WebSocket
-  ping goes out every 5 s; a connection that answered none of the last two,
-  or whose socket took no byte for 5 s while it had data to write, is
-  closed with 4003, so a vanished client frees its place within 10 s.
+  ping goes out every 5 s; a connection that has not answered a ping when
+  the next is due, or whose socket took no byte for 5 s while it had data
+  to write, is closed with 4003, so a vanished client frees its place
+  within 10 s. A client's pings are answered, one pong waiting at most (a
+  newer ping's replaces it).
 - **Answering `sub`.** Under the lock batches are committed with (every
   commit takes it inside the engine lock) the replay takes the snapshot, or
   the ring's batches after `since.rev`, at the newest rev R and attaches the
@@ -1678,7 +1695,13 @@ or nothing.
 - `picks` (operators, §8.9 and docs/plans/multiview.md §2): `pos_ns` the
   followed channel's position at its last grain (was `multiview.position_ns`),
   `frame_ns` and `offset_ns` the camera's frame there (null: none).
-- `stats` and `storage`: as the status had them, read once a second.
+- `stats` and `storage`: as the status had them, read on the 1/s tick they
+  go with (a tick of every row that replaces a pending one carries the
+  values read at their last tick).
+- A channel locked to the first (`lock`, not live) takes the first's
+  position at every grain: its `pos_rate` is the first's, its
+  `pos_min_ns`/`pos_max_ns` null, and its row ticks out of turn whenever
+  the first's does (and when the lock is set or cleared).
 - Ticks are taken on the sync thread every 40 ms (not on the grain grid);
   `tai_ns` is when. The 1/s streams go with every 25th tick.
 
@@ -2010,7 +2033,10 @@ for every client, in the command's batch.
   productions): names become tags as at the first start (§14.1), entries
   get new ids. Id counters continue past the highest id imported.
 - An import replaces the state: a new `epoch`, `rev` 1, and every sync
-  connection closed with 4006 once the answer is written. The answer is
+  connection closed with 4006 once the answer is written (at the latest
+  2 s after the new epoch); until then a connection of the epoch before
+  gets nothing of the new one. A connection that arrives after the import
+  follows the new epoch. The answer is
   `{epoch, rev, ok, restart_required}` with the new epoch.
 
 ### 14.13 Tests
