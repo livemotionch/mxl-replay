@@ -2533,3 +2533,66 @@ TEST_CASE("engine with the hub running: clients that subscribe, resubscribe and 
     engine.reset();
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("channels stream: the position and countdowns are advanced to the tick's stamp; extrapolating one tick to the next never steps back")
+{
+    auto const dir = syncDir("advance");
+    auto engine = syncEngine(dir, 600);
+    auto const clip = makeClip(*engine, 5, 595, "long", {}, false);
+    for (double const speed : {0.33, 0.5, 1.0, 1.5})
+    {
+        CAPTURE(speed);
+        REQUIRE(engine->cueShot(1, clip, {}, {}, false).ok());
+        // The playout thread: one grain per 20 ms on the TAI grid, as the output thread renders them.
+        std::atomic<bool> stop{false};
+        std::thread playout([&] {
+            auto const period = std::chrono::nanoseconds(20'000'000);
+            auto next = std::chrono::steady_clock::now();
+            auto tai = taiNowNs() / 20'000'000 * 20'000'000;
+            while (!stop.load())
+            {
+                (void)engine->render(1, tai);
+                tai += 20'000'000;
+                next += period;
+                std::this_thread::sleep_until(next);
+            }
+        });
+        REQUIRE(engine->setSpeedV2(1, speed, true).ok());
+        std::this_thread::sleep_for(300ms); // past the ramp
+        std::mt19937 random(static_cast<unsigned>(speed * 100));
+        std::optional<std::pair<std::uint64_t, Json>> last;
+        int checked = 0;
+        double worst = 0;
+        for (int i = 0; i < 25; ++i)
+        {
+            // Ticks every 40 ms with ±3 ms of jitter, not on the grain grid.
+            std::this_thread::sleep_for(std::chrono::microseconds(40000 + static_cast<int>(random() % 6001) - 3000));
+            auto const capture = engine->syncCapture(false);
+            auto const row = parsed(capture.rows[0][0].json);
+            auto const pos = static_cast<double>(jsonInt(row.items[1]).value_or(0));
+            auto const rate = jsonDouble(row.items[2]).value_or(0);
+            CHECK(rate == doctest::Approx(speed));
+            if (last)
+            {
+                auto const& [stamp, before] = *last;
+                // What a client shows at this stamp from the tick before: the tick's own position, to the nanosecond
+                // (a grain's position is linear in its time at a steady speed; rounding only).
+                auto const shown = static_cast<double>(jsonInt(before.items[1]).value_or(0)) +
+                                   jsonDouble(before.items[2]).value_or(0) * static_cast<double>(static_cast<std::int64_t>(capture.taiNs - stamp));
+                worst = std::max(worst, std::fabs(pos - shown));
+                CHECK_MESSAGE(pos >= shown - 1000, "stepped back by " << shown - pos << " ns");
+                CHECK(std::fabs(pos - shown) <= 1000);
+                // The countdown goes down with the time (left_rate −1).
+                CHECK(jsonInt(row.items[8]).value_or(0) <= jsonInt(before.items[8]).value_or(0));
+                ++checked;
+            }
+            last = {capture.taiNs, row};
+        }
+        stop.store(true);
+        playout.join();
+        MESSAGE("speed " << speed << ": " << checked << " ticks, largest difference " << worst << " ns");
+        CHECK(checked == 24);
+    }
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}

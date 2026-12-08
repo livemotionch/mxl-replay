@@ -608,7 +608,9 @@ private:
     std::vector<sync::Entity> syncTags() const;
     std::vector<sync::Entity> syncMarks() const;
     std::vector<sync::Entity> syncAudio() const;
-    std::vector<std::vector<sync::Row>> syncRows(bool slow);
+    // The rows of every stream at `stampNs` (the tick's tai_ns): a channel's position and countdowns advanced from its last
+    // grain to that time at their rates, within their bounds (SPECIFICATION.md §14.5).
+    std::vector<std::vector<sync::Row>> syncRows(bool slow, std::uint64_t stampNs);
     // A new epoch at rev 1 with the state as it is (start, an import); lock held.
     void resetSync();
     // Makes the store, the hub and its source (constructor).
@@ -721,6 +723,9 @@ private:
         // The position and camera of the last rendered grain (a mix: the incoming entry's), which the multiview follows.
         bool rendered = false;
         std::uint64_t renderedNs = 0;
+        // The output time (TAI) of the last grain rendered: the position, speeds and countdowns are those at it (sync
+        // ticks advance them to their own time, SPECIFICATION.md §14.5). 0: no grain yet.
+        std::uint64_t grainNs = 0;
         int renderedCamera = 1;
         std::uint64_t late = 0;
         // The stored pictures of the next grains, decoded ahead on a worker (SPECIFICATION.md §5.1, 1.8.5).

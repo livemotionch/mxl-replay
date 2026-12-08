@@ -1172,6 +1172,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         return rendered;
     }
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    runtime.grainNs = outputTaiNs;
     auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
     AudioMode const audioMode = audioOf(channel);
     auto const period = runtime.scheduler.framePeriodNs;

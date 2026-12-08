@@ -1709,6 +1709,16 @@ or nothing.
   the first's does (and when the lock is set or cleared).
 - Ticks are taken on the sync thread every 40 ms (not on the grain grid);
   `tai_ns` is when. The 1/s streams go with every 25th tick.
+- **The `channels` row is the channel at `tai_ns`**, not at its last grain:
+  `pos_ns` is the last output grain's position advanced by `pos_rate` × (the
+  tick's `tai_ns` − that grain's output time), within `pos_min_ns` and
+  `pos_max_ns`, and `clip_left_ns`, `list_left_ns` the same with
+  `left_rate` (not below 0). So a client that extrapolates from
+  (`tai_ns`, `pos_ns`, `pos_rate`) shows at the next tick's `tai_ns` that
+  tick's `pos_ns` (to the nanosecond at a steady speed), whatever the tick's
+  phase against the grains. A last grain more than 100 ms from `tai_ns` (a
+  playout that stalled, or none yet) is not advanced. The other streams'
+  values are as read.
 
 About 400 bytes a tick for 2 channels, 2 cameras, their meters and one
 operator: some 10 KB/s per client.

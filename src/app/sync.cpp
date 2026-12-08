@@ -658,8 +658,10 @@ void Engine::courseChanged(int channel)
     }
 }
 
-std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow)
+std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow, std::uint64_t stampNs)
 {
+    // A grain's values are advanced to the stamp only when it is at most this far from it.
+    constexpr std::int64_t kAdvanceMaxNs = 100'000'000;
     std::vector<std::vector<sync::Row>> rows(6);
     auto const nsOrNull = [](std::int64_t ns) { return ns < 0 ? std::string("null") : std::to_string(ns); };
     double firstRate = 1;
@@ -698,10 +700,36 @@ std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow)
             minNs = std::to_string(channel.inNs);
         }
         bool const counting = onClip && moving && channel.hasOut && scheduler.targetSpeed > 0 && clipLeft > 0;
+        // The values are those of the last grain, at its output time; the row is stamped with the tick's time. Advanced
+        // to it, so a client extrapolating from (tai_ns, pos_ns, pos_rate) shows what the output shows (§14.5).
+        // Only from a grain within kAdvanceMaxNs of the stamp: a playout that stalled (or none) is not extrapolated.
+        std::int64_t dt = channel.grainNs == 0 || stampNs == 0 ? 0 : static_cast<std::int64_t>(stampNs) - static_cast<std::int64_t>(channel.grainNs);
+        if (dt > kAdvanceMaxNs || dt < -kAdvanceMaxNs)
+        {
+            dt = 0;
+        }
+        std::int64_t position = scheduler.positionNs + static_cast<std::int64_t>(std::llround(rate * static_cast<double>(dt)));
+        if (maxNs != "null")
+        {
+            position = std::min<std::int64_t>(position, static_cast<std::int64_t>(channel.outNs));
+        }
+        if (minNs != "null")
+        {
+            position = std::max<std::int64_t>(position, static_cast<std::int64_t>(channel.inNs));
+        }
+        if (counting)
+        {
+            clipLeft = std::max<std::int64_t>(0, clipLeft - dt);
+        }
+        std::int64_t listLeftNow = listLeft;
+        if (counting && listLeftNow >= 0)
+        {
+            listLeftNow = std::max<std::int64_t>(0, listLeftNow - dt);
+        }
         bool const aux = !channel.auxPlaylist.empty() && channel.auxRun > 0 && !channel.aux.source.empty();
-        std::string row = "[" + std::to_string(index) + "," + std::to_string(scheduler.positionNs) + "," + num(rate) + "," + minNs + "," + maxNs + "," +
+        std::string row = "[" + std::to_string(index) + "," + std::to_string(position) + "," + num(rate) + "," + minNs + "," + maxNs + "," +
                           num(scheduler.speed) + "," + num(scheduler.targetSpeed) + "," + str(channel.timecode) + "," + nsOrNull(clipLeft) + "," +
-                          nsOrNull(listLeft) + "," + (counting ? "-1" : "0") + "," + (channel.mix.active ? std::to_string(channel.mix.done) : "null") + ",";
+                          nsOrNull(listLeftNow) + "," + (counting ? "-1" : "0") + "," + (channel.mix.active ? std::to_string(channel.mix.done) : "null") + ",";
         if (aux)
         {
             row += std::to_string(channel.auxPosition * 1000000000 / 48000) + "," + num(std::round(channel.auxGainDb * 10) / 10) + "," +
@@ -794,7 +822,7 @@ sync::Capture Engine::syncCapture(bool slow)
     syncStore_->commit(syncState());
     capture.rev = syncStore_->rev();
     capture.taiNs = taiNowNs();
-    capture.rows = syncRows(slow);
+    capture.rows = syncRows(slow, capture.taiNs);
     // The channels locked to the first change course with it.
     if (!courseChanged_.empty() && courseChanged_[0])
     {
@@ -841,12 +869,13 @@ std::string Engine::syncStateJson(sync::Mask collections, std::vector<bool> cons
         syncStore_->commit(syncState());
     }
     auto const snapshot = syncStore_->snapshot(collections);
-    std::string out = "{\"proto\":1,\"epoch\":" + str(snapshot.epoch) + ",\"rev\":" + std::to_string(snapshot.rev) + ",\"tai_ns\":" + std::to_string(taiNowNs()) +
+    auto const stamp = taiNowNs();
+    std::string out = "{\"proto\":1,\"epoch\":" + str(snapshot.epoch) + ",\"rev\":" + std::to_string(snapshot.rev) + ",\"tai_ns\":" + std::to_string(stamp) +
                       ",\"state\":" + syncStore_->stateJson(snapshot, collections);
     if (std::any_of(motion.begin(), motion.end(), [](bool b) { return b; }))
     {
         sync::Capture capture;
-        capture.rows = bufferReady_ ? syncRows(true) : std::vector<std::vector<sync::Row>>(6);
+        capture.rows = bufferReady_ ? syncRows(true, stamp) : std::vector<std::vector<sync::Row>>(6);
         out += ",\"motion\":" + sync::Hub::motionJson(syncStreams(), capture, motion);
     }
     return out + "}";
