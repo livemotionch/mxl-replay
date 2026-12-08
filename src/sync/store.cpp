@@ -162,6 +162,7 @@ std::shared_ptr<Batch const> Store::commit(std::vector<CollectionState> const& s
         auto made = std::make_shared<Batch>();
         made->rev = rev;
         made->at = now;
+        std::vector<std::pair<int, std::string>> ops;
         auto const head = [&](int c, std::string const& id, bool numeric, char const* op) {
             return "{\"c\":\"" + jsonEscape(names_[static_cast<std::size_t>(c)]) + "\",\"id\":" + idJson(id, numeric) + ",\"op\":\"" + op +
                    "\",\"rev\":" + std::to_string(rev);
@@ -176,6 +177,20 @@ std::shared_ptr<Batch const> Store::commit(std::vector<CollectionState> const& s
             auto& coll = colls_[static_cast<std::size_t>(c)];
             std::vector<std::string> present;
             present.reserve(collection.entities.size());
+            if (collection.partial)
+            {
+                // Only these: the given ones compared, the removed ones deleted when they are there.
+                for (auto const& id : collection.removed)
+                {
+                    auto const it = coll.entities.find(id);
+                    if (it != coll.entities.end() &&
+                        std::none_of(collection.entities.begin(), collection.entities.end(), [&](Entity const& e) { return e.id == id; }))
+                    {
+                        ops.push_back({c, head(c, id, it->second.numeric, "del") + "}"});
+                        coll.entities.erase(it);
+                    }
+                }
+            }
             for (auto const& entity : collection.entities)
             {
                 present.push_back(entity.id);
@@ -187,7 +202,7 @@ std::shared_ptr<Batch const> Store::commit(std::vector<CollectionState> const& s
                     stored.seq = ++seq_;
                     fill(stored, entity, rev, nullptr);
                     stored.json = encode(entity.id, stored);
-                    made->ops.push_back({c, head(c, entity.id, entity.numeric, "put") + ",\"v\":" + *stored.json + "}"});
+                    ops.push_back({c, head(c, entity.id, entity.numeric, "put") + ",\"v\":" + *stored.json + "}"});
                     coll.entities.emplace(entity.id, std::move(stored));
                     continue;
                 }
@@ -217,13 +232,17 @@ std::shared_ptr<Batch const> Store::commit(std::vector<CollectionState> const& s
                 next.json = encode(entity.id, next);
                 if (sameShape)
                 {
-                    made->ops.push_back({c, head(c, entity.id, entity.numeric, "patch") + ",\"set\":{" + set + "}}"});
+                    ops.push_back({c, head(c, entity.id, entity.numeric, "patch") + ",\"set\":{" + set + "}}"});
                 }
                 else
                 {
-                    made->ops.push_back({c, head(c, entity.id, entity.numeric, "put") + ",\"v\":" + *next.json + "}"});
+                    ops.push_back({c, head(c, entity.id, entity.numeric, "put") + ",\"v\":" + *next.json + "}"});
                 }
                 old = std::move(next);
+            }
+            if (collection.partial)
+            {
+                continue;
             }
             std::sort(present.begin(), present.end());
             // Gone ones, in the order they were made.
@@ -239,23 +258,28 @@ std::shared_ptr<Batch const> Store::commit(std::vector<CollectionState> const& s
             for (auto const& [seq, id] : gone)
             {
                 auto const numeric = coll.entities[id].numeric;
-                made->ops.push_back({c, head(c, id, numeric, "del") + "}"});
+                ops.push_back({c, head(c, id, numeric, "del") + "}"});
                 coll.entities.erase(id);
             }
         }
-        if (made->ops.empty())
+        if (ops.empty())
         {
             expireLocked(now);
             return nullptr;
         }
         rev_ = rev;
         made->change = "{\"t\":\"change\",\"rev\":" + std::to_string(rev) + ",\"ops\":[";
-        for (std::size_t i = 0; i < made->ops.size(); ++i)
+        for (std::size_t i = 0; i < ops.size(); ++i)
         {
-            made->bytes += made->ops[i].json.size();
-            made->change += (i > 0 ? "," : "") + made->ops[i].json;
+            if (i > 0)
+            {
+                made->change += ',';
+            }
+            made->ops.push_back({ops[i].first, made->change.size(), ops[i].second.size()});
+            made->change += ops[i].second;
         }
         made->change += "]}";
+        made->bytes = made->change.size();
         total_ += made->bytes;
         made->total = total_;
         ring_.push_back(made);
@@ -498,7 +522,7 @@ std::string Store::opsJson(std::vector<std::shared_ptr<Batch const>> const& batc
             {
                 out += ',';
             }
-            out += op.json;
+            out += batch->json(op);
         }
     }
     return out;

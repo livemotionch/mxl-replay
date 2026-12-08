@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numbers>
 #include <sstream>
+#include <unordered_map>
 
 namespace replay
 {
@@ -247,31 +248,43 @@ bool readAux(Json const& item, AuxTrack& aux, std::string& problem)
 }
 std::uint64_t playlistDurationNs(std::vector<PlaylistEntry> const& entries, std::vector<ClipRef> const& clips, std::int64_t framePeriod)
 {
+    std::unordered_map<std::string, ClipRef const*> byId;
+    for (auto const& clip : clips)
+    {
+        byId.emplace(clip.id, &clip);
+    }
+    return playlistDurationNs(entries, [&](std::string const& id) -> ClipRef const* {
+        auto const it = byId.find(id);
+        return it == byId.end() ? nullptr : it->second;
+    }, framePeriod);
+}
+
+std::uint64_t playlistDurationNs(std::vector<PlaylistEntry> const& entries, std::function<ClipRef const*(std::string const&)> const& find, std::int64_t framePeriod)
+{
     // Each entry plays its clip at the entry's speed; a transition into an auto-advanced entry overlaps the two.
     double duration = 0;
     for (std::size_t i = 0; i < entries.size(); ++i)
     {
         auto const& entry = entries[i];
-        for (auto const& clip : clips)
+        auto const* clip = entry.skip ? nullptr : find(entry.clipId);
+        if (clip == nullptr)
         {
-            if (clip.id == entry.clipId && !entry.skip)
+            continue;
+        }
+        double const speed = std::fabs(entry.speed);
+        double const length = static_cast<double>(clip->outNs > clip->inNs ? clip->outNs - clip->inNs : 0) / (speed > 0.001 ? speed : 1.0);
+        double overlap = 0;
+        if (i > 0 && framePeriod > 0 && entries[i - 1].autoAdvance && entries[i - 1].end == EndAction::Next)
+        {
+            // At most the entry's length less the default cut crossfade (as the engine clamps it).
+            double const planned = static_cast<double>(transitionPlan(entry).length()) * static_cast<double>(framePeriod);
+            if (planned > 0)
             {
-                double const speed = std::fabs(entry.speed);
-                double const length = static_cast<double>(clip.outNs > clip.inNs ? clip.outNs - clip.inNs : 0) / (speed > 0.001 ? speed : 1.0);
-                double overlap = 0;
-                if (i > 0 && framePeriod > 0 && entries[i - 1].autoAdvance && entries[i - 1].end == EndAction::Next)
-                {
-                    // At most the entry's length less the default cut crossfade (as the engine clamps it).
-                    double const planned = static_cast<double>(transitionPlan(entry).length()) * static_cast<double>(framePeriod);
-                    if (planned > 0)
-                    {
-                        double const fp = static_cast<double>(framePeriod);
-                        overlap = std::min(planned, std::max(fp, length - kDefaultCutAudioFrames * fp));
-                    }
-                }
-                duration += length - overlap;
+                double const fp = static_cast<double>(framePeriod);
+                overlap = std::min(planned, std::max(fp, length - kDefaultCutAudioFrames * fp));
             }
         }
+        duration += length - overlap;
     }
     return static_cast<std::uint64_t>(duration);
 }

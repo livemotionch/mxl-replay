@@ -3,6 +3,8 @@
 #include "sync/store.hpp"
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -53,8 +55,10 @@ public:
     [[nodiscard]] virtual std::string server() const = 0;
     [[nodiscard]] virtual std::vector<Stream> streams() const = 0;
     // Commits what the function changed on its own since the last batch (one batch at most), then takes every row of
-    // every stream and the rows that changed course (and forgets those), all at one moment.
-    virtual Capture capture() = 0;
+    // every stream and the rows that changed course (and forgets those), all at one moment. `slow`: the streams below
+    // the tick rate are due (their rows read now; otherwise they may be the ones read when they were last due). Runs
+    // on the hub's capture thread, never on the thread that writes to the sockets: it may wait for the function's lock.
+    virtual Capture capture(bool slow) = 0;
 };
 
 struct HubOptions
@@ -103,6 +107,9 @@ public:
     void courseChanged();
     // A batch was committed: the hub sends it now.
     void committed();
+    // The answer of the write that started the current epoch (an import) is written: the connections of the epoch
+    // before are closed (4006) now. Without it they are closed 2 s after the new epoch.
+    void epochAnswered();
 
     [[nodiscard]] std::size_t connections() const { return count_.load(); }
     [[nodiscard]] std::uint64_t ticks() const { return ticks_.load(); }
@@ -114,15 +121,24 @@ public:
 
 private:
     struct Conn;
+    // A capture handed from the capture thread to the socket thread.
+    struct Event
+    {
+        Capture capture;
+        bool regular = false;
+        std::uint64_t index = 0; // the regular tick's number
+        std::vector<std::pair<int, std::string>> oot;
+    };
     void loop();
+    void captureLoop();
     void wakeUp();
-    void tickAll(Capture const& capture, bool regular, std::vector<std::pair<int, std::string>> const& oot);
+    void tickAll(Event const& event);
     void handleMessage(Conn& conn, std::string const& text);
     void answerSub(Conn& conn, std::uint64_t sinceRev, std::string const& sinceEpoch, bool haveSince, Mask mask);
     void pump(Conn& conn);
     void flush(Conn& conn);
     void queue(Conn& conn, std::string frame, bool change = false, std::uint64_t rev = 0);
-    void queueControl(Conn& conn, std::string frame);
+    void queueControl(Conn& conn, std::string frame, bool pong = false);
     void dropUnsent(Conn& conn);
     void closeWith(Conn& conn, int code, std::string const& message);
     [[nodiscard]] std::string tickJson(Conn const& conn, Capture const& capture, std::vector<std::pair<int, std::string>> const* only) const;
@@ -133,8 +149,16 @@ private:
     std::vector<Stream> streams_;
     std::atomic<bool> run_{false};
     std::thread thread_;
+    std::thread captureThread_;
     int wakeFd_ = -1;
     std::atomic<bool> courseAsked_{false};
+    std::mutex captureMu_;
+    std::condition_variable captureCv_;
+    std::deque<Event> events_;
+    std::atomic<std::uint64_t> answeredGeneration_{0};
+    // The newest capture's TAI and when it came (socket thread): an empty tick's tai_ns goes on from it.
+    std::uint64_t lastTai_ = 0;
+    std::chrono::steady_clock::time_point lastTaiAt_ = std::chrono::steady_clock::now();
     std::atomic<std::size_t> count_{0};
     std::atomic<std::uint64_t> ticks_{0};
     std::mutex attachMu_;

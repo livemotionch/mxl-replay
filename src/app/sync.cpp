@@ -14,6 +14,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <unordered_map>
 
 namespace replay
 {
@@ -84,7 +85,7 @@ public:
     }
     [[nodiscard]] std::string server() const override { return std::string("mxl-replay ") + REPLAY_VERSION; }
     [[nodiscard]] std::vector<sync::Stream> streams() const override { return engine_.syncStreams(); }
-    sync::Capture capture() override { return engine_.syncCapture(); }
+    sync::Capture capture(bool slow) override { return engine_.syncCapture(slow); }
 
 private:
     Engine& engine_;
@@ -323,70 +324,88 @@ sync::Entity Engine::syncConfig()
     return entity("replay", false, std::move(f));
 }
 
-std::vector<sync::Entity> Engine::syncClips() const
+sync::Entity Engine::syncClipEntity(ClipRef const& clip) const
 {
-    std::vector<sync::Entity> out;
     auto const tc = [&](std::uint64_t ns) { return str(formatTimecode(ns, config_.format.rateNum, config_.format.rateDen)); };
-    for (auto const& clip : catalog_.clips(true))
+    std::string tags = "[";
+    std::size_t start = 0;
+    while (start < clip.tags.size())
     {
-        std::string tags = "[";
-        std::size_t start = 0;
-        while (start < clip.tags.size())
+        auto const end = std::min(clip.tags.find(',', start), clip.tags.size());
+        auto const id = clip.tags.substr(start, end - start);
+        if (!id.empty())
         {
-            auto const end = std::min(clip.tags.find(',', start), clip.tags.size());
-            auto const id = clip.tags.substr(start, end - start);
-            if (!id.empty())
-            {
-                tags += (tags.size() > 1 ? "," : "") + str(id);
-            }
-            start = end + 1;
+            tags += (tags.size() > 1 ? "," : "") + str(id);
         }
-        tags += "]";
-        Fields f;
-        f.add("name", str(clip.name));
-        f.add("camera", integer(clip.camera));
-        f.add("in_ns", integer(clip.inNs));
-        f.add("out_ns", integer(clip.outNs));
-        f.add("in_tc", tc(clip.inNs));
-        f.add("out_tc", tc(clip.outNs));
-        f.add("speed", num(clip.speed));
-        f.add("motion", str(clip.motion));
-        f.add("audio", str(clip.audio));
-        f.add("colour", str(clip.colour));
-        f.add("tags", tags);
-        f.add("end", str(endActionName(clip.end)));
-        f.add("library", boolean(clip.library));
-        f.add("group", str(clip.groupId));
-        f.add("time_scale", num(clip.timeScale));
-        f.add("post_roll", boolean(clip.postRoll));
-        f.add("real_duration_ns", integer(static_cast<std::uint64_t>(static_cast<double>(clip.outNs > clip.inNs ? clip.outNs - clip.inNs : 0) * clip.timeScale)));
-        out.push_back(entity(clip.id, false, std::move(f)));
+        start = end + 1;
     }
-    return out;
+    tags += "]";
+    Fields f;
+    f.add("name", str(clip.name));
+    f.add("camera", integer(clip.camera));
+    f.add("in_ns", integer(clip.inNs));
+    f.add("out_ns", integer(clip.outNs));
+    f.add("in_tc", tc(clip.inNs));
+    f.add("out_tc", tc(clip.outNs));
+    f.add("speed", num(clip.speed));
+    f.add("motion", str(clip.motion));
+    f.add("audio", str(clip.audio));
+    f.add("colour", str(clip.colour));
+    f.add("tags", tags);
+    f.add("end", str(endActionName(clip.end)));
+    f.add("library", boolean(clip.library));
+    f.add("group", str(clip.groupId));
+    f.add("time_scale", num(clip.timeScale));
+    f.add("post_roll", boolean(clip.postRoll));
+    f.add("real_duration_ns", integer(static_cast<std::uint64_t>(static_cast<double>(clip.outNs > clip.inNs ? clip.outNs - clip.inNs : 0) * clip.timeScale)));
+    return entity(clip.id, false, std::move(f));
 }
 
-std::vector<sync::Entity> Engine::syncPlaylists() const
+sync::Entity Engine::syncPlaylistEntity(Catalog::Playlist const& playlist, std::function<ClipRef const*(std::string const&)> const& clip) const
 {
-    std::vector<sync::Entity> out;
-    auto const clips = catalog_.clips();
-    auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
-    for (auto const& playlist : catalog_.playlists(true))
+    sync::Field entries{"entries", {}, true, {}};
+    for (auto const& entry : playlist.entries)
     {
-        sync::Field entries{"entries", {}, true, {}};
-        for (auto const& entry : playlist.entries)
-        {
-            entries.items.push_back({entry.id, "\"clip_id\":" + str(entry.clipId) + ",\"speed\":" + num(entry.speed) + ",\"end\":" + str(endActionName(entry.end)) +
-                                                   ",\"auto_advance\":" + boolean(entry.autoAdvance) + "," + entryTransitionJson(entry)});
-        }
-        Fields f;
-        f.add("name", str(playlist.name));
-        f.add("loop", boolean(playlist.loop));
-        f.list.push_back(std::move(entries));
-        f.add("aux", auxJson(playlist.aux));
-        f.add("duration_ns", integer(playlistDurationNs(playlist.entries, clips, period)));
-        out.push_back(entity(playlist.id, false, std::move(f)));
+        entries.items.push_back({entry.id, "\"clip_id\":" + str(entry.clipId) + ",\"speed\":" + num(entry.speed) + ",\"end\":" + str(endActionName(entry.end)) +
+                                               ",\"auto_advance\":" + boolean(entry.autoAdvance) + "," + entryTransitionJson(entry)});
     }
-    return out;
+    Fields f;
+    f.add("name", str(playlist.name));
+    f.add("loop", boolean(playlist.loop));
+    f.list.push_back(std::move(entries));
+    f.add("aux", auxJson(playlist.aux));
+    f.add("duration_ns", integer(playlistDurationNs(playlist.entries, clip, framePeriodNs(config_.format.rateNum, config_.format.rateDen))));
+    return entity(playlist.id, false, std::move(f));
+}
+
+void Engine::syncIndexPlaylist(std::string const& id, std::vector<PlaylistEntry> const* entries)
+{
+    // Which playlists a clip is in (a clip's change is its playlists' duration_ns).
+    if (auto const it = syncClipsOfList_.find(id); it != syncClipsOfList_.end())
+    {
+        for (auto const& clip : it->second)
+        {
+            if (auto const lists = syncListsOfClip_.find(clip); lists != syncListsOfClip_.end())
+            {
+                lists->second.erase(id);
+                if (lists->second.empty())
+                {
+                    syncListsOfClip_.erase(lists);
+                }
+            }
+        }
+        syncClipsOfList_.erase(it);
+    }
+    if (entries == nullptr)
+    {
+        return;
+    }
+    auto& clips = syncClipsOfList_[id];
+    for (auto const& entry : *entries)
+    {
+        clips.insert(entry.clipId);
+        syncListsOfClip_[entry.clipId].insert(id);
+    }
 }
 
 std::vector<sync::Entity> Engine::syncTags() const
@@ -435,45 +454,181 @@ std::vector<sync::Entity> Engine::syncAudio() const
     return out;
 }
 
-std::vector<sync::CollectionState> Engine::syncState(bool all)
+std::vector<sync::CollectionState> Engine::syncFull()
 {
+    // Every collection read now, without the caches (the reset, and the tests' fresh read).
     std::vector<sync::CollectionState> out;
     out.push_back({kSyncConfig, {syncConfig()}});
     out.push_back({kSyncChannels, syncChannels()});
     out.push_back({kSyncCameras, syncCameras()});
     out.push_back({kSyncOperators, syncOperators()});
-    std::array<std::uint64_t, 5> const versions{catalog_.version(Catalog::Part::Clips), catalog_.version(Catalog::Part::Playlists),
-        catalog_.stateVersion("tags"), catalog_.stateVersion("marks"), catalog_.version(Catalog::Part::Audio)};
-    bool const clips = all || versions[0] != syncVersions_[0];
-    if (clips)
+    auto const clips = catalog_.clips(true);
+    std::unordered_map<std::string, ClipRef const*> byId;
+    sync::CollectionState clipState{kSyncClips, {}};
+    for (auto const& clip : clips)
     {
-        out.push_back({kSyncClips, syncClips()});
+        byId.emplace(clip.id, &clip);
+        clipState.entities.push_back(syncClipEntity(clip));
     }
-    // A playlist's duration follows its clips.
-    if (clips || versions[1] != syncVersions_[1])
+    out.push_back(std::move(clipState));
+    auto const find = [&](std::string const& id) -> ClipRef const* {
+        auto const it = byId.find(id);
+        return it == byId.end() ? nullptr : it->second;
+    };
+    sync::CollectionState listState{kSyncPlaylists, {}};
+    for (auto const& playlist : catalog_.playlists(true))
     {
-        out.push_back({kSyncPlaylists, syncPlaylists()});
+        listState.entities.push_back(syncPlaylistEntity(playlist, find));
     }
-    if (all || versions[2] != syncVersions_[2])
+    out.push_back(std::move(listState));
+    out.push_back({kSyncTags, syncTags()});
+    out.push_back({kSyncMarks, syncMarks()});
+    out.push_back({kSyncAudio, syncAudio()});
+    return out;
+}
+
+std::vector<sync::CollectionState> Engine::syncState()
+{
+    // Incremental (SPECIFICATION.md §14.2): channels, cameras, operators and the config compared whole (a few
+    // entities); of the catalog only what it marked written since the last commit (its dirty ids), read and encoded
+    // again and compared with what was committed. A playlist also when a clip of it changed (duration_ns). The tag
+    // and mark lists are small: read whole when written.
+    std::vector<sync::CollectionState> out;
+    out.push_back({kSyncConfig, {syncConfig()}});
+    out.push_back({kSyncChannels, syncChannels()});
+    out.push_back({kSyncCameras, syncCameras()});
+    out.push_back({kSyncOperators, syncOperators()});
+    auto const find = [&](std::string const& id) -> ClipRef const* {
+        auto const it = syncClipCache_.find(id);
+        return it == syncClipCache_.end() ? nullptr : &it->second;
+    };
+    auto const clipsDirty = catalog_.takeDirty(Catalog::Part::Clips);
+    auto const listsDirty = catalog_.takeDirty(Catalog::Part::Playlists);
+    std::set<std::string> lists = listsDirty.ids;
+    if (clipsDirty.all)
+    {
+        syncClipCache_.clear();
+        sync::CollectionState state{kSyncClips, {}};
+        for (auto& clip : catalog_.clips(true))
+        {
+            state.entities.push_back(syncClipEntity(clip));
+            syncClipCache_.emplace(clip.id, std::move(clip));
+        }
+        out.push_back(std::move(state));
+    }
+    else if (!clipsDirty.ids.empty())
+    {
+        sync::CollectionState state{kSyncClips, {}, true, {}};
+        for (auto const& id : clipsDirty.ids)
+        {
+            auto clip = catalog_.clip(id);
+            if (clip.id.empty())
+            {
+                state.removed.push_back(id);
+                syncClipCache_.erase(id);
+            }
+            else
+            {
+                state.entities.push_back(syncClipEntity(clip));
+                syncClipCache_[id] = std::move(clip);
+            }
+            if (auto const it = syncListsOfClip_.find(id); it != syncListsOfClip_.end())
+            {
+                lists.insert(it->second.begin(), it->second.end());
+            }
+        }
+        out.push_back(std::move(state));
+    }
+    if (listsDirty.all || clipsDirty.all)
+    {
+        syncClipsOfList_.clear();
+        syncListsOfClip_.clear();
+        sync::CollectionState state{kSyncPlaylists, {}};
+        for (auto const& playlist : catalog_.playlists(true))
+        {
+            syncIndexPlaylist(playlist.id, &playlist.entries);
+            state.entities.push_back(syncPlaylistEntity(playlist, find));
+        }
+        out.push_back(std::move(state));
+    }
+    else if (!lists.empty())
+    {
+        sync::CollectionState state{kSyncPlaylists, {}, true, {}};
+        for (auto const& id : lists)
+        {
+            auto const playlist = catalog_.playlist(id);
+            if (playlist.id.empty())
+            {
+                state.removed.push_back(id);
+                syncIndexPlaylist(id, nullptr);
+                continue;
+            }
+            syncIndexPlaylist(id, &playlist.entries);
+            state.entities.push_back(syncPlaylistEntity(playlist, find));
+        }
+        out.push_back(std::move(state));
+    }
+    std::array<std::uint64_t, 5> const versions{0, 0, catalog_.stateVersion("tags"), catalog_.stateVersion("marks"), 0};
+    if (versions[2] != syncVersions_[2])
     {
         out.push_back({kSyncTags, syncTags()});
     }
-    if (all || versions[3] != syncVersions_[3])
+    if (versions[3] != syncVersions_[3])
     {
         out.push_back({kSyncMarks, syncMarks()});
     }
-    if (all || versions[4] != syncVersions_[4])
+    syncVersions_ = versions;
+    auto const audioDirty = catalog_.takeDirty(Catalog::Part::Audio);
+    if (audioDirty.all)
     {
         out.push_back({kSyncAudio, syncAudio()});
     }
-    syncVersions_ = versions;
+    else if (!audioDirty.ids.empty())
+    {
+        sync::CollectionState state{kSyncAudio, {}, true, {}};
+        for (auto const& id : audioDirty.ids)
+        {
+            auto const item = catalog_.audioItem(id);
+            if (item.id.empty())
+            {
+                state.removed.push_back(id);
+                continue;
+            }
+            Fields f;
+            f.add("name", str(item.name));
+            f.add("samples", integer(item.samples));
+            f.add("duration_ns", integer(item.samples * 1000000000 / 48000));
+            state.entities.push_back(entity(item.id, false, std::move(f)));
+        }
+        out.push_back(std::move(state));
+    }
     return out;
 }
 
 void Engine::resetSync()
 {
     std::lock_guard lock{mutex_};
-    syncStore_->reset(bufferReady_ ? syncState(true) : std::vector<sync::CollectionState>{});
+    // What was marked before is in the full read.
+    for (auto const part : {Catalog::Part::Clips, Catalog::Part::Playlists, Catalog::Part::Audio})
+    {
+        (void)catalog_.takeDirty(part);
+    }
+    syncVersions_ = {0, 0, catalog_.stateVersion("tags"), catalog_.stateVersion("marks"), 0};
+    syncClipCache_.clear();
+    syncClipsOfList_.clear();
+    syncListsOfClip_.clear();
+    if (bufferReady_)
+    {
+        for (auto& clip : catalog_.clips(true))
+        {
+            syncClipCache_.emplace(clip.id, std::move(clip));
+        }
+        for (auto const& playlist : catalog_.playlists(true))
+        {
+            syncIndexPlaylist(playlist.id, &playlist.entries);
+        }
+    }
+    syncStore_->reset(bufferReady_ ? syncFull() : std::vector<sync::CollectionState>{});
     courseChanged_.assign(channels_.size(), false);
 }
 
@@ -482,7 +637,7 @@ Engine::Written Engine::commitSync()
     std::lock_guard lock{mutex_};
     if (bufferReady_)
     {
-        syncStore_->commit(syncState(false));
+        syncStore_->commit(syncState());
     }
     std::lock_guard storeLock{syncStore_->mutex()};
     return {syncStore_->epochLocked(), syncStore_->revLocked()};
@@ -501,10 +656,11 @@ void Engine::courseChanged(int channel)
     }
 }
 
-std::vector<std::vector<sync::Row>> Engine::syncRows()
+std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow)
 {
     std::vector<std::vector<sync::Row>> rows(6);
     auto const nsOrNull = [](std::int64_t ns) { return ns < 0 ? std::string("null") : std::to_string(ns); };
+    double firstRate = 1;
     // channels
     for (std::size_t i = 0; i < channels_.size(); ++i)
     {
@@ -517,8 +673,14 @@ std::vector<std::vector<sync::Row>> Engine::syncRows()
                                                       : countdowns(channel, list, channel.planLengths, clipLeft);
         bool const ended = channel.shot.state == ShotState::Ended;
         bool const moving = scheduler.playing && !ended && !channel.black;
-        double const rate = channel.black ? 0.0 : channel.liveMode ? 1.0 : moving ? scheduler.speed * scheduler.rate : 0.0;
-        bool const onClip = !channel.liveMode && !channel.clipId.empty();
+        // A channel locked to the first takes its position every grain (render): it moves as the first does.
+        bool const locked = i > 0 && config_.channelList[i].lockToFirst && !channel.liveMode && !channel.black;
+        double const rate = locked ? firstRate : channel.black ? 0.0 : channel.liveMode ? 1.0 : moving ? scheduler.speed * scheduler.rate : 0.0;
+        if (i == 0)
+        {
+            firstRate = rate;
+        }
+        bool const onClip = !channel.liveMode && !channel.clipId.empty() && !locked;
         std::string maxNs = "null";
         std::string minNs = "null";
         if (onClip && moving && channel.hasOut && scheduler.speed > 0 && scheduler.positionNs <= static_cast<std::int64_t>(channel.outNs))
@@ -560,11 +722,9 @@ std::vector<std::vector<sync::Row>> Engine::syncRows()
         double const age = now > last ? static_cast<double>(now - last) / 1e9 : 0.0;
         rows[1].push_back({index, "[" + index + "," + std::to_string(camera.ring.oldestNs()) + "," + std::to_string(newest) + "," + num(std::round(age * 1000) / 1000) + "]"});
     }
-    // The 1/s streams (stats, storage): read at most once a second (the ring's counts and the free space cost more).
-    auto const clock = std::chrono::steady_clock::now();
-    if (syncSlowRows_.empty() || clock - syncSlowAt_ >= std::chrono::seconds(1))
+    // The 1/s streams (stats, storage): read on the tick they go with (`slow`); between, the rows read then.
+    if (syncSlowRows_.empty() || slow)
     {
-        syncSlowAt_ = clock;
         syncSlowRows_.assign(2, {});
         for (std::size_t i = 0; i < cameras_.size() && i < config_.cameras.size(); ++i)
         {
@@ -618,7 +778,7 @@ std::vector<std::vector<sync::Row>> Engine::syncRows()
     return rows;
 }
 
-sync::Capture Engine::syncCapture()
+sync::Capture Engine::syncCapture(bool slow)
 {
     std::lock_guard lock{mutex_};
     sync::Capture capture;
@@ -629,10 +789,21 @@ sync::Capture Engine::syncCapture()
         capture.rows.resize(6);
         return capture;
     }
-    syncStore_->commit(syncState(false));
+    syncStore_->commit(syncState());
     capture.rev = syncStore_->rev();
     capture.taiNs = taiNowNs();
-    capture.rows = syncRows();
+    capture.rows = syncRows(slow);
+    // The channels locked to the first change course with it.
+    if (!courseChanged_.empty() && courseChanged_[0])
+    {
+        for (std::size_t i = 1; i < courseChanged_.size() && i < config_.channelList.size(); ++i)
+        {
+            if (config_.channelList[i].lockToFirst)
+            {
+                courseChanged_[i] = true;
+            }
+        }
+    }
     for (std::size_t i = 0; i < courseChanged_.size(); ++i)
     {
         if (!courseChanged_[i])
@@ -665,7 +836,7 @@ std::string Engine::syncStateJson(sync::Mask collections, std::vector<bool> cons
     std::lock_guard lock{mutex_};
     if (bufferReady_)
     {
-        syncStore_->commit(syncState(false));
+        syncStore_->commit(syncState());
     }
     auto const snapshot = syncStore_->snapshot(collections);
     std::string out = "{\"proto\":1,\"epoch\":" + str(snapshot.epoch) + ",\"rev\":" + std::to_string(snapshot.rev) + ",\"tai_ns\":" + std::to_string(taiNowNs()) +
@@ -673,7 +844,7 @@ std::string Engine::syncStateJson(sync::Mask collections, std::vector<bool> cons
     if (std::any_of(motion.begin(), motion.end(), [](bool b) { return b; }))
     {
         sync::Capture capture;
-        capture.rows = bufferReady_ ? syncRows() : std::vector<std::vector<sync::Row>>(6);
+        capture.rows = bufferReady_ ? syncRows(true) : std::vector<std::vector<sync::Row>>(6);
         out += ",\"motion\":" + sync::Hub::motionJson(syncStreams(), capture, motion);
     }
     return out + "}";
@@ -683,9 +854,7 @@ std::string Engine::syncFreshStateJson()
 {
     std::lock_guard lock{mutex_};
     sync::Store scratch(syncStore_->collections());
-    auto const versions = syncVersions_;
-    scratch.reset(syncState(true));
-    syncVersions_ = versions;
+    scratch.reset(syncFull());
     return scratch.stateJson(scratch.snapshot(sync::kAll), sync::kAll);
 }
 } // namespace replay

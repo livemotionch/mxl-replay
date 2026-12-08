@@ -2803,6 +2803,7 @@ void Engine::setLock(int channel, bool enabled)
         return;
     }
     config_.channelList[static_cast<std::size_t>(channel - 1)].lockToFirst = enabled;
+    courseChanged(channel);
 }
 
 bool Engine::setPlayOnTally(int channel, bool enabled, std::string& error)
@@ -3487,9 +3488,18 @@ std::string joinIds(std::vector<std::string> const& ids)
 }
 } // namespace
 
-std::vector<Engine::Tag> Engine::storedTags() const
+std::vector<Engine::Tag> const& Engine::storedTags() const
 {
-    std::vector<Tag> out;
+    // Kept parsed until the catalog writes the list again.
+    auto const version = catalog_.stateVersion(kTagsKey);
+    if (tagsCached_ && version == tagsVersion_)
+    {
+        return tagsCache_;
+    }
+    tagsCached_ = true;
+    tagsVersion_ = version;
+    auto& out = tagsCache_;
+    out.clear();
     Json doc;
     if (!parseJson(catalog_.state(kTagsKey), doc) || doc.kind != Json::Kind::Array)
     {
@@ -3535,7 +3545,10 @@ void Engine::migrateTags()
     }
     // The first start of 1.8.7-lm.15 (SPECIFICATION.md §14.1): the list's tags get ids in list order; a clip's tag not
     // on the list (without case) joins it at the end, in the order the clips are stored; each clip's names become
-    // ids (a name twice on a clip: once); the colours kept by lower-case name go to their tags.
+    // ids (a name twice on a clip: once); the colours kept by lower-case name go to their tags. One transaction: a
+    // crash or a failed write leaves the names (the next start migrates them), never ids without their list. A
+    // tag of a clip longer than a new one may be (40 characters) is kept as it is.
+    Catalog::Transaction transaction(catalog_);
     std::vector<Tag> tags;
     auto const find = [&](std::string const& name) {
         return std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
@@ -3557,13 +3570,8 @@ void Engine::migrateTags()
     for (auto& clip : clips)
     {
         std::vector<std::string> ids;
-        for (auto const& name : splitTags(clip.tags))
+        for (auto const& tag : splitTags(clip.tags))
         {
-            auto const tag = cleanTag(name);
-            if (tag.empty())
-            {
-                continue;
-            }
             auto const id = add(tag);
             if (std::find(ids.begin(), ids.end(), id) == ids.end())
             {
@@ -3583,6 +3591,7 @@ void Engine::migrateTags()
         tag.colour = colourOf(colours, tag.name);
     }
     storeTags(tags);
+    transaction.commit();
     logInfo("tags_migrated", {{"tags", std::to_string(tags.size())}, {"clips", std::to_string(clips.size())}});
 }
 
@@ -3590,6 +3599,52 @@ std::vector<Engine::Tag> Engine::tags() const
 {
     std::lock_guard lock{mutex_};
     return storedTags();
+}
+
+void Engine::setTags(std::vector<Tag> const& tags)
+{
+    std::lock_guard lock{mutex_};
+    storeTags(tags);
+}
+
+std::string Engine::checkTagNames(std::string const& names) const
+{
+    std::lock_guard lock{mutex_};
+    auto const& tags = storedTags();
+    for (auto const& name : splitTags(names))
+    {
+        // A tag that is there (a long one kept from before 1.8.7-lm.15 too) is fine; a new one must be a tag.
+        bool const known = std::any_of(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
+        if (!known && cleanTag(name).empty())
+        {
+            return "a tag is 1–40 characters without commas: " + name;
+        }
+    }
+    return {};
+}
+
+std::map<std::string, std::string> Engine::tagNameMap() const
+{
+    std::lock_guard lock{mutex_};
+    std::map<std::string, std::string> out;
+    for (auto const& tag : storedTags())
+    {
+        out[tag.id] = tag.name;
+    }
+    return out;
+}
+
+std::string tagNamesWith(std::map<std::string, std::string> const& names, std::string const& ids)
+{
+    std::vector<std::string> out;
+    for (auto const& id : splitIds(ids))
+    {
+        if (auto const it = names.find(id); it != names.end())
+        {
+            out.push_back(it->second);
+        }
+    }
+    return joinTags(out);
 }
 
 std::string Engine::tagIdsFor(std::string const& names)
@@ -3600,12 +3655,13 @@ std::string Engine::tagIdsFor(std::string const& names)
     std::vector<std::string> ids;
     for (auto const& raw : splitTags(names))
     {
-        auto const name = cleanTag(raw);
+        // splitTags trims; a name of a tag that is there finds it whatever its length.
+        auto it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, raw); });
+        auto const name = it != tags.end() ? raw : cleanTag(raw);
         if (name.empty())
         {
             continue;
         }
-        auto it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return sameTag(t.name, name); });
         if (it == tags.end())
         {
             tags.push_back({newTagId(tags), name, {}});
@@ -3626,18 +3682,7 @@ std::string Engine::tagIdsFor(std::string const& names)
 
 std::string Engine::tagNames(std::string const& ids) const
 {
-    std::lock_guard lock{mutex_};
-    auto const tags = storedTags();
-    std::vector<std::string> names;
-    for (auto const& id : splitIds(ids))
-    {
-        auto const it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return t.id == id; });
-        if (it != tags.end())
-        {
-            names.push_back(it->name);
-        }
-    }
-    return joinTags(names);
+    return tagNamesWith(tagNameMap(), ids);
 }
 
 std::vector<std::string> Engine::tagList() const
@@ -4020,10 +4065,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
                 break;
             }
         }
-        if (entry.id.empty())
-        {
-            entry.id = catalog_.nextEntryId();
-        }
+        // Still none: the catalog gives it a new one (the new ones reserved with one write).
     }
     catalog_.upsertPlaylist(stored);
     ++catalogVersion_;
@@ -4842,6 +4884,7 @@ std::string Engine::exportConfigJson() const
     }
     out << "},\"clips\":[";
     first = true;
+    auto const names = tagNameMap();
     for (auto const& clip : catalog_.clips())
     {
         if (!first)
@@ -4851,7 +4894,7 @@ std::string Engine::exportConfigJson() const
         first = false;
         out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
             << ",\"out_ns\":" << clip.outNs << ",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\""
-            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(tagNames(clip.tags)) << "\",\"end\":\""
+            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(tagNamesWith(names, clip.tags)) << "\",\"end\":\""
             << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId)
             << "\",\"time_scale\":" << clip.timeScale << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << "}";
     }

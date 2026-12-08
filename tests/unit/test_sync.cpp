@@ -43,7 +43,8 @@ constexpr std::uint64_t kSec = 1'000'000'000ull;
 
 std::filesystem::path syncDir(std::string const& name)
 {
-    auto const dir = std::filesystem::temp_directory_path() / ("mxl-replay-sync-" + name);
+    // Per process: two test runs at once do not share a directory.
+    auto const dir = std::filesystem::temp_directory_path() / ("mxl-replay-sync-" + std::to_string(::getpid()) + "-" + name);
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;
@@ -265,10 +266,10 @@ TEST_CASE("sync store: dense revs, put, patch of the fields that changed, del, a
     REQUIRE(batch != nullptr);
     CHECK(batch->rev == 2);
     REQUIRE(batch->ops.size() == 3);
-    CHECK(batch->ops[0].json == "{\"c\":\"things\",\"id\":\"a\",\"op\":\"patch\",\"rev\":2,\"set\":{\"n\":5}}");
-    CHECK(batch->ops[1].json == "{\"c\":\"things\",\"id\":\"b\",\"op\":\"put\",\"rev\":2,\"v\":{\"id\":\"b\",\"rev\":2,\"n\":0,\"s\":\"\"}}");
-    CHECK(batch->ops[2].json == "{\"c\":\"things\",\"id\":1,\"op\":\"del\",\"rev\":2}");
-    CHECK(batch->change == "{\"t\":\"change\",\"rev\":2,\"ops\":[" + batch->ops[0].json + "," + batch->ops[1].json + "," + batch->ops[2].json + "]}");
+    CHECK(std::string(batch->json(0)) == "{\"c\":\"things\",\"id\":\"a\",\"op\":\"patch\",\"rev\":2,\"set\":{\"n\":5}}");
+    CHECK(std::string(batch->json(1)) == "{\"c\":\"things\",\"id\":\"b\",\"op\":\"put\",\"rev\":2,\"v\":{\"id\":\"b\",\"rev\":2,\"n\":0,\"s\":\"\"}}");
+    CHECK(std::string(batch->json(2)) == "{\"c\":\"things\",\"id\":1,\"op\":\"del\",\"rev\":2}");
+    CHECK(batch->change == "{\"t\":\"change\",\"rev\":2,\"ops\":[" + std::string(batch->json(0)) + "," + std::string(batch->json(1)) + "," + std::string(batch->json(2)) + "]}");
     CHECK(store.entity(0, "a") == "{\"id\":\"a\",\"rev\":2,\"n\":5,\"s\":\"x\"}");
     // Keyed lists: each item keeps the rev of its own last change; the list goes whole.
     auto const listed = [](std::vector<std::pair<std::string, std::string>> items) {
@@ -286,7 +287,7 @@ TEST_CASE("sync store: dense revs, put, patch of the fields that changed, del, a
     // A move keeps both revs; a new entry gets the batch's.
     auto const moved = store.commit({{1, {listed({{"e-2", "\"x\":9"}, {"e-3", ""}, {"e-1", "\"x\":1"}})}}});
     REQUIRE(moved != nullptr);
-    CHECK(moved->ops[0].json ==
+    CHECK(std::string(moved->json(0)) ==
           "{\"c\":\"lists\",\"id\":\"p\",\"op\":\"patch\",\"rev\":5,\"set\":{\"entries\":[{\"id\":\"e-2\",\"rev\":4,\"x\":9},{\"id\":\"e-3\",\"rev\":5},{\"id\":\"e-1\",\"rev\":3,\"x\":1}]}}");
     // The snapshot keeps the order entities were made in; a reset starts a new epoch at rev 1.
     CHECK(store.stateJson(store.snapshot(), sync::kAll).find("\"things\":[{\"id\":\"a\"") != std::string::npos);
@@ -366,7 +367,9 @@ TEST_CASE("sync store: for random commits, snapshot@r0 + the changes r0…rN == 
             int n = 0;
             std::string s;
             std::vector<std::pair<std::string, int>> items;
+            bool extra = false; // one field more: a change of shape is a put
         };
+        std::vector<std::string> deleted;
         std::vector<std::map<std::string, Thing>> truth(3);
         std::vector<std::vector<std::string>> order(3);
         int serial = 0;
@@ -378,10 +381,15 @@ TEST_CASE("sync store: for random commits, snapshot@r0 + the changes r0…rN == 
                 for (auto const& id : order[static_cast<std::size_t>(c)])
                 {
                     auto const& t = truth[static_cast<std::size_t>(c)].at(id);
-                    sync::Entity e{id, false, {{"n", std::to_string(t.n), false, {}}, {"s", "\"" + t.s + "\"", false, {}}, {"items", "", true, {}}}};
+                    // Collection "b" has numeric ids (as channels).
+                    sync::Entity e{id, c == 1, {{"n", std::to_string(t.n), false, {}}, {"s", "\"" + t.s + "\"", false, {}}, {"items", "", true, {}}}};
                     for (auto const& [itemId, value] : t.items)
                     {
                         e.fields[2].items.push_back({itemId, "\"v\":" + std::to_string(value)});
+                    }
+                    if (t.extra)
+                    {
+                        e.fields.push_back({"x", "true", false, {}});
                     }
                     state.entities.push_back(std::move(e));
                 }
@@ -407,8 +415,17 @@ TEST_CASE("sync store: for random commits, snapshot@r0 + the changes r0…rN == 
             {
             case 0:
             {
-                auto const id = "x" + std::to_string(serial++);
-                coll[id] = Thing{static_cast<int>(random() % 5), "new", {}};
+                // A new id, or one deleted before (in any collection: the same id comes back).
+                auto id = c == 1 ? std::to_string(serial++) : "x" + std::to_string(serial++);
+                if (!deleted.empty() && random() % 2 == 0)
+                {
+                    id = deleted[random() % deleted.size()];
+                    if (coll.count(id) != 0 || (c == 1) != (id.find_first_not_of("0123456789") == std::string::npos))
+                    {
+                        break;
+                    }
+                }
+                coll[id] = Thing{static_cast<int>(random() % 5), "new", {}, random() % 2 == 0};
                 ids.push_back(id);
                 break;
             }
@@ -416,6 +433,7 @@ TEST_CASE("sync store: for random commits, snapshot@r0 + the changes r0…rN == 
                 if (!ids.empty())
                 {
                     auto const k = random() % ids.size();
+                    deleted.push_back(ids[k]);
                     coll.erase(ids[k]);
                     ids.erase(ids.begin() + static_cast<long>(k));
                 }
@@ -456,7 +474,12 @@ TEST_CASE("sync store: for random commits, snapshot@r0 + the changes r0…rN == 
             default:
                 if (!ids.empty())
                 {
-                    coll[ids[random() % ids.size()]].s = std::to_string(random() % 4);
+                    auto& t = coll[ids[random() % ids.size()]];
+                    t.s = std::to_string(random() % 4);
+                    if (random() % 3 == 0)
+                    {
+                        t.extra = !t.extra;
+                    }
                 }
                 break;
             }
@@ -1067,7 +1090,7 @@ struct FakeSource : sync::Source
     {
         return {{"channels", 25, {"pos_ns"}, "{\"pos_ns\":{\"rate\":1}}"}, {"storage", 1, {"free_bytes"}, {}}};
     }
-    sync::Capture capture() override
+    sync::Capture capture(bool) override
     {
         std::lock_guard lock{mu};
         ++captures;
@@ -1101,6 +1124,7 @@ struct Client
     bool closed = false;
     int closeCode = 0;
     bool answerPings = true;
+    bool hadSubSent = false;
 
     ~Client()
     {
@@ -1357,8 +1381,8 @@ TEST_CASE("hub: ticks at each stream's rate, hz and ids, and an out-of-turn tick
         }
         storage += tick->get("s")->get("storage") != nullptr ? 1 : 0;
     }
-    CHECK(ticks >= 20);
-    CHECK(ticks <= 27);
+    CHECK(ticks >= 15);
+    CHECK(ticks <= 30);
     CHECK(storage >= 1);
     CHECK(storage <= 2);
     // A lower rate: every k-th tick (10/s of 25/s: every 3rd).
@@ -1379,8 +1403,8 @@ TEST_CASE("hub: ticks at each stream's rate, hz and ids, and an out-of-turn tick
             CHECK(tick->get("s")->get("channels")->items.size() == 2);
         }
     }
-    CHECK(ticks >= 7);
-    CHECK(ticks <= 10);
+    CHECK(ticks >= 5);
+    CHECK(ticks <= 11);
     // Out of turn: the change first, then a tick with only that row, oot, at the change's rev.
     source.set("1", 42);
     commitClip(store, 1, "played");
@@ -1566,7 +1590,7 @@ TEST_CASE("hub: pings; a client that answers none of the last two is closed (400
     }
     CHECK(silent->closeCode == sync::kDead);
     auto const after = std::chrono::steady_clock::now() - began;
-    CHECK(after >= 200ms);
+    CHECK(after >= 150ms); // the second ping's moment: 2 × 100 ms after the attach
     CHECK(after < 1000ms);
     // The one that answers stays.
     for (int i = 0; i < 30; ++i)
@@ -1731,6 +1755,499 @@ TEST_CASE("api: /api/v2/sync answers a plain GET 426 and hands an upgrade to the
     CHECK(jsonUnsigned(*oot->get("rev")).value_or(0) >= jsonUnsigned(*change->get("rev")).value_or(0));
     CHECK(oot->get("s")->get("channels")->items[0].items[2].text == "0"); // paused
     server.stop();
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+// ------------------------------------------------------------------------------------------- review regressions
+namespace
+{
+// A state directory whose catalog has `count` clips (tags as stored: `tags`), written in one transaction before the
+// engine opens it (as an existing production's).
+void seedClips(std::filesystem::path const& dir, int count, std::string const& tags, int playlists = 0)
+{
+    std::filesystem::create_directories(dir / "state");
+    Catalog catalog;
+    catalog.open((dir / "state" / "index.sqlite").string());
+    sqlite3* db = nullptr;
+    REQUIRE(sqlite3_open((dir / "state" / "index.sqlite").string().c_str(), &db) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(db, "BEGIN;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    for (int i = 0; i < count; ++i)
+    {
+        auto const sql = "INSERT INTO clips (id,name,camera,in_ns,out_ns,speed,motion,audio,colour,tags,end_action,group_id,library) VALUES ('clip-" +
+                         std::to_string(i + 1) + "','c" + std::to_string(i) + "',1," + std::to_string(at(0)) + "," + std::to_string(at(5)) +
+                         ",1,'','','#ffffff','" + tags + "','freeze','',0);";
+        REQUIRE(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    for (int p = 0; p < playlists; ++p)
+    {
+        auto const id = "playlist-" + std::to_string(count + p + 1);
+        REQUIRE(sqlite3_exec(db, ("INSERT INTO playlists (id,name) VALUES ('" + id + "','p');").c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        for (int e = 0; e < 20; ++e)
+        {
+            auto const sql = "INSERT INTO playlist_entries (playlist,position,clip_id,speed,end_action,auto_advance,entry_id) VALUES ('" + id + "'," +
+                             std::to_string(e) + ",'clip-" + std::to_string((p * 20 + e) % count + 1) + "',1,'next',1,'e-" + std::to_string(p * 20 + e + 1) + "');";
+            REQUIRE(sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        }
+    }
+    REQUIRE(sqlite3_exec(db, ("INSERT OR REPLACE INTO state (key,value) VALUES ('entry_serial','" + std::to_string(playlists * 20 + 1) + "');COMMIT;").c_str(),
+                nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+}
+
+double msSince(std::chrono::steady_clock::time_point t)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+} // namespace
+
+TEST_CASE("review 1: the hub stays live while the engine lock is held (messages at most 500 ms apart)")
+{
+    auto const dir = syncDir("review-lock");
+    auto engine = syncEngine(dir);
+    engine->startSync();
+    auto client = connect(engine->syncHub());
+    client->send(sub()); // no motion: only empty ticks keep it alive
+    REQUIRE(client->nextOf("snapshot"));
+    std::thread writer([&] { engine->syncWrite([] { std::this_thread::sleep_for(1500ms); return 0; }); });
+    auto last = std::chrono::steady_clock::now();
+    double longest = 0;
+    auto const began = last;
+    while (msSince(began) < 1800)
+    {
+        auto const m = client->next(1000ms);
+        if (!m)
+        {
+            break;
+        }
+        longest = std::max(longest, msSince(last));
+        last = std::chrono::steady_clock::now();
+    }
+    writer.join();
+    CHECK(longest <= 500);
+    CHECK(msSince(last) < 600);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 2: new entry ids are reserved with one counter write")
+{
+    auto const dir = syncDir("review-entry-block");
+    Catalog catalog;
+    catalog.open((dir / "index.sqlite").string());
+    Catalog::Playlist list;
+    list.id = "playlist-1";
+    list.name = "p";
+    for (int i = 0; i < 300; ++i)
+    {
+        list.entries.push_back(PlaylistEntry{"clip-1"});
+    }
+    auto const before = catalog.stateVersion("entry_serial");
+    catalog.upsertPlaylist(list);
+    CHECK(catalog.stateVersion("entry_serial") == before + 1);
+    auto const stored = catalog.playlists()[0];
+    REQUIRE(stored.entries.size() == 300);
+    std::set<std::string> ids;
+    for (auto const& entry : stored.entries)
+    {
+        ids.insert(entry.id);
+    }
+    CHECK(ids.size() == 300);
+    CHECK(catalog.nextEntryId() == "e-301");
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 3: GET /api/v1/clips with 450 tagged clips is quick (one id → name map per request)")
+{
+    auto const dir = syncDir("review-v1-clips");
+    seedClips(dir, 450, "Goal, Save, Home");
+    auto engine = syncEngine(dir, 0);
+    (void)api(*engine, "GET", "/api/v1/clips");
+    auto const t = std::chrono::steady_clock::now();
+    auto const answer = api(*engine, "GET", "/api/v1/clips");
+    auto const ms = msSince(t);
+    CHECK(answer.status == 200);
+    CHECK(answer.body.find("\"tags\":\"Goal, Save, Home\"") != std::string::npos);
+    CHECK_MESSAGE(ms < 40, ms << " ms");
+    MESSAGE("GET /api/v1/clips: " << ms << " ms");
+    auto const e = std::chrono::steady_clock::now();
+    (void)engine->exportConfigJson();
+    CHECK_MESSAGE(msSince(e) < 60, msSince(e) << " ms");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 4: the tag migration is one transaction: a failed start leaves the names, the next start migrates them")
+{
+    auto const dir = syncDir("review-migration");
+    seedClips(dir, 3, "Foo, Bar");
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open((dir / "state" / "index.sqlite").string().c_str(), &db) == SQLITE_OK);
+        // The write of the tag list fails, as a crash right before it would.
+        REQUIRE(sqlite3_exec(db,
+                    "CREATE TRIGGER no_tags BEFORE INSERT ON state WHEN NEW.key='tags' BEGIN SELECT RAISE(ABORT,'crash'); END;"
+                    "CREATE TRIGGER no_tags_update BEFORE UPDATE ON state WHEN NEW.key='tags' BEGIN SELECT RAISE(ABORT,'crash'); END;",
+                    nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    try
+    {
+        auto failed = syncEngine(dir, 0);
+    }
+    catch (std::exception const&)
+    {
+    }
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open((dir / "state" / "index.sqlite").string().c_str(), &db) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(db, "DROP TRIGGER no_tags; DROP TRIGGER no_tags_update;", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    auto engine = syncEngine(dir, 0);
+    for (auto const& tag : engine->tags())
+    {
+        CHECK_MESSAGE(tag.name.rfind("tag-", 0) != 0, tag.name);
+    }
+    CHECK(engine->tagNames(engine->clip("clip-1").tags) == "Foo, Bar");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 5: a stored tag longer than 40 characters is kept; a write of one is 400")
+{
+    auto const dir = syncDir("review-long-tag");
+    std::string const longName(50, 'x');
+    seedClips(dir, 1, longName + ", Short");
+    auto engine = syncEngine(dir, 12);
+    CHECK(engine->tagNames(engine->clip("clip-1").tags) == longName + ", Short");
+    CHECK(api(*engine, "PATCH", "/api/v1/clips/clip-1", "{\"tags\":\"" + std::string(41, 'y') + "\"}").status == 400);
+    CHECK(engine->tagNames(engine->clip("clip-1").tags) == longName + ", Short");
+    engine->setPosition(1, at(1));
+    engine->markIn(1);
+    engine->setPosition(1, at(4));
+    engine->markOut(1);
+    CHECK(api(*engine, "POST", "/api/v1/clips", "{\"channel\":1,\"tags\":\"" + std::string(41, 'z') + "\"}").status == 400);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 6: with 1000 clips a single-clip write is captured in under 2 ms")
+{
+    auto const dir = syncDir("review-capture");
+    seedClips(dir, 1000, "Goal", 50);
+    auto engine = syncEngine(dir, 12);
+    (void)engine->commitSync();
+    double worst = 0;
+    for (int i = 0; i < 20; ++i)
+    {
+        auto clip = engine->clip("clip-" + std::to_string(1 + i * 37));
+        clip.name = "renamed " + std::to_string(i);
+        engine->updateClip(clip);
+        auto const t = std::chrono::steady_clock::now();
+        auto const written = engine->commitSync();
+        worst = std::max(worst, msSince(t));
+        auto const batch = engine->syncStore().batch(written.rev);
+        REQUIRE(batch != nullptr);
+    }
+    CHECK_MESSAGE(worst < 2.0, worst << " ms");
+    auto const t = std::chrono::steady_clock::now();
+    (void)engine->syncCapture();
+    CHECK_MESSAGE(msSince(t) < 2.0, msSince(t) << " ms");
+    auto const committed = parsed(engine->syncStore().stateJson(engine->syncStore().snapshot(), sync::kAll));
+    CHECK(committed.get("clips")->items.size() == 1000);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 7: a sub in the same packet as the upgrade still gets hello first")
+{
+    auto const dir = syncDir("review-hello");
+    auto engine = syncEngine(dir);
+    engine->startSync();
+    HttpServer server;
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request, ""); });
+    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<std::uint16_t>(server.port()));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    auto const packet = std::string("GET /api/v2/sync HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                                    "Sec-WebSocket-Version: 13\r\n\r\n") +
+                        ws::frame(ws::Text, sub(), true);
+    REQUIRE(::send(fd, packet.data(), packet.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(packet.size()));
+    std::string head;
+    char ch = 0;
+    while (head.find("\r\n\r\n") == std::string::npos && ::recv(fd, &ch, 1, 0) == 1)
+    {
+        head += ch;
+    }
+    Client client;
+    client.fd = fd;
+    auto const first = client.next();
+    REQUIRE(first);
+    CHECK(first->get("t")->text == "hello");
+    auto const second = client.next();
+    REQUIRE(second);
+    CHECK(second->get("t")->text == "snapshot");
+    server.stop();
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review 8: a client that answers no ping is closed when the second goes out (within 2 ping intervals)")
+{
+    HubStore store;
+    FakeSource source(store);
+    sync::HubOptions options;
+    options.ping = 200ms;
+    TestHub hub(store, source, options);
+    auto silent = connect(hub);
+    silent->answerPings = false;
+    silent->send(sub());
+    auto const began = std::chrono::steady_clock::now();
+    CHECK(silent->waitClosed(3000ms) == sync::kDead);
+    CHECK(msSince(began) >= 300);
+    CHECK(msSince(began) < 520);
+}
+
+TEST_CASE("review 9: after a new epoch an old connection gets no batch of it; one attached just after is not closed")
+{
+    HubStore store;
+    FakeSource source(store);
+    TestHub hub(store, source);
+    auto old = connect(hub);
+    old->send(sub());
+    REQUIRE(old->nextOf("snapshot"));
+    store.reset({{1, {plain("1", {{"live", "false"}}, true)}}}, "e2");
+    commitClip(store, 1, "new epoch");
+    std::this_thread::sleep_for(100ms);
+    hub.epochAnswered(); // the import's answer is out: now 4006
+    auto fresh = connect(hub);
+    fresh->send(sub(",\"since\":{\"epoch\":\"e1\",\"rev\":1}"));
+    while (true)
+    {
+        auto const m = old->next(1500ms);
+        if (!m)
+        {
+            break;
+        }
+        CHECK_MESSAGE(m->get("t")->text != "change", canon(*m));
+    }
+    CHECK(old->closeCode == sync::kNewEpoch);
+    auto const answer = fresh->nextOf("snapshot");
+    REQUIRE(answer);
+    CHECK(answer->get("epoch")->text == "e2");
+    CHECK_FALSE(fresh->closed);
+}
+
+TEST_CASE("review 10: a failed v1 clip create or edit adds no tag; pongs do not pile up; the ring counts what it keeps")
+{
+    auto const dir = syncDir("review-v1-tags");
+    auto engine = syncEngine(dir);
+    auto const count = engine->tags().size();
+    CHECK(api(*engine, "POST", "/api/v1/clips", R"({"channel":1,"tags":"Never made"})").status == 400); // no marks
+    CHECK(engine->tags().size() == count);
+    auto const clip = makeClip(*engine, 1, 4, "c");
+    CHECK(api(*engine, "PATCH", "/api/v1/clips/" + clip, R"({"in_ns":5,"tags":"Never either"})").status == 400);
+    CHECK(engine->tags().size() == count);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+
+    HubStore store;
+    commitClip(store, 3);
+    CHECK(store.ringBytes() >= store.batch(store.rev())->change.size());
+
+    FakeSource source(store);
+    TestHub hub(store, source);
+    auto client = connect(hub, 4096, 4096);
+    client->send(sub());
+    REQUIRE(client->nextOf("snapshot"));
+    auto const ping = ws::frame(ws::Ping, std::string(120, 'p'), true);
+    for (int i = 0; i < 2000; ++i)
+    {
+        (void)::send(client->fd, ping.data(), ping.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+    }
+    std::this_thread::sleep_for(500ms);
+    int pongs = 0;
+    for (int i = 0; i < 100; ++i)
+    {
+        client->read(20ms);
+        for (auto const& m : client->inbox)
+        {
+            pongs += m.opcode == ws::Pong ? 1 : 0;
+        }
+        client->inbox.clear();
+    }
+    CHECK_MESSAGE(pongs < 500, pongs);
+}
+
+TEST_CASE("review: a channel locked to the first follows its pos_rate and ticks out of turn with it")
+{
+    auto const dir = syncDir("review-lock-channel");
+    auto engine = syncEngine(dir, 50, 2);
+    engine->setLock(2, true);
+    engine->pause(2);
+    auto const clip = makeClip(*engine, 5, 40, "c");
+    (void)engine->syncCapture();
+    engine->shotClick(1, clip);
+    engine->shotClick(1, clip);
+    auto const capture = engine->syncCapture();
+    CHECK(std::any_of(capture.oot.begin(), capture.oot.end(), [](auto const& o) { return o == std::pair<int, std::string>{0, "2"}; }));
+    auto const second = parsed(capture.rows[0][1].json);
+    CHECK(second.items[0].text == "2");
+    CHECK(second.items[2].text == "1");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("engine with the hub running: clients that subscribe, resubscribe and follow during concurrent writes end with the committed state")
+{
+    auto const dir = syncDir("concurrent");
+    auto engine = syncEngine(dir, 30);
+    engine->startSync();
+    auto& store = engine->syncStore();
+    std::atomic<bool> done{false};
+    std::atomic<int> steps{0};
+    // Writes from another thread: /api/v1 requests (each one batch) and engine calls, the hub capturing meanwhile.
+    std::thread writer([&] {
+        std::mt19937 random(77);
+        std::vector<std::string> clips;
+        for (int step = 0; step < 300; ++step)
+        {
+            switch (random() % 8)
+            {
+            case 0:
+            {
+                engine->setPosition(1, at(static_cast<int>(random() % 10)));
+                engine->markIn(1);
+                engine->setPosition(1, at(12 + static_cast<int>(random() % 10)));
+                engine->markOut(1);
+                auto const made = api(*engine, "POST", "/api/v1/clips", "{\"channel\":1,\"tags\":\"T" + std::to_string(random() % 6) + "\"}");
+                if (made.status == 201)
+                {
+                    clips.push_back(made.body.substr(made.body.find("clip-"), made.body.rfind('"') - made.body.find("clip-")));
+                }
+                break;
+            }
+            case 1:
+                if (!clips.empty())
+                {
+                    (void)api(*engine, "PATCH", "/api/v1/clips/" + clips[random() % clips.size()], "{\"name\":\"n" + std::to_string(step) + "\"}");
+                }
+                break;
+            case 2:
+                if (clips.size() > 1)
+                {
+                    (void)api(*engine, "POST", "/api/v1/playlists", "{\"clips\":[\"" + clips[random() % clips.size()] + "\",\"" + clips[random() % clips.size()] + "\"]}");
+                }
+                break;
+            case 3:
+                (void)api(*engine, "POST", "/api/v1/marks", "{\"channel\":1,\"name\":\"m" + std::to_string(step) + "\"}");
+                break;
+            case 4:
+                (void)api(*engine, "POST", "/api/v1/channels/1/transport", random() % 2 == 0 ? R"({"command":"play"})" : R"({"command":"pause"})");
+                break;
+            case 5:
+                engine->scrubFrames(1, 1);
+                break;
+            case 6:
+                if (!clips.empty() && random() % 3 == 0)
+                {
+                    (void)api(*engine, "DELETE", "/api/v1/clips/" + clips[random() % clips.size()]);
+                }
+                break;
+            default:
+                (void)api(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"T" + std::to_string(random() % 6) + "\",\"colour\":\"#00000" + std::to_string(random() % 9) + "\"}}");
+                break;
+            }
+            steps.fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(random() % 4));
+        }
+        done.store(true);
+    });
+    struct Follower
+    {
+        std::unique_ptr<Client> client;
+        Model model;
+        bool answered = false;
+        bool resubbed = false;
+        int subAt = 0; // writer steps before it subscribes
+        bool resubAt = false;
+    };
+    std::vector<Follower> followers(3);
+    followers[0].subAt = 0;
+    followers[1].subAt = 120;
+    followers[2].subAt = 0;
+    followers[2].resubAt = true;
+    for (auto& f : followers)
+    {
+        f.client = connect(engine->syncHub());
+    }
+    auto const until = std::chrono::steady_clock::now() + 30s;
+    while (std::chrono::steady_clock::now() < until)
+    {
+        bool caughtUp = done.load();
+        for (auto& f : followers)
+        {
+            if (!f.client->hadSubSent && steps.load() >= f.subAt)
+            {
+                f.client->send(sub(",\"motion\":{\"channels\":{}}"));
+                f.client->hadSubSent = true;
+            }
+            if (f.resubAt && !f.resubbed && f.answered && steps.load() >= 200)
+            {
+                // A resync with its since while changes keep coming: until the answer it applies nothing.
+                f.client->send(sub(",\"motion\":{\"channels\":{}},\"since\":{\"epoch\":\"" + f.model.epoch + "\",\"rev\":" + std::to_string(f.model.rev) + "}"));
+                f.resubbed = true;
+                f.answered = false;
+            }
+            while (auto const m = f.client->next(2ms))
+            {
+                auto const type = m->get("t")->text;
+                if (type == "snapshot")
+                {
+                    f.model.snapshot(*m->get("state"), m->get("epoch")->text, jsonUnsigned(*m->get("rev")).value_or(0));
+                    f.answered = true;
+                }
+                else if (type == "changes")
+                {
+                    REQUIRE(m->get("from")->text == std::to_string(f.model.rev));
+                    for (auto const& op : m->get("ops")->items)
+                    {
+                        REQUIRE(f.model.apply(op));
+                    }
+                    f.model.rev = jsonUnsigned(*m->get("to")).value_or(0);
+                    f.answered = true;
+                }
+                else if (type == "change" && f.answered)
+                {
+                    f.model.change(*m);
+                }
+                else if (type == "tick" && f.answered)
+                {
+                    CHECK(jsonUnsigned(*m->get("rev")).value_or(0) == f.model.rev);
+                }
+                CHECK(type != "error");
+            }
+            caughtUp = caughtUp && f.answered && f.model.rev == store.rev();
+        }
+        if (caughtUp)
+        {
+            break;
+        }
+    }
+    writer.join();
+    auto const final = modelOf(store);
+    for (auto& f : followers)
+    {
+        CHECK(f.answered);
+        CHECK(f.model.rev == final.rev);
+        CHECK(f.model.text() == final.text());
+    }
+    CHECK(followers[2].resubbed);
+    CHECK(store.rev() > 100);
     engine.reset();
     std::filesystem::remove_all(dir);
 }

@@ -748,6 +748,10 @@ struct HttpServer::Impl
                 auto const message = responseText(response);
                 sendAll(job.fd, message.data(), message.size());
                 drop.push_back(job.fd);
+                if (response.written)
+                {
+                    response.written();
+                }
             }
             std::lock_guard lock{connMu};
             for (auto& conn : conns)

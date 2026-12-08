@@ -38,7 +38,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace replay
@@ -133,6 +135,9 @@ struct MultiviewState
     };
     std::vector<Camera> cameras;
 };
+
+// Tag ids as names with a map from Engine::tagNameMap().
+[[nodiscard]] std::string tagNamesWith(std::map<std::string, std::string> const& names, std::string const& ids);
 
 class Engine
 {
@@ -273,8 +278,15 @@ public:
     [[nodiscard]] std::vector<Tag> tags() const;
     // A comma list of names as tag ids (any case finds a tag; a name with none makes one at the list's end).
     std::string tagIdsFor(std::string const& names);
-    // Tag ids as their names ("Goal, Home"; /api/v1 and the export).
+    // Tag ids as their names ("Goal, Home"; /api/v1 and the export). For many clips: tagNameMap() once and
+    // tagNamesWith().
     [[nodiscard]] std::string tagNames(std::string const& ids) const;
+    [[nodiscard]] std::map<std::string, std::string> tagNameMap() const;
+    // Empty, or why a comma list of names cannot be written: a name that no tag has must be a tag (1–40
+    // characters, no comma). A tag kept from before 1.8.7-lm.15 may be longer.
+    [[nodiscard]] std::string checkTagNames(std::string const& names) const;
+    // The list as it was (/api/v1: a failed clip write takes back the tags it made).
+    void setTags(std::vector<Tag> const& tags);
     // The list's names, in order.
     [[nodiscard]] std::vector<std::string> tagList() const;
     void setTagList(std::vector<std::string> const& tags);
@@ -482,7 +494,8 @@ public:
     // following it go out of turn. Lock held or not.
     void courseChanged(int channel);
     // The rows of every motion stream now, after committing the engine's own changes (the hub's capture).
-    sync::Capture syncCapture();
+    // `slow`: the 1/s streams are read now (their tick), else their rows read last.
+    sync::Capture syncCapture(bool slow = true);
     [[nodiscard]] std::vector<sync::Stream> syncStreams() const;
     // GET /api/v2/state: the collections in `collections`, the streams in `motion` (by index), at one rev.
     [[nodiscard]] std::string syncStateJson(sync::Mask collections, std::vector<bool> const& motion);
@@ -529,25 +542,32 @@ public:
     void setReadAheadObserver(std::function<void(ReadAhead::Request const&, std::uint64_t)> observer);
 
 private:
-    // The tag list (lock held).
-    [[nodiscard]] std::vector<Tag> storedTags() const;
+    // The tag list (lock held), parsed once per write of it.
+    [[nodiscard]] std::vector<Tag> const& storedTags() const;
+    mutable std::vector<Tag> tagsCache_;
+    mutable std::uint64_t tagsVersion_ = 0;
+    mutable bool tagsCached_ = false;
     void storeTags(std::vector<Tag> const& tags);
     // A new tag id past every one of `tags` and every one used before.
     std::string newTagId(std::vector<Tag> const& tags);
     // The first start of 1.8.7-lm.15: names become tags (SPECIFICATION.md §14.1).
     void migrateTags();
     // Sync (lock held): the collections now, the ones whose catalog part changed since the last commit (all: every one).
-    std::vector<sync::CollectionState> syncState(bool all);
+    // The changes since the last commit (incremental), and every collection read now (a reset, the fresh read).
+    std::vector<sync::CollectionState> syncState();
+    std::vector<sync::CollectionState> syncFull();
+    sync::Entity syncClipEntity(ClipRef const& clip) const;
+    sync::Entity syncPlaylistEntity(Catalog::Playlist const& playlist, std::function<ClipRef const*(std::string const&)> const& clip) const;
+    // The index of which playlists hold which clips (null entries: the playlist is gone).
+    void syncIndexPlaylist(std::string const& id, std::vector<PlaylistEntry> const* entries);
     std::vector<sync::Entity> syncChannels();
     std::vector<sync::Entity> syncCameras() const;
     std::vector<sync::Entity> syncOperators() const;
     sync::Entity syncConfig();
-    std::vector<sync::Entity> syncClips() const;
-    std::vector<sync::Entity> syncPlaylists() const;
     std::vector<sync::Entity> syncTags() const;
     std::vector<sync::Entity> syncMarks() const;
     std::vector<sync::Entity> syncAudio() const;
-    std::vector<std::vector<sync::Row>> syncRows();
+    std::vector<std::vector<sync::Row>> syncRows(bool slow);
     // A new epoch at rev 1 with the state as it is (start, an import); lock held.
     void resetSync();
     // Makes the store, the hub and its source (constructor).
@@ -975,7 +995,10 @@ private:
     std::string syncEngines_;
     std::chrono::steady_clock::time_point syncEnginesAt_{};
     std::vector<std::vector<sync::Row>> syncSlowRows_;
-    std::chrono::steady_clock::time_point syncSlowAt_{};
+    // The clips as last committed (their ranges make the playlists' duration_ns), and which playlists hold which.
+    std::unordered_map<std::string, ClipRef> syncClipCache_;
+    std::map<std::string, std::set<std::string>> syncClipsOfList_;
+    std::map<std::string, std::set<std::string>> syncListsOfClip_;
     PreviewMosaic* mosaic_ = nullptr;
     std::uint64_t mosaicStep_ = 1;
     std::function<PreviewStatus()> previewStatus_;

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Instance sync (SPECIFICATION.md §14.2; the stack's docs/ui-and-widgets.md §4.4): the committed state of every
@@ -43,17 +44,22 @@ struct Entity
     std::vector<Field> fields;
 };
 
-// What a collection holds now, in the order its entities were made (the snapshot keeps that order).
+// What a collection holds now, in the order its entities were made (the snapshot keeps that order). `partial`: only
+// the entities that may have changed (the others stay as committed), and `removed` the ids that may be gone.
 struct CollectionState
 {
     int collection = 0;
     std::vector<Entity> entities;
+    bool partial = false;
+    std::vector<std::string> removed;
 };
 
+// An op of a batch: its collection and where its JSON is in the batch's `change`.
 struct Op
 {
     int collection = 0;
-    std::string json;
+    std::size_t at = 0;
+    std::size_t size = 0;
 };
 
 struct Batch
@@ -61,11 +67,13 @@ struct Batch
     std::uint64_t rev = 0;
     std::chrono::steady_clock::time_point at{};
     std::vector<Op> ops;
-    // The encoded ops; `total`: the bytes of every batch committed up to this one (this epoch).
+    // {"t":"change","rev":N,"ops":[…every op…]}: the batch's only copy of its ops.
+    std::string change;
+    // The bytes kept (`change`); `total`: the bytes of every batch committed up to this one (this epoch).
     std::size_t bytes = 0;
     std::uint64_t total = 0;
-    // {"t":"change","rev":N,"ops":[…every op…]}
-    std::string change;
+    [[nodiscard]] std::string_view json(Op const& op) const { return std::string_view(change).substr(op.at, op.size); }
+    [[nodiscard]] std::string_view json(std::size_t i) const { return json(ops[i]); }
 };
 
 struct Limits
@@ -138,6 +146,7 @@ public:
     // The same reads with mutex() held by the caller.
     [[nodiscard]] std::uint64_t revLocked() const { return rev_; }
     [[nodiscard]] std::string const& epochLocked() const { return epoch_; }
+    [[nodiscard]] std::uint64_t generationLocked() const { return generation_; }
     [[nodiscard]] std::optional<std::vector<std::shared_ptr<Batch const>>> batchesAfterLocked(std::uint64_t rev) const;
     [[nodiscard]] Snapshot snapshotLocked(Mask collections) const;
     [[nodiscard]] std::string entityLocked(int collection, std::string const& id) const;

@@ -69,6 +69,7 @@ struct Hub::Conn
         std::string data;
         bool change = false;
         std::uint64_t rev = 0; // a change's
+        bool pong = false;
     };
     std::deque<Frame> out;
     std::size_t offset = 0;      // bytes of out.front() written
@@ -102,6 +103,8 @@ struct Hub::Conn
     bool closing = false;
     bool gone = false;
     Clock::time_point closeAt{};
+    // The store's generation (epoch) it follows; another: frozen until it is closed with 4006.
+    std::uint64_t epochSeen = 0;
     std::string agent;
 
     [[nodiscard]] bool wants(std::size_t stream, std::string const& id) const
@@ -137,6 +140,7 @@ void Hub::start()
     wakeFd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     run_.store(true);
     thread_ = std::thread([this] { loop(); });
+    captureThread_ = std::thread([this] { captureLoop(); });
 }
 
 void Hub::stop()
@@ -146,10 +150,19 @@ void Hub::stop()
         return;
     }
     wakeUp();
+    {
+        std::lock_guard lock{captureMu_};
+        captureCv_.notify_all();
+    }
+    if (captureThread_.joinable())
+    {
+        captureThread_.join();
+    }
     if (thread_.joinable())
     {
         thread_.join();
     }
+    events_.clear();
     for (auto& conn : conns_)
     {
         auto const frame = ws::closeFrame(1001, "stopping");
@@ -193,7 +206,14 @@ void Hub::attach(int fd, std::string leftover)
 
 void Hub::courseChanged()
 {
+    std::lock_guard lock{captureMu_};
     courseAsked_.store(true);
+    captureCv_.notify_all();
+}
+
+void Hub::epochAnswered()
+{
+    answeredGeneration_.store(store_.generation());
     wakeUp();
 }
 
@@ -278,8 +298,21 @@ void Hub::queue(Conn& conn, std::string frame, bool change, std::uint64_t rev)
     conn.lastQueued = Clock::now();
 }
 
-void Hub::queueControl(Conn& conn, std::string frame)
+void Hub::queueControl(Conn& conn, std::string frame, bool pong)
 {
+    if (pong)
+    {
+        // One pong waiting at most: a newer replaces it (RFC 6455 §5.5.3 allows answering only the last ping).
+        for (std::size_t i = conn.offset > 0 ? 1 : 0; i < conn.out.size(); ++i)
+        {
+            if (conn.out[i].pong)
+            {
+                conn.outBytes -= conn.out[i].data.size();
+                conn.out.erase(conn.out.begin() + static_cast<long>(i));
+                break;
+            }
+        }
+    }
     if (conn.out.empty())
     {
         conn.lastProgress = Clock::now();
@@ -287,7 +320,7 @@ void Hub::queueControl(Conn& conn, std::string frame)
     conn.outBytes += frame.size();
     // Never inside a frame that is half written.
     auto const at = conn.offset > 0 ? conn.out.begin() + 1 : conn.out.begin();
-    conn.out.insert(at, Conn::Frame{std::move(frame), false, 0});
+    conn.out.insert(at, Conn::Frame{std::move(frame), false, 0, pong});
 }
 
 void Hub::dropUnsent(Conn& conn)
@@ -361,6 +394,11 @@ void Hub::flush(Conn& conn)
 void Hub::pump(Conn& conn)
 {
     if (conn.closing || !conn.answered)
+    {
+        return;
+    }
+    // A connection of the epoch before gets nothing of the new one (it is closed with 4006 soon).
+    if (conn.epochSeen != store_.generation())
     {
         return;
     }
@@ -453,10 +491,10 @@ std::string Hub::tickJson(Conn const& conn, Capture const& capture, std::vector<
     return s;
 }
 
-void Hub::tickAll(Capture const& capture, bool regular, std::vector<std::pair<int, std::string>> const& oot)
+void Hub::tickAll(Event const& event)
 {
-    auto const now = Clock::now();
-    auto const index = ticks_.load();
+    auto const& capture = event.capture;
+    auto const& oot = event.oot;
     auto const baseHz = std::max<long>(1, 1000 / std::max<long>(1, static_cast<long>(options_.tick.count())));
     for (auto& holder : conns_)
     {
@@ -465,18 +503,9 @@ void Hub::tickAll(Capture const& capture, bool regular, std::vector<std::pair<in
         {
             continue;
         }
-        auto const offer = [&](std::string s, bool isOot) {
-            if (conn.pending)
-            {
-                // One pending tick: replaced by one of every subscribed row, taken now.
-                conn.pending = Conn::Pending{tickJson(conn, capture, nullptr), conn.pending->oot || isOot, capture.rev, capture.taiNs};
-                return;
-            }
-            conn.pending = Conn::Pending{std::move(s), isOot, capture.rev, capture.taiNs};
-        };
         // The rows due now: the streams whose turn it is (regular) and the rows out of turn, in one tick.
         std::vector<bool> due(streams_.size(), false);
-        if (regular)
+        if (event.regular)
         {
             for (std::size_t i = 0; i < streams_.size(); ++i)
             {
@@ -485,7 +514,7 @@ void Hub::tickAll(Capture const& capture, bool regular, std::vector<std::pair<in
                     continue;
                 }
                 auto const period = std::max<long>(1, std::lround(static_cast<double>(baseHz) / std::max(1, streams_[i].hz)));
-                auto const n = static_cast<long>(index);
+                auto const n = static_cast<long>(event.index);
                 due[i] = n % period == 0 && (n / period) % conn.motion[i].every == 0;
             }
         }
@@ -512,19 +541,30 @@ void Hub::tickAll(Capture const& capture, bool regular, std::vector<std::pair<in
                 s += (s.empty() ? "" : ",") + quote(streams_[i].name) + ":[" + rows + "]";
             }
         }
-        // Liveness: a message at least every idle_ms, an empty tick when nothing else went.
-        if (!s.empty() || (regular && now - conn.lastQueued >= options_.idle - options_.tick))
+        if (s.empty())
         {
-            offer(std::move(s), isOot);
+            continue; // nothing of it now (an empty tick for liveness comes from the socket thread's own timer)
+        }
+        if (conn.pending)
+        {
+            // One pending tick: replaced by one of every subscribed row, taken now.
+            conn.pending = Conn::Pending{tickJson(conn, capture, nullptr), conn.pending->oot || isOot, capture.rev, capture.taiNs};
+        }
+        else
+        {
+            conn.pending = Conn::Pending{std::move(s), isOot, capture.rev, capture.taiNs};
         }
     }
 }
 
 void Hub::answerSub(Conn& conn, std::uint64_t sinceRev, std::string const& sinceEpoch, bool haveSince, Mask mask)
 {
-    // Everything not yet written goes; the answer is taken at R and the connection follows the batches after R, in
-    // one step under the store's lock.
-    dropUnsent(conn);
+    // A second sub: everything not yet written goes (never the hello of a first). The answer is taken at R and the
+    // connection follows the batches after R, in one step under the store's lock.
+    if (conn.hadSub)
+    {
+        dropUnsent(conn);
+    }
     std::optional<std::vector<std::shared_ptr<Batch const>>> batches;
     Snapshot snapshot;
     std::uint64_t rev = 0;
@@ -543,6 +583,7 @@ void Hub::answerSub(Conn& conn, std::uint64_t sinceRev, std::string const& since
             snapshot = store_.snapshotLocked(mask);
         }
         conn.cursor = rev;
+        conn.epochSeen = store_.generationLocked();
     }
     if (batches)
     {
@@ -703,14 +744,99 @@ void Hub::handleMessage(Conn& conn, std::string const& text)
     closeWith(conn, kBadMessage, type.empty() ? "a message needs t" : "unknown message " + type);
 }
 
-void Hub::loop()
+void Hub::captureLoop()
 {
+    // The function's state is taken here, never on the socket thread: a capture may wait for the function's lock
+    // (a long write) while the sockets go on (pings, empty ticks, changes already committed).
     auto nextTick = Clock::now() + options_.tick;
     auto lastOot = Clock::now() - options_.ootGap;
-    bool ootPending = false;
+    std::uint64_t index = 0;
+    auto const baseHz = std::max<long>(1, 1000 / std::max<long>(1, static_cast<long>(options_.tick.count())));
+    int slowest = 1;
+    for (auto const& stream : streams_)
+    {
+        slowest = std::max(slowest, static_cast<int>(std::lround(static_cast<double>(baseHz) / std::max(1, stream.hz))));
+    }
     std::vector<std::pair<int, std::string>> deferred;
-    std::uint64_t generation = store_.generation();
+    while (run_.load())
+    {
+        bool regular = false;
+        bool ootDue = false;
+        {
+            std::unique_lock lock{captureMu_};
+            while (run_.load())
+            {
+                auto const now = Clock::now();
+                regular = now >= nextTick;
+                ootDue = (courseAsked_.load() || !deferred.empty()) && now >= lastOot + options_.ootGap;
+                if (regular || ootDue)
+                {
+                    break;
+                }
+                auto wakeAt = nextTick;
+                if (courseAsked_.load() || !deferred.empty())
+                {
+                    wakeAt = std::min(wakeAt, lastOot + options_.ootGap);
+                }
+                captureCv_.wait_until(lock, wakeAt);
+            }
+            courseAsked_.store(false);
+        }
+        if (!run_.load())
+        {
+            break;
+        }
+        // The slow streams on the tick they go with (every `slowest`-th regular tick).
+        bool const slow = regular && index % static_cast<std::uint64_t>(slowest) == 0;
+        auto capture = source_.capture(slow);
+        auto const now = Clock::now();
+        for (auto const& key : capture.oot)
+        {
+            if (std::find(deferred.begin(), deferred.end(), key) == deferred.end())
+            {
+                deferred.push_back(key);
+            }
+        }
+        capture.oot.clear();
+        Event event;
+        event.regular = regular;
+        event.index = index;
+        if (!deferred.empty() && now >= lastOot + options_.ootGap)
+        {
+            event.oot = std::move(deferred);
+            deferred.clear();
+            lastOot = now;
+        }
+        event.capture = std::move(capture);
+        if (regular || !event.oot.empty())
+        {
+            std::lock_guard lock{captureMu_};
+            events_.push_back(std::move(event));
+            // A socket thread that cannot keep up keeps the newest few (ticks are replaced anyway).
+            while (events_.size() > 8)
+            {
+                events_.pop_front();
+            }
+        }
+        wakeUp();
+        if (regular)
+        {
+            ++index;
+            ticks_.fetch_add(1);
+            nextTick += options_.tick;
+            if (nextTick < now)
+            {
+                nextTick = now + options_.tick;
+            }
+        }
+    }
+}
+
+void Hub::loop()
+{
     char buf[65536];
+    Clock::time_point epochChanged{};
+    std::uint64_t generation = store_.generation();
     while (run_.load())
     {
         {
@@ -721,7 +847,7 @@ void Hub::loop()
                 ::fcntl(fd, F_SETFL, (flags < 0 ? 0 : flags) | O_NONBLOCK);
                 auto conn = std::make_unique<Conn>();
                 conn->fd = fd;
-                conn->generation = generation;
+                conn->epochSeen = store_.generation();
                 conn->nextPing = Clock::now() + options_.ping;
                 if (conns_.size() >= options_.maxConnections)
                 {
@@ -737,7 +863,7 @@ void Hub::loop()
                         conn->decoder.feed(leftover.data(), leftover.size(), messages);
                         for (auto const& m : messages)
                         {
-                            if (m.opcode == ws::Text)
+                            if (m.opcode == ws::Text && !conn->closing)
                             {
                                 handleMessage(*conn, m.payload);
                             }
@@ -748,11 +874,20 @@ void Hub::loop()
             }
             attaching_.clear();
         }
+        // Wake for the next ping, empty tick, sub deadline or stall: at most 100 ms later.
         auto now = Clock::now();
-        auto wakeAt = nextTick;
-        if (ootPending)
+        auto wakeAt = now + std::chrono::milliseconds(100);
+        for (auto const& conn : conns_)
         {
-            wakeAt = std::min(wakeAt, lastOot + options_.ootGap);
+            wakeAt = std::min(wakeAt, conn->nextPing);
+            if (conn->answered && !conn->closing)
+            {
+                wakeAt = std::min(wakeAt, conn->lastQueued + options_.idle - options_.tick);
+            }
+            if (conn->closing)
+            {
+                wakeAt = std::min(wakeAt, conn->closeAt);
+            }
         }
         auto const wait = std::chrono::duration_cast<std::chrono::milliseconds>(wakeAt - now).count();
         std::vector<pollfd> fds;
@@ -761,7 +896,7 @@ void Hub::loop()
         {
             fds.push_back(pollfd{conn->fd, static_cast<short>(POLLIN | (conn->out.empty() ? 0 : POLLOUT)), 0});
         }
-        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::clamp<long long>(wait, 0, 100)));
+        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::clamp<long long>(wait + 1, 0, 100)));
         if ((fds[0].revents & POLLIN) != 0)
         {
             std::uint64_t value = 0;
@@ -805,7 +940,7 @@ void Hub::loop()
                     handleMessage(conn, m.payload);
                     break;
                 case ws::Ping:
-                    queueControl(conn, ws::frame(ws::Pong, m.payload));
+                    queueControl(conn, ws::frame(ws::Pong, m.payload), true);
                     break;
                 case ws::Pong:
                     conn.pingsUnanswered = 0;
@@ -823,57 +958,40 @@ void Hub::loop()
             }
         }
         now = Clock::now();
-        // A new epoch (an import): every connection goes, its client comes back for a snapshot.
-        if (auto const g = store_.generation(); g != generation)
+        // A new epoch (an import): the connections of the one before get nothing more and go with 4006 once the
+        // import's answer is written (epochAnswered), at the latest 2 s later. Their clients come back for a snapshot.
+        auto const g = store_.generation();
+        if (g != generation)
         {
             generation = g;
-            for (auto& conn : conns_)
+            epochChanged = now;
+        }
+        bool const answered = answeredGeneration_.load() == g || now - epochChanged >= std::chrono::seconds(2);
+        for (auto& conn : conns_)
+        {
+            if (!conn->closing && conn->epochSeen != g && (answered || !conn->answered))
             {
-                if (conn->generation != g)
+                if (conn->answered)
                 {
                     closeWith(*conn, kNewEpoch, "the state was replaced");
                 }
-            }
-        }
-        if (courseAsked_.exchange(false))
-        {
-            ootPending = true;
-        }
-        bool const regular = now >= nextTick;
-        bool const ootNow = ootPending && now >= lastOot + options_.ootGap;
-        if (regular || ootNow)
-        {
-            auto const capture = source_.capture();
-            for (auto const& key : capture.oot)
-            {
-                if (std::find(deferred.begin(), deferred.end(), key) == deferred.end())
+                else
                 {
-                    deferred.push_back(key);
+                    conn->epochSeen = g; // no sub yet: its hello's epoch is only for logs
                 }
             }
-            std::vector<std::pair<int, std::string>> oot;
-            if (!deferred.empty() && now >= lastOot + options_.ootGap)
-            {
-                oot = std::move(deferred);
-                deferred.clear();
-                lastOot = now;
-                ootPending = false;
-            }
-            else
-            {
-                ootPending = !deferred.empty();
-            }
-            tickAll(capture, regular, oot);
-            if (regular)
-            {
-                ticks_.fetch_add(1);
-                nextTick += options_.tick;
-                if (nextTick < now)
-                {
-                    nextTick = now + options_.tick;
-                }
-            }
-            store_.expire();
+        }
+        // The captures the capture thread made (ticks regular or out of turn).
+        std::deque<Event> events;
+        {
+            std::lock_guard lock{captureMu_};
+            events.swap(events_);
+        }
+        for (auto const& event : events)
+        {
+            lastTai_ = event.capture.taiNs;
+            lastTaiAt_ = Clock::now();
+            tickAll(event);
         }
         for (auto& holder : conns_)
         {
@@ -894,9 +1012,11 @@ void Hub::loop()
                 }
                 else if (now >= conn.nextPing)
                 {
-                    if (conn.pingsUnanswered >= 2)
+                    // The ping before is unanswered when the next is due: dead, so a vanished client goes within two
+                    // ping intervals (10 s).
+                    if (conn.pingsUnanswered >= 1)
                     {
-                        closeWith(conn, kDead, "no pong to the last two pings");
+                        closeWith(conn, kDead, "no pong to the ping " + std::to_string(options_.ping.count()) + " ms ago");
                     }
                     else
                     {
@@ -904,6 +1024,13 @@ void Hub::loop()
                         ++conn.pingsUnanswered;
                         conn.nextPing = now + options_.ping;
                     }
+                }
+                // Liveness: a message at least every idle_ms; an empty tick when nothing else went. It needs nothing of
+                // the function, so it goes also while a capture waits for the function's lock.
+                if (!conn.closing && conn.answered && !conn.pending && conn.epochSeen == g && now - conn.lastQueued >= options_.idle - options_.tick)
+                {
+                    conn.pending = Conn::Pending{{}, false, store_.rev(),
+                        lastTai_ + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastTaiAt_).count())};
                 }
             }
             pump(conn);

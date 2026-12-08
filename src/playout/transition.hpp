@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace replay
@@ -66,6 +67,9 @@ bool readEntryTransition(Json const& item, PlaylistEntry& entry, std::string& pr
 // A playlist's `duration_ns` (its entries at their speeds, a transition into an auto-advanced entry overlapping the
 // two; a skipped entry or one whose clip is gone counts nothing). `clips`: every clip.
 [[nodiscard]] std::uint64_t playlistDurationNs(std::vector<PlaylistEntry> const& entries, std::vector<ClipRef> const& clips, std::int64_t framePeriod);
+// The same with the clips found by id (null: none).
+[[nodiscard]] std::uint64_t playlistDurationNs(std::vector<PlaylistEntry> const& entries, std::function<ClipRef const*(std::string const&)> const& clip,
+    std::int64_t framePeriod);
 // Merges the members of an aux object into `aux` (a partial object keeps the other fields). False with `problem`.
 bool readAux(Json const& item, AuxTrack& aux, std::string& problem);
 } // namespace replay

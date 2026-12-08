@@ -19,6 +19,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <optional>
 #include <sstream>
 
 namespace replay
@@ -201,14 +203,16 @@ std::string timecode(Config const& cfg, std::uint64_t ns)
 }
 
 // /api/v1 shows a clip's tags as names ("Goal, Home"), as before tag ids.
-std::string clipJson(ClipRef const& clip, Engine const& engine)
+// `names`: the tag names by id (Engine::tagNameMap, once for a list); null: read for this clip.
+std::string clipJson(ClipRef const& clip, Engine const& engine, std::map<std::string, std::string> const* names = nullptr)
 {
     auto const& cfg = engine.config();
+    auto const tags = names != nullptr ? tagNamesWith(*names, clip.tags) : engine.tagNames(clip.tags);
     std::ostringstream out;
     out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
         << ",\"out_ns\":" << clip.outNs << ",\"in_tc\":\"" << timecode(cfg, clip.inNs) << "\",\"out_tc\":\"" << timecode(cfg, clip.outNs)
         << "\",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\"" << jsonEscape(clip.audio) << "\",\"colour\":\""
-        << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(engine.tagNames(clip.tags)) << "\",\"end\":\"" << endActionName(clip.end)
+        << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(tags) << "\",\"end\":\"" << endActionName(clip.end)
         << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId) << "\",\"time_scale\":" << clip.timeScale
         << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << ",\"real_duration_ns\":" << static_cast<std::uint64_t>(static_cast<double>(clip.outNs - clip.inNs) * clip.timeScale) << "}";
     return out.str();
@@ -650,8 +654,21 @@ HttpResponse channelCommand(Engine& engine, int channel, std::string const& acti
     return json(200, engine.statusJson());
 }
 
+HttpResponse patchClipFields(Engine& engine, std::string const& id, Json const& body, std::optional<std::vector<Engine::Tag>>& tagsBefore);
+
 // PATCH /api/v1/clips/{id}: the given fields change, the others stay.
 HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
+{
+    std::optional<std::vector<Engine::Tag>> tagsBefore;
+    auto const answer = patchClipFields(engine, id, body, tagsBefore);
+    if (answer.status >= 400 && tagsBefore)
+    {
+        engine.setTags(*tagsBefore);
+    }
+    return answer;
+}
+
+HttpResponse patchClipFields(Engine& engine, std::string const& id, Json const& body, std::optional<std::vector<Engine::Tag>>& tagsBefore)
 {
     auto clip = engine.clip(id);
     if (clip.id.empty())
@@ -671,9 +688,15 @@ HttpResponse patchClip(Engine& engine, std::string const& id, Json const& body)
     }
     clip.camera = static_cast<int>(camera);
     fields.string("colour", clip.colour);
-    // Names (any case finds a tag; a new name makes one): the clip keeps their ids.
+    // Names (any case finds a tag; a new name makes one): the clip keeps their ids. A name that is not a tag is 400;
+    // when the edit fails the tags it made go again (ClipTags).
     if (std::string names; fields.string("tags", names))
     {
+        if (auto const problem = engine.checkTagNames(names); !problem.empty())
+        {
+            return error(400, problem);
+        }
+        tagsBefore = engine.tags();
         clip.tags = engine.tagIdsFor(names);
     }
     bool force = false; // a longer range at the protection cap
@@ -957,7 +980,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
         {
             return error(400, imported.error);
         }
-        return json(200, std::string("{\"ok\":true,\"restart_required\":") + (imported.restartRequired ? "true" : "false") + "}");
+        auto response = json(200, std::string("{\"ok\":true,\"restart_required\":") + (imported.restartRequired ? "true" : "false") + "}");
+        // The import started a new epoch: the sync connections of the one before go (4006) once this answer is out.
+        response.written = [&engine] { engine.syncHub().epochAnswered(); };
+        return response;
     }
     if (path == "/api/v1/nmos")
     {
@@ -1233,9 +1259,10 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
     if (path == "/api/v1/clips" && method == "GET")
     {
         std::string out = "[";
+        auto const names = engine.tagNameMap();
         for (auto const& clip : engine.clips())
         {
-            out += (out.size() > 1 ? "," : "") + clipJson(clip, engine);
+            out += (out.size() > 1 ? "," : "") + clipJson(clip, engine, &names);
         }
         return json(200, out + "]");
     }
@@ -1285,9 +1312,16 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
             }
         }
         std::string problem;
+        if (auto const bad = engine.checkTagNames(tags); !bad.empty())
+        {
+            return error(400, bad);
+        }
+        // The tags it names are made only when the clip is (a failed create takes them back).
+        auto const tagsBefore = engine.tags();
         auto const id = engine.createClip(channel, name, allAngles, force, problem, colour, tags.empty() ? std::string{} : engine.tagIdsFor(tags), angles, postRoll);
         if (id.empty())
         {
+            engine.setTags(tagsBefore);
             // 409 only for the protection cap: the caller may retry with force.
             return error(problem.rfind("protected ranges", 0) == 0 ? 409 : 400, problem);
         }
@@ -1804,18 +1838,48 @@ HttpResponse respond(Engine& engine, HttpRequest const& request, std::string con
 
 HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml, std::string const& operatorHtml)
 {
-    auto response = respond(engine, request, indexHtml, operatorHtml);
     // Instance sync (SPECIFICATION.md §14.2): what a write changed is one batch, committed before its answer goes. An
-    // /api/v1 write runs its engine calls first and is committed here (the v2 commands commit under the engine lock,
-    // Engine::syncWrite).
-    if (request.method != "GET" && !request.method.empty() && engine.bufferReady())
+    // /api/v1 write of the catalog or a channel runs under the engine lock with its commit (Engine::syncWrite), so no
+    // capture comes between its engine calls. Writes that take long without the engine (uploads, a clip's export or
+    // consolidation, the config import) and the job lists (their own locks) are committed after their handler.
+    auto const& path = request.path;
+    bool const write = request.method != "GET" && !request.method.empty() && engine.bufferReady();
+    auto const under = [&] {
+        if (!write)
+        {
+            return false;
+        }
+        auto const tail = suffixAfter(path, "/");
+        if (path.rfind("/api/v1/clips", 0) == 0)
+        {
+            return tail != "export" && tail != "exports" && tail != "consolidate" && tail != "render";
+        }
+        for (char const* prefix : {"/api/v1/playlists", "/api/v1/tags", "/api/v1/marks", "/api/v1/audio", "/api/v1/channels/", "/api/v1/control", "/api/v1/shotbox/",
+                 "/api/v1/operators/"})
+        {
+            if (path.rfind(prefix, 0) == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }();
+    HttpResponse response;
+    if (under)
     {
-        engine.commitSync();
+        response = engine.syncWrite([&] { return respond(engine, request, indexHtml, operatorHtml); }).first;
+    }
+    else
+    {
+        response = respond(engine, request, indexHtml, operatorHtml);
+        if (write)
+        {
+            engine.commitSync();
+        }
     }
     // A change of the lists clients show: the status says so at once (lists_version), every client reads them again.
     if (request.method != "GET" && !request.method.empty() && response.status < 400)
     {
-        auto const& path = request.path;
         for (char const* prefix : {"/api/v1/clips", "/api/v1/playlists", "/api/v1/tags", "/api/v1/marks", "/api/v1/audio", "/api/v1/uploads", "/api/v1/config/import"})
         {
             if (path.rfind(prefix, 0) == 0)

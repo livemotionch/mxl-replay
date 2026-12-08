@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -33,6 +34,31 @@ public:
         State,
     };
     [[nodiscard]] std::uint64_t version(Part part) const;
+    // The ids of the clips, playlists or audio items written since the last take (sync's change capture);
+    // `all`: every one may have changed.
+    struct Dirty
+    {
+        bool all = false;
+        std::set<std::string> ids;
+    };
+    Dirty takeDirty(Part part);
+
+    // A transaction (a savepoint, so they nest): every write inside is kept by commit(), none without it (an
+    // exception, a crash).
+    class Transaction
+    {
+    public:
+        explicit Transaction(Catalog& catalog);
+        ~Transaction();
+        Transaction(Transaction const&) = delete;
+        Transaction& operator=(Transaction const&) = delete;
+        void commit();
+
+    private:
+        Catalog& catalog_;
+        std::string name_;
+        bool done_ = false;
+    };
     // The version of one state key (marks, tags).
     [[nodiscard]] std::uint64_t stateVersion(std::string const& key) const;
 
@@ -61,6 +87,8 @@ public:
     void deletePlaylist(std::string const& id);
     // By name; `madeOrder`: in the order they were stored first.
     [[nodiscard]] std::vector<Playlist> playlists(bool madeOrder = false) const;
+    // One playlist with its entries; empty id when unknown.
+    [[nodiscard]] Playlist playlist(std::string const& id) const;
     // A new entry id, "e-<n>" (SPECIFICATION.md §14.1): never one used before in this catalog.
     [[nodiscard]] std::string nextEntryId();
     // A new tag id, "tag-<n>": never one used before in this catalog, and at least `atLeast`.
@@ -85,13 +113,15 @@ public:
     [[nodiscard]] std::string state(std::string const& key) const;
 
 private:
-    // The next value of the counter kept as state `key` (at least `atLeast`).
-    std::uint64_t takeSerial(std::string const& key, std::uint64_t atLeast);
-    void bump(Part part);
+    // The next `count` values of the counter kept as state `key` (from at least `atLeast`), in one write: the first.
+    std::uint64_t takeSerial(std::string const& key, std::uint64_t atLeast, std::uint64_t count = 1);
+    void bump(Part part, std::string const& id = {});
+    std::uint64_t savepoints_ = 0;
 
     sqlite3* db_ = nullptr;
     mutable std::mutex versionMu_;
     std::uint64_t versions_[4] = {0, 0, 0, 0};
     std::map<std::string, std::uint64_t> stateVersions_;
+    Dirty dirty_[3];
 };
 } // namespace replay
