@@ -139,6 +139,12 @@ struct Nv
     DevPlanes const* last = nullptr;
     Buffer packed;
     Buffer pinned;
+    // The picture downloadV210 left in `packed` (its bytes), named by a number unique in the process; 0 once
+    // `packed` holds something else. A GPU flow's slot is copied from there (gpuWriteDeviceGrain).
+    std::uint64_t packedSerial = 0;
+    std::size_t packedBytes = 0;
+    // Page-locked staging of a grain uploaded into a GPU flow's slot.
+    Buffer upload;
 
     Nv() = default;
     Nv(Nv const&) = delete;
@@ -204,6 +210,8 @@ Nv& nv()
     thread_local Nv state;
     return state;
 }
+
+std::atomic<std::uint64_t> packedSerials{0};
 
 // Stream-ordered allocations from the device's caching pool. cudaFree waits for the
 // whole device, so per-frame cudaMalloc/cudaFree serialised every channel and camera.
@@ -1419,6 +1427,7 @@ std::vector<std::uint8_t> downloadV210(DevPlanes const& planes)
     int const rowBytes = static_cast<int>(v210RowBytes(planes.width));
     std::size_t const bytes = static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(planes.height);
     auto& state = nv();
+    state.packedSerial = 0;
     auto* device = static_cast<std::uint8_t*>(state.packed.ensure(bytes, false));
     auto* pinned = static_cast<std::uint8_t*>(state.pinned.ensure(bytes, true));
     if (device == nullptr || pinned == nullptr)
@@ -1433,6 +1442,8 @@ std::vector<std::uint8_t> downloadV210(DevPlanes const& planes)
     {
         return {};
     }
+    state.packedSerial = ++packedSerials;
+    state.packedBytes = bytes;
     return std::vector<std::uint8_t>(pinned, pinned + bytes);
 }
 
@@ -2062,6 +2073,7 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
     {
         return false;
     }
+    out.serial = state.packedSerial;
     state.last = source;
     return true;
 }
@@ -2099,6 +2111,7 @@ std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, i
         rowBytes = static_cast<int>(v210RowBytes(width));
     }
     std::size_t const bytes = static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(height);
+    state.packedSerial = 0;
     auto* device = static_cast<std::uint8_t*>(state.packed.ensure(bytes, false));
     if (device == nullptr)
     {
@@ -2239,6 +2252,7 @@ bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t
     }
     auto const rowBytes = static_cast<int>(v210RowBytes(width));
     std::size_t const bytes = static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(height);
+    state.packedSerial = 0;
     auto* device = static_cast<std::uint8_t*>(state.packed.ensure(bytes, false));
     auto* staging = static_cast<std::uint8_t*>(state.pinned.ensure(bytes, true));
     if (device == nullptr || staging == nullptr)
@@ -2292,6 +2306,87 @@ bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t s
         return false;
     }
     return true;
+}
+
+bool gpuDeviceUuid(std::uint8_t uuid[16])
+{
+    if (!primeDevice() || cudaFree(nullptr) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    cudaDeviceProp props{};
+    if (cudaGetDeviceProperties(&props, 0) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    std::memcpy(uuid, props.uuid.bytes, 16);
+    return true;
+}
+
+int gpuWriteDeviceGrain(std::uint64_t device, std::uint8_t const* host, std::size_t bytes, std::uint64_t serial)
+{
+    if (device == 0 || bytes == 0 || !prepareNv())
+    {
+        return 0;
+    }
+    auto& state = nv();
+    auto* out = reinterpret_cast<void*>(static_cast<std::uintptr_t>(device));
+    int how = 0;
+    if (serial != 0 && serial == state.packedSerial && state.packed.ptr != nullptr && bytes <= state.packedBytes)
+    {
+        how = cudaMemcpyAsync(out, state.packed.ptr, bytes, cudaMemcpyDeviceToDevice, state.stream) == cudaSuccess ? 1 : 0;
+    }
+    else if (host != nullptr)
+    {
+        // Through page-locked staging (a full-speed DMA): the source is a picture or a grain that is not locked.
+        auto* staging = static_cast<std::uint8_t*>(state.upload.ensure(bytes, true));
+        if (staging == nullptr)
+        {
+            return 0;
+        }
+        std::memcpy(staging, host, bytes);
+        how = cudaMemcpyAsync(out, staging, bytes, cudaMemcpyHostToDevice, state.stream) == cudaSuccess ? 2 : 0;
+    }
+    // The slot is published only after the copy is done.
+    if (how == 0 || cudaStreamSynchronize(state.stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
+    {
+        cudaGetLastError();
+        return 0;
+    }
+    return how;
+}
+
+std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t device, int width, int height, int rowBytes, int quality)
+{
+    if (device == 0 || width < 2 || height < 1)
+    {
+        return {};
+    }
+    auto& state = nv();
+    state.slotKey[0].clear();
+    if (!prepareNv() || !ensureSlot(state.slots[0], width, height))
+    {
+        return {};
+    }
+    if (rowBytes <= 0)
+    {
+        rowBytes = static_cast<int>(v210RowBytes(width));
+    }
+    unpackV210Kernel<<<v210Grid(width, height), 128, 0, state.stream>>>(reinterpret_cast<std::uint8_t const*>(static_cast<std::uintptr_t>(device)), rowBytes,
+        width, height, state.slots[0].y, state.slots[0].cb, state.slots[0].cr, state.slots[0].pitchY, state.slots[0].pitchC);
+    state.last = &state.slots[0];
+    std::vector<std::uint8_t> jpeg;
+    // The encode retrieves its bitstream after a synchronize of the stream, so the unpack, the only read of the slot,
+    // is done when it returns.
+    if (!encodePlanes(state.slots[0], quality, jpeg) || cudaStreamSynchronize(state.stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
+    {
+        cudaGetLastError();
+        state.last = nullptr;
+        return {};
+    }
+    return jpeg;
 }
 
 void* gpuContext()

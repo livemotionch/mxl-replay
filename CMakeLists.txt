@@ -108,9 +108,22 @@ add_library(replay-core STATIC
     src/app/operator_mosaic.cpp
     src/app/mosaic_output.cpp
     src/mxl/io.cpp
+    src/mxl/gpu_flows.cpp
     src/nmos/node.cpp
 )
 target_include_directories(replay-core PUBLIC src third_party)
+# GPU flows (REPLAY_GPU_FLOWS): libmxl-gpu (https://github.com/livemotionch/mxl-gpu) is loaded at run time, never
+# linked. Its C API header comes from an installed mxl-gpu (the image builds 0.1.0 into /opt/mxl-gpu) or, without
+# one, from third_party/mxl-gpu (the same 0.1.0 header, MIT).
+find_package(mxl-gpu 0.1 CONFIG QUIET)
+if(TARGET mxl-gpu::mxl-gpu)
+    get_target_property(MXL_GPU_INCLUDE_DIRS mxl-gpu::mxl-gpu INTERFACE_INCLUDE_DIRECTORIES)
+    message(STATUS "mxl-replay: mxl-gpu ${mxl-gpu_VERSION} headers from ${MXL_GPU_INCLUDE_DIRS} (the library is loaded at run time)")
+else()
+    set(MXL_GPU_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mxl-gpu/include)
+    message(STATUS "mxl-replay: mxl-gpu headers from third_party (the library is loaded at run time)")
+endif()
+set_source_files_properties(src/mxl/gpu_flows.cpp PROPERTIES INCLUDE_DIRECTORIES "${MXL_GPU_INCLUDE_DIRS}")
 target_link_libraries(replay-core PUBLIC replay-export replay-media Threads::Threads PkgConfig::JPEG PkgConfig::SQLITE PkgConfig::AV ${CMAKE_DL_LIBS})
 target_compile_options(replay-core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 if(REPLAY_WITH_BLEND2D)
@@ -204,6 +217,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_interlaced.cpp
         tests/unit/test_upload_rate.cpp
         tests/unit/test_config_file.cpp
+        tests/unit/test_gpu_flows.cpp
         tests/unit/test_upload_stream.cpp
         tests/unit/test_readahead.cpp
         tests/unit/test_decodeahead.cpp

@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -210,5 +211,23 @@ TEST_CASE("REPLAY_GPU is all or rife")
     env["REPLAY_GPU"] = "RIFE";
     CHECK(loadConfig(env, {}).config.gpuUse == "rife");
     env["REPLAY_GPU"] = "none";
+    CHECK_THROWS_AS((void)loadConfig(env, {}), ConfigError);
+}
+
+TEST_CASE("REPLAY_GPU_FLOWS is auto or off")
+{
+    std::map<std::string, std::string> const base{{"NMOS_HOST_ADDRESS", "10.0.0.1"}};
+    auto const defaults = loadConfig(base, {}).config;
+    CHECK(defaults.gpuFlows);
+    CHECK(exportKeyValue(defaults).find("REPLAY_GPU_FLOWS=auto\n") != std::string::npos);
+    auto env = base;
+    env["REPLAY_GPU_FLOWS"] = "OFF";
+    auto const off = loadConfig(env, {}).config;
+    CHECK_FALSE(off.gpuFlows);
+    CHECK(exportKeyValue(off).find("REPLAY_GPU_FLOWS=off\n") != std::string::npos);
+    // The export imports again: the key is in the whitelist.
+    auto const keys = configKeys();
+    CHECK(std::find(keys.begin(), keys.end(), "REPLAY_GPU_FLOWS") != keys.end());
+    env["REPLAY_GPU_FLOWS"] = "on";
     CHECK_THROWS_AS((void)loadConfig(env, {}), ConfigError);
 }

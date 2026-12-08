@@ -1172,6 +1172,7 @@ grain's wait for the recorder).
 | `REPLAY_SLOWMO_AUDIO` | `mute` |
 | `REPLAY_AUDIO_CHANNELS` | 2 (audio channels per camera and channel, 1–16; §5.4) |
 | `REPLAY_INPUT_STALL_S` | 2 (seconds without a recorded grain before `recording_stopped`) |
+| `REPLAY_GPU_FLOWS` | `auto` (GPU copies of MXL flows, below; `off`: none) |
 | `REPLAY_JOBS_ON_AIR` | `throttle`: local clip renders and exports while a channel plays a clip or a playlist; `run` (as fast as they go), `throttle` (renders paced to `REPLAY_RENDER_MAX_FPS`, exports to real time) or `pause` (they wait). Playing a render's own clip does not hold that render |
 | `REPLAY_RENDER_MAX_FPS` | 4 (output pictures a second of a throttled render; 0: no cap) |
 | `REPLAY_WORKERS` | empty (every job here). `name=http://host:port,…`: render and export workers (§8.5); a name is 1–64 of `A–Z a–z 0–9 _ -`, not `auto` or `local`; plain HTTP only |
@@ -1199,6 +1200,19 @@ grain's wait for the recorder).
 | `REPLAY_OPERATORS` | 1 (1–8; §8.9) |
 | `OP<n>_LABEL` / `OP<n>_CHANNELS` / `OP<n>_MULTIVIEW` | `Operator <n>` / operator 1: every channel (with several operators: required) / false |
 | `OP<n>_CONTROLLED` | the operator's first channel (kept in the state directory; §8.9) |
+
+GPU flows (`REPLAY_GPU_FLOWS=auto`, 1.8.7-lm.15; IMPLEMENTATION_PLAN.md deviation 81): with Livemotion's
+mxl-gpu add-on (https://github.com/livemotionch/mxl-gpu, protocol version 1; libmxl-gpu loaded at run time) an
+MXL flow may have a GPU copy next to its host flow. Each channel is the native writer of its output video's GPU
+copy on the replay's GPU: every output grain is written into its slot (from the packed picture on the device, or
+uploaded when it was made on the host; interlaced: each field uploaded) and published after the copy completed,
+while a reader holds the copy's demand; the host grain is written as before, always. A recorded progressive
+camera with one phase, coded with nvJPEG, holds the demand of its input's GPU copy on this GPU and encodes each
+grain from the slot (wait up to 2 ms, encode, check that the slot still holds the grain, else encode the host
+grain: no gap when the copy is missing, late or overwritten). Interlaced, HFR, VMX and CPU recording, inputs not
+recorded and inputs in a fabrics mirror stay on the host grain. Without a GPU, without libmxl-gpu, with
+`REPLAY_GPU=rife` or `off` nothing changes. The status has `gpu_flows` (state, per output and per input their
+state and counters); logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`.
 
 Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
@@ -1229,7 +1243,9 @@ channel `tally_plays_total{channel,path}` and the histogram `tally_latency_secon
 `export`: the time the on-air policy held a local job back); workers (§8.5) `worker_up{worker}`,
 `worker_jobs_total{worker,kind,result}` (kind `render` or `export`; `done`, `failed`, `cancelled`, `unavailable`: the retries ran out),
 `worker_bytes_total{worker,direction}` (`up`, `down`) and `worker_fallbacks_total{kind}` (a job that went to
-another worker or ran here because its worker could not take it). Grafana dashboard in `deploy/grafana/`.
+another worker or ran here because its worker could not take it); GPU flows `gpu_flow_record_grains_total{camera,source}`
+(`gpu`, `host`, `fallback`) and `gpu_flow_output_grains_total{channel,result}` (`device`, `upload`, `skipped`,
+`failed`). Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for

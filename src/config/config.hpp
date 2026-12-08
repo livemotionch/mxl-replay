@@ -122,6 +122,10 @@ struct Config
     // WebRTC previews from pictures composed on the CPU; recording, playout, interpolation, multiviews and exports run
     // on the CPU, as without a GPU).
     std::string gpuUse = "all";
+    // REPLAY_GPU_FLOWS: GPU copies of MXL flows (Livemotion's mxl-gpu add-on, IMPLEMENTATION_PLAN.md 81): auto (the
+    // default: the channels' outputs publish one, a camera input's on this GPU is recorded from there, when the image
+    // has libmxl-gpu and there is a GPU) or off (exactly as before).
+    bool gpuFlows = true;
     // REPLAY_RENDER_ENGINES=all: also offer NVOF (live and for renders) and DIS renders; default rife only.
     bool offerNvof = false;
     // REPLAY_JOBS_ON_AIR: local renders and exports while a channel plays a clip or a playlist (run, throttle,

@@ -57,6 +57,19 @@ struct RenderedFrame
     bool black = false;
     bool exact = false;
     int camera = 1;
+    // The packed picture the rendering thread still holds on the device (GpuPicture::serial; 0: none): the output's
+    // GPU copy is copied from there instead of uploading `v210` (REPLAY_GPU_FLOWS).
+    std::uint64_t deviceSerial = 0;
+};
+
+// A grain's copy in device memory (the slot of an input's GPU copy, REPLAY_GPU_FLOWS): ingestV210 encodes from there
+// instead of uploading the host grain, and keeps that picture only when `valid()`, asked after the encode, says the slot
+// still held the grain; otherwise it encodes the host grain as before. `used` tells which one was stored.
+struct DeviceGrain
+{
+    std::uint64_t address = 0;
+    std::function<bool()> valid;
+    bool used = false;
 };
 
 struct Route
@@ -167,8 +180,10 @@ public:
     [[nodiscard]] std::string remoteJobKey(std::string const& jobId) const { return ids_.node + "." + bootNonce_ + "." + jobId; }
 
     void ingestVideo(int camera, int phase, std::uint64_t taiNs, Frame10 frame);
-    // Packed v210 from an MXL grain. One device upload when nvJPEG is active.
-    void ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes);
+    // Packed v210 from an MXL grain. One device upload when nvJPEG is active; none with `device` (its GPU copy).
+    void ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, DeviceGrain* device = nullptr);
+    // Whether recording encodes with nvJPEG (REPLAY_CODEC=jpeg and a GPU this process uses).
+    [[nodiscard]] bool recordsOnGpu() const;
     // Grains the recorder could not read in time (they left the input ring).
     void countDropped(int camera, std::uint64_t grains);
     void ingestAudio(int camera, std::uint64_t taiNs, std::vector<float> audio, int channels);
