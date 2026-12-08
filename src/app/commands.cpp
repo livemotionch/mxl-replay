@@ -99,6 +99,14 @@ std::uint64_t distance(std::uint64_t a, std::uint64_t b)
 }
 } // namespace
 
+bool Engine::asCued(ChannelRuntime const& runtime, ClipRef const& clip, PlaylistEntry const* entry)
+{
+    return !runtime.liveMode && !runtime.black && !runtime.scheduler.playing && runtime.shot.state == ShotState::Cued && runtime.hasIn &&
+           runtime.hasOut && runtime.inNs == clip.inNs && runtime.outNs == clip.outNs && runtime.scheduler.camera == clip.camera &&
+           runtime.scheduler.positionNs == static_cast<std::int64_t>(clip.inNs) &&
+           runtime.scheduler.targetSpeed == (entry != nullptr ? entry->speed : clip.speed);
+}
+
 Engine::Answer Engine::failed(std::string code, std::string message, std::string current)
 {
     Answer answer;
@@ -190,8 +198,10 @@ Engine::Answer Engine::cueShot(int channel, std::string const& clipId, std::stri
         {
             return failed("not_found", "unknown clip " + clipId);
         }
-        bool const same = !runtime.liveMode && runtime.clipId == clip.id && runtime.playlistId.empty();
-        if (!(same && !play && runtime.shot.state == ShotState::Cued))
+        // A cue changes nothing only when the channel is as this cue would leave it (cued at IN with the clip's marks,
+        // camera and speed); any jog, angle, mark or fader move since: loaded again.
+        bool const same = runtime.clipId == clip.id && runtime.playlistId.empty() && asCued(runtime, clip, nullptr);
+        if (!(same && !play))
         {
             runtime.playlistId.clear();
             runtime.playlistIndex = -1;
@@ -238,8 +248,10 @@ Engine::Answer Engine::cueShot(int channel, std::string const& clipId, std::stri
                 return failed("empty", "the playlist has no clip to play");
             }
         }
-        bool const same = !runtime.liveMode && runtime.playlistId == list.id && !runtime.entryGone && runtime.playlistIndex == index;
-        if (!(same && !play && runtime.shot.state == ShotState::Cued))
+        auto const& entry = list.entries[static_cast<std::size_t>(index)];
+        bool const same = runtime.playlistId == list.id && !runtime.entryGone && runtime.playlistIndex == index && runtime.clipId == entry.clipId &&
+                          asCued(runtime, catalog_.clip(entry.clipId), &entry);
+        if (!(same && !play))
         {
             playPlaylist(channel, list.id, play, index);
         }
@@ -272,7 +284,22 @@ Engine::Answer Engine::setSpeedV2(int channel, double speed, bool play)
     }
     else if (play && speed > 0 && !runtime.scheduler.playing)
     {
-        // The fader's first move plays a cued, paused or ended channel (an LSM's lever).
+        // The fader's first move plays a cued, paused or ended channel (an LSM's lever). An ended shot with its clip
+        // plays again from IN (as play of it): at OUT it would end again at once.
+        if (runtime.shot.state == ShotState::Ended && !runtime.clipId.empty())
+        {
+            auto const list = runtime.playlistId.empty() || runtime.entryGone ? Catalog::Playlist{} : catalog_.playlist(runtime.playlistId);
+            if (!list.id.empty() && runtime.playlistIndex >= 0 && runtime.playlistIndex < static_cast<int>(list.entries.size()))
+            {
+                playPlaylist(channel, list.id, true, runtime.playlistIndex);
+            }
+            else if (auto const clip = catalog_.clip(runtime.clipId); !clip.id.empty())
+            {
+                cueClip(channel, clip, nullptr);
+                runtime.auxRestart = true;
+            }
+            runtime.scheduler.setTargetSpeed(speed, config_.rampFrames);
+        }
         runtime.black = false;
         runtime.scheduler.playing = true;
         runtime.shot.state = ShotState::Playing;
@@ -648,9 +675,10 @@ Engine::Answer Engine::clipTagByName(std::string const& clipId, std::string cons
         return failed("not_found", "unknown clip " + clipId);
     }
     auto tags = storedTags();
-    auto const trimmed = splitTagIds(name); // trimmed, as a tag name
-    auto const wanted = trimmed.size() == 1 ? trimmed.front() : std::string{};
+    // Trimmed as a tag is (spaces, tabs, line ends); a tag that is there is found whatever its length.
+    auto const wanted = trimTag(name);
     auto it = std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return !wanted.empty() && sameTag(t.name, wanted); });
+    Catalog::Transaction transaction(catalog_);
     std::string id;
     if (it != tags.end())
     {
@@ -670,6 +698,7 @@ Engine::Answer Engine::clipTagByName(std::string const& clipId, std::string cons
     auto answer = clipTag(clipId, id, true);
     if (answer.ok())
     {
+        transaction.commit();
         answer.add("id", jq(id));
     }
     return answer;
@@ -722,6 +751,8 @@ Engine::Answer Engine::patchTag(std::string const& id, std::optional<std::string
         }
     }
     std::string left = id;
+    // One transaction: a merge rewrites every clip with the tag (one disk sync, not one per clip).
+    Catalog::Transaction transaction(catalog_);
     if (name)
     {
         auto const clean = cleanTag(*name);
@@ -770,6 +801,7 @@ Engine::Answer Engine::patchTag(std::string const& id, std::optional<std::string
         std::find_if(tags.begin(), tags.end(), [&](Tag const& t) { return t.id == left; })->colour = value;
     }
     storeTags(tags);
+    transaction.commit();
     Answer answer;
     answer.add("id", jq(left));
     return answer;
@@ -1028,6 +1060,8 @@ Engine::Answer Engine::copyForEntry(std::string const& playlistId, std::string c
     }
     std::string error;
     std::vector<std::string> made;
+    // All or nothing in the catalog: the copy, its fields and the entry.
+    Catalog::Transaction transaction(catalog_);
     createClip(channel, copyName, false, force, error, source.id.empty() ? std::string{} : source.colour, source.tags, {}, source.id.empty() || source.postRoll, &made);
     if (made.empty())
     {
@@ -1045,6 +1079,7 @@ Engine::Answer Engine::copyForEntry(std::string const& playlistId, std::string c
     // The entry plays the copy from now on; the marks stay.
     list.entries[static_cast<std::size_t>(index)].clipId = copy.id;
     updatePlaylist(list, false);
+    transaction.commit();
     // Unless the channel plays, it is cued again on the entry (at the copy's IN: the marks).
     if (!runtime.scheduler.playing)
     {

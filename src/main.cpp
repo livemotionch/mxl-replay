@@ -252,30 +252,11 @@ int main(int argc, char** argv)
         if (engine.config().webEnable)
         {
             // Upload bodies go to a file in the storage directory as they arrive, not into memory (1.8.2).
-            replay::HttpBodyFiles uploads;
-            uploads.match = [](std::string const& method, std::string const& path) {
-                return method == "POST" && (path == "/api/v1/uploads" || path == "/api/v2/uploads");
+            auto uploads = replay::uploadBodyFiles(engine);
+            auto const v2Uploads = uploads.match;
+            uploads.match = [v2Uploads](std::string const& method, std::string const& path) {
+                return v2Uploads(method, path) || (method == "POST" && path == "/api/v1/uploads");
             };
-            uploads.directory = engine.uploadDirectory();
-            uploads.maxActive = 1; // one at a time: a second one waits for no 8 GB body
-            uploads.admit = [&engine](replay::HttpRequest const& request, std::uint64_t length) -> std::optional<replay::HttpResponse> {
-                auto const [status, reason] = engine.admitUpload(length);
-                if (status == 0)
-                {
-                    return std::nullopt;
-                }
-                if (request.path == "/api/v2/uploads")
-                {
-                    return replay::v2ErrorResponse(engine, status, "too_large", reason);
-                }
-                replay::HttpResponse response;
-                response.status = status;
-                response.contentType = "application/json";
-                response.body = "{\"error\":\"" + replay::jsonEscape(reason) + "\"}";
-                return response;
-            };
-            uploads.started = replay::logUploadStarted;
-            uploads.failed = replay::logUploadFailed;
             server.start(
                 engine.config().webPort, [&](replay::HttpRequest const& request) { return replay::handleApi(engine, request, indexHtml, operatorHtml); }, uploads);
             replay::logInfo("web_listen", {{"port", std::to_string(server.port())}});

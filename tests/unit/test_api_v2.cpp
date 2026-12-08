@@ -12,7 +12,14 @@
 #include "sync/store.hpp"
 #include "util/json.hpp"
 
+#include "ops/httpserver.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
+
+#include <future>
 
 #include <filesystem>
 #include <map>
@@ -1142,6 +1149,400 @@ TEST_CASE("v2 reads: renders, exports, workers, nmos, the preview map, the multi
     CHECK(v2(*engine, "DELETE", "/exports/export-404").code() == "not_found");
     CHECK(v2(*engine, "POST", "/clips/" + clip + "/render", R"({"engine":"warp","speed":0.5})").code() == "bad_request");
     CHECK(v2(*engine, "POST", "/clips/clip-404/exports", R"({})").code() == "not_found");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+// ---- Review of step 6: regression tests, each failing before its fix ----
+
+namespace
+{
+// The newest row of the `channels` stream for `channel` (motion columns: pos_ns at 1, target_speed at 6).
+Json channelRow(Engine& engine, int channel)
+{
+    auto const capture = engine.syncCapture();
+    for (auto const& row : capture.rows[0])
+    {
+        if (row.id == std::to_string(channel))
+        {
+            return parsed(row.json);
+        }
+    }
+    FAIL("no row");
+    return {};
+}
+
+bool validUtf8(std::string const& text)
+{
+    std::size_t i = 0;
+    while (i < text.size())
+    {
+        auto const c = static_cast<unsigned char>(text[i]);
+        int n = c < 0x80 ? 0 : (c >> 5) == 0x6 ? 1 : (c >> 4) == 0xe ? 2 : (c >> 3) == 0x1e ? 3 : -1;
+        if (n < 0 || i + static_cast<std::size_t>(n) >= text.size() + (n == 0 ? 1 : 0))
+        {
+            if (n != 0)
+            {
+                return false;
+            }
+        }
+        for (int k = 1; k <= n; ++k)
+        {
+            if (i + static_cast<std::size_t>(k) >= text.size() || (static_cast<unsigned char>(text[i + static_cast<std::size_t>(k)]) >> 6) != 0x2)
+            {
+                return false;
+            }
+        }
+        i += static_cast<std::size_t>(n) + 1;
+    }
+    return true;
+}
+} // namespace
+
+TEST_CASE("review A1: cue after a jog, an angle, a cleared OUT or a fader move reloads at IN, cued, never plays")
+{
+    auto const dir = v2Dir("a1");
+    auto engine = v2Engine(dir);
+    auto const clip = makeClip(*engine, 10, 30);
+    REQUIRE(v2(*engine, "PATCH", "/clips/" + clip, R"({"speed":0.5})").status == 200);
+    auto const cueIt = [&] { return v2(*engine, "POST", "/channels/1/cue", "{\"clip_id\":\"" + clip + "\"}"); };
+    // A jog, then cue: at IN, cued, not playing.
+    cueIt();
+    v2(*engine, "POST", "/channels/1/position", R"({"frames":3})");
+    CHECK(cueIt().str("shot") == "cued");
+    auto channel = entity(*engine, Engine::kSyncChannels, "1");
+    CHECK(field(channel, "playing") == "false");
+    CHECK(channelRow(*engine, 1).items[1].text == std::to_string(at(10)));
+    // An angle, then cue: back on the clip's camera, cued.
+    v2(*engine, "POST", "/channels/1/angle", R"({"camera":2})");
+    CHECK(cueIt().str("shot") == "cued");
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "camera") == "1");
+    // OUT cleared on the cued shot: a cue gives it back.
+    v2(*engine, "POST", "/channels/1/marks", R"({"which":"clear-out"})");
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "cued");
+    cueIt();
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "has_out") == "true");
+    // The fader moved without play: a cue puts the clip's speed back.
+    v2(*engine, "POST", "/channels/1/speed", R"({"speed":1.5})");
+    CHECK(channelRow(*engine, 1).items[6].text == "1.5");
+    cueIt();
+    CHECK(channelRow(*engine, 1).items[6].text == "0.5");
+    // Nothing differs from a fresh cue: no batch.
+    auto const before = engine->syncStore().rev();
+    CHECK(cueIt().rev() == before);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A2: a tag merge over 400 clips holds the engine lock under 50 ms (one transaction)")
+{
+    auto const dir = v2Dir("a2");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const a = v2(*engine, "POST", "/tags", R"({"name":"Merge me"})").str("id");
+    auto const b = v2(*engine, "POST", "/tags", R"({"name":"Into"})").str("id");
+    {
+        // 400 clips with the tag, written directly (fast).
+        v2(*engine, "POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(2)) + "}");
+        v2(*engine, "POST", "/channels/1/marks", R"({"which":"in"})");
+        v2(*engine, "POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(8)) + "}");
+        v2(*engine, "POST", "/channels/1/marks", R"({"which":"out"})");
+        for (int i = 0; i < 400; ++i)
+        {
+            REQUIRE(v2(*engine, "POST", "/clips", "{\"channel\":1,\"keep_marks\":true,\"tag_ids\":[\"" + a + "\"]}").status == 201);
+        }
+    }
+    auto const began = std::chrono::steady_clock::now();
+    auto const merged = v2(*engine, "PATCH", "/tags/" + a, R"({"name":"into"})");
+    auto const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    CHECK(merged.str("id") == b);
+    MESSAGE("merge of 400 clips: " << ms << " ms");
+    CHECK(ms < 50);
+    for (auto const& clip : engine->clips())
+    {
+        CHECK(clip.tags == b);
+    }
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A3: invalid UTF-8 in a body is 400; legacy stored names never reach the sync encoded as invalid UTF-8")
+{
+    auto const dir = v2Dir("a3");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const bad = std::string("{\"name\":\"x\xff\xfey\"}");
+    CHECK(v2(*engine, "POST", "/tags", bad).code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/playlists", std::string("{\"name\":\"\xc3\"}")).code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/playlists", std::string("{\"name\":\"\xed\xa0\x80\"}")).code() == "bad_request"); // a surrogate
+    CHECK(v2(*engine, "POST", "/playlists", std::string("{\"name\":\"caf\xc3\xa9\"}")).status == 201);
+    // A name stored before (not through the API): the snapshot and the change are valid UTF-8.
+    engine->createPlaylist(std::string("legacy \xff\xc3("), {});
+    auto const rev = engine->commitSync().rev;
+    CHECK(validUtf8(engine->syncStore().batch(rev)->change));
+    CHECK(validUtf8(engine->syncStateJson(sync::kAll, {})));
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A4: a clip's tag by name finds it trimmed as a tag is; 40 characters, not bytes")
+{
+    auto const dir = v2Dir("a4");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const clip = makeClip(*engine, 2, 8);
+    auto const count = engine->tags().size();
+    auto const goal = engine->tags().front();
+    CHECK(v2(*engine, "POST", "/clips/" + clip + "/tags", "{\"name\":\"\\t" + goal.name + "\\n\"}").str("id") == goal.id);
+    CHECK(engine->tags().size() == count);
+    std::string e25;
+    for (int i = 0; i < 25; ++i)
+    {
+        e25 += "\xc3\xa9";
+    }
+    CHECK(v2(*engine, "POST", "/tags", "{\"name\":\"" + e25 + "\"}").status == 201);
+    std::string e41;
+    for (int i = 0; i < 41; ++i)
+    {
+        e41 += "\xc3\xa9";
+    }
+    CHECK(v2(*engine, "POST", "/tags", "{\"name\":\"" + e41 + "\"}").code() == "bad_request");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A5: after the channel's entry is deleted, next_entry stays the entry that followed through inserts and moves, and plays next")
+{
+    auto const dir = v2Dir("a5");
+    auto engine = v2Engine(dir);
+    auto const a = makeClip(*engine, 10, 20, "a");
+    auto const b = makeClip(*engine, 30, 40, "b");
+    auto const c = makeClip(*engine, 50, 60, "c");
+    auto const id = v2(*engine, "POST", "/playlists",
+        "{\"name\":\"L\",\"entries\":[{\"clip_id\":\"" + a + "\"},{\"clip_id\":\"" + b + "\"},{\"clip_id\":\"" + c + "\"}]}").str("id");
+    auto const entries = engine->playlist(id).entries;
+    REQUIRE(v2(*engine, "POST", "/channels/1/cue", "{\"playlist_id\":\"" + id + "\"}").status == 200);
+    v2(*engine, "DELETE", "/playlists/" + id + "/entries/" + entries[0].id);
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "next_entry") == entries[1].id);
+    v2(*engine, "POST", "/playlists/" + id + "/entries", "{\"clip_id\":\"" + c + "\",\"after\":null}");
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "next_entry") == entries[1].id);
+    v2(*engine, "POST", "/playlists/" + id + "/entries/" + entries[2].id + "/move", R"({"after":null})");
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "next_entry") == entries[1].id);
+    // The followed entry deleted too: the one after it.
+    // Play to the end of the clip: the entry that followed plays.
+    v2(*engine, "POST", "/channels/1/transport", R"({"command":"play"})");
+    std::string now;
+    for (int i = 0; i < 100 && now.empty(); ++i)
+    {
+        (void)engine->render(1, 3000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull);
+        now = field(entity(*engine, Engine::kSyncChannels, "1"), "entry");
+    }
+    CHECK(now == entries[1].id);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A6: the fader with play on an ended shot plays it again from IN, not ending again at OUT")
+{
+    auto const dir = v2Dir("a6");
+    auto engine = v2Engine(dir);
+    auto const clip = makeClip(*engine, 10, 14);
+    REQUIRE(v2(*engine, "PATCH", "/clips/" + clip, R"({"post_roll":false})").status == 200);
+    v2(*engine, "POST", "/channels/1/play", "{\"clip_id\":\"" + clip + "\"}");
+    for (int i = 0; i < 20; ++i)
+    {
+        (void)engine->render(1, 3000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull);
+    }
+    REQUIRE(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "ended");
+    auto const lever = v2(*engine, "POST", "/channels/1/speed", R"({"speed":0.5,"play":true})");
+    CHECK(val(batchOps(*engine, lever.rev()), "channels/1", "shot") == "playing");
+    CHECK(channelRow(*engine, 1).items[1].text == std::to_string(at(10)));
+    for (int i = 0; i < 3; ++i)
+    {
+        (void)engine->render(1, 4000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull);
+    }
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "playing");
+    CHECK(channelRow(*engine, 1).items[6].text == "0.5");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A7: commands racing a playout thread: a live angle change is never undone by a grain in flight (cameras.on)")
+{
+    auto const dir = v2Dir("a7");
+    auto engine = v2Engine(dir, 2, 200);
+    v2(*engine, "POST", "/channels/1/transport", R"({"command":"live"})");
+    std::atomic<bool> stop{false};
+    // The playout thread renders the live channel just past the newest frame: each grain waits (lock released) for it.
+    std::thread playout([&] {
+        auto const delay = static_cast<std::uint64_t>(engine->config().liveDelayFrames) * 20000000ull;
+        while (!stop.load())
+        {
+            (void)engine->render(1, at(199) + delay + 20000000ull);
+        }
+    });
+    int flicker = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        int const camera = 1 + i % 2;
+        REQUIRE(v2(*engine, "POST", "/channels/1/angle", "{\"camera\":" + std::to_string(camera) + "}").status == 200);
+        for (int k = 0; k < 5; ++k)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+            auto const has = [&](int index) {
+                auto const on = entity(*engine, Engine::kSyncCameras, std::to_string(index)).get("on")->items;
+                return std::any_of(on.begin(), on.end(), [](Json const& c) { return c.text == "1"; });
+            };
+            flicker += has(camera) && !has(3 - camera) ? 0 : 1;
+        }
+    }
+    stop.store(true);
+    playout.join();
+    CHECK(flicker == 0);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A8: positions that overflow, OUT not after IN, numbers as strings, colours, large bodies: 400/413")
+{
+    auto const dir = v2Dir("a8");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const clip = makeClip(*engine, 2, 8);
+    CHECK(v2(*engine, "POST", "/channels/1/position", R"({"seconds":1e300})").code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/channels/1/position", R"({"tai_ns":18446744073709551615})").code() == "bad_request");
+    CHECK(v2(*engine, "PATCH", "/clips/" + clip, "{\"out_ns\":" + std::to_string(at(2)) + "}").code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/channels/1/speed", R"({"speed":"0.5"})").code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/channels/1/angle", R"({"camera":"2"})").code() == "bad_request");
+    CHECK(v2(*engine, "POST", "/channels/1/lock", R"({"enable":"true"})").code() == "bad_request");
+    CHECK(v2(*engine, "PATCH", "/clips/" + clip, R"({"colour":"red"})").code() == "bad_request");
+    v2(*engine, "POST", "/channels/1/marks", R"({"which":"in"})");
+    v2(*engine, "POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(20)) + "}");
+    v2(*engine, "POST", "/channels/1/marks", R"({"which":"out"})");
+    CHECK(v2(*engine, "POST", "/clips", R"({"channel":1,"colour":"#12"})").code() == "bad_request");
+    auto const large = v2(*engine, "POST", "/tags", "{\"name\":\"x\",\"pad\":\"" + std::string(1100000, 'a') + "\"}");
+    CHECK(large.status == 413);
+    CHECK(large.code() == "too_large");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A9: aux_for of a playlist deleted during the upload is 404 with the stored id; if_rev on a channel never there 404")
+{
+    auto const dir = v2Dir("a9");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const clip = makeClip(*engine, 2, 8);
+    auto const list = v2(*engine, "POST", "/playlists", "{\"name\":\"L\",\"entries\":[{\"clip_id\":\"" + clip + "\"}]}").str("id");
+    std::vector<float> tone(48000 * 2, 0.25F);
+    auto const wav = writeWav(tone, 2, 48000);
+    Reply uploaded;
+    {
+        auto hold = engine->holdLibraryForTests(false);
+        std::thread uploader([&] { uploaded = v2(*engine, "POST", "/uploads", std::string(wav.begin(), wav.end()), "name=bed&aux_for=" + list); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        REQUIRE(v2(*engine, "DELETE", "/playlists/" + list).status == 200);
+        hold.reset();
+        uploader.join();
+    }
+    CHECK(uploaded.status == 404);
+    CHECK(uploaded.code() == "not_found");
+    CHECK(!uploaded.str("id").empty());
+    CHECK(!engine->audioItem(uploaded.str("id")).id.empty());
+    CHECK(v2(*engine, "POST", "/channels/9/transport", R"({"command":"play","if_rev":1})").status == 404);
+    CHECK(v2(*engine, "POST", "/operators/9/control", R"({"channels":[1],"if_rev":1})").status == 404);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review A9: DELETE /clips removes the freed files after its batch, not under the engine lock")
+{
+    auto const dir = v2Dir("a9-retention");
+    auto engine = v2Engine(dir, 2, 30);
+    Frame10 frame;
+    frame.allocate(64, 32);
+    frame.fill(300, 512, 512);
+    auto const jpeg = encodeJpeg422(frame, 90);
+    auto const id = v2(*engine, "POST", "/uploads", std::string(jpeg.begin(), jpeg.end()), "name=still").str("id");
+    REQUIRE(!id.empty());
+    int observed = 0;
+    bool underLock = false;
+    engine->setRetentionObserver([&] {
+        ++observed;
+        // Another thread takes the engine lock: it must not wait for this one.
+        auto taken = std::async(std::launch::async, [&] { return engine->tags().size(); });
+        underLock = taken.wait_for(std::chrono::seconds(1)) != std::future_status::ready;
+        taken.wait();
+    });
+    CHECK(v2(*engine, "DELETE", "/clips/" + id).status == 200);
+    CHECK(observed == 1);
+    CHECK(!underLock);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+namespace
+{
+// One raw HTTP exchange with the server on `port`; Expect: 100-continue answers without the body.
+std::string rawHttp(int port, std::string const& head, std::string const& body = {})
+{
+    int const fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<std::uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    timeval timeout{5, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    auto const text = head + "\r\nHost: x\r\nConnection: close\r\n\r\n" + body;
+    (void)::send(fd, text.data(), text.size(), MSG_NOSIGNAL);
+    std::string out;
+    char buffer[4096];
+    for (ssize_t n; (n = ::recv(fd, buffer, sizeof buffer, 0)) > 0;)
+    {
+        out.append(buffer, static_cast<std::size_t>(n));
+    }
+    ::close(fd);
+    return out;
+}
+
+Json bodyOf(std::string const& response)
+{
+    auto const at = response.find("\r\n\r\n");
+    REQUIRE(at != std::string::npos);
+    return parsed(response.substr(at + 4));
+}
+} // namespace
+
+TEST_CASE("review A9: the HTTP server's own refusals of /api/v2 are v2 errors: busy, length_required, too_large, with epoch and rev")
+{
+    auto const dir = v2Dir("a9-server");
+    auto engine = v2Engine(dir, 2, 30);
+    HttpServer server;
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request, ""); }, uploadBodyFiles(*engine));
+    int const port = server.port();
+    auto const check = [&](std::string const& response, int status, std::string const& code) {
+        CHECK_MESSAGE(response.rfind("HTTP/1.1 " + std::to_string(status), 0) == 0, response);
+        auto const body = bodyOf(response);
+        REQUIRE(body.get("error") != nullptr);
+        CHECK(body.get("error")->get("code")->text == code);
+        CHECK(body.get("epoch")->text == engine->syncStore().epoch());
+        CHECK(body.get("rev") != nullptr);
+    };
+    check(rawHttp(port, "POST /api/v2/uploads?name=a HTTP/1.1\r\nTransfer-Encoding: chunked", "3\r\nabc\r\n0\r\n\r\n"), 411, "length_required");
+    check(rawHttp(port, "POST /api/v2/uploads?name=a HTTP/1.1\r\nContent-Length: 99999999999999\r\nExpect: 100-continue"), 413, "too_large");
+    check(rawHttp(port, "POST /api/v2/tags HTTP/1.1\r\nContent-Length: 999999999999\r\nExpect: 100-continue"), 413, "too_large");
+    // A second upload while one is stored: busy.
+    {
+        auto hold = engine->holdLibraryForTests(false);
+        std::vector<float> tone(4800 * 2, 0.25F);
+        auto const wav = writeWav(tone, 2, 48000);
+        std::string first;
+        std::thread uploader([&] {
+            first = rawHttp(port, "POST /api/v2/uploads?name=a HTTP/1.1\r\nContent-Length: " + std::to_string(wav.size()), std::string(wav.begin(), wav.end()));
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        check(rawHttp(port, "POST /api/v2/uploads?name=b HTTP/1.1\r\nContent-Length: 4", "abcd"), 409, "busy");
+        hold.reset();
+        uploader.join();
+        CHECK(first.rfind("HTTP/1.1 201", 0) == 0);
+    }
+    server.stop();
     engine.reset();
     std::filesystem::remove_all(dir);
 }

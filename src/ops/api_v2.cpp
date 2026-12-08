@@ -5,11 +5,14 @@
 
 #include "media/timebase.hpp"
 #include "playout/transition.hpp"
+#include "library/tags.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <limits>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -33,11 +36,12 @@ public:
         auto const* field = body_.get(key);
         return field != nullptr && field->kind == Json::Kind::Null;
     }
-    bool number(char const* key, double& value) { return read(key, value, jsonDouble, "a number"); }
-    bool integer(char const* key, std::int64_t& value) { return read(key, value, jsonInt, "an integer"); }
-    bool unsignedInt(char const* key, std::uint64_t& value) { return read(key, value, jsonUnsigned, "a non-negative integer"); }
-    bool boolean(char const* key, bool& value) { return read(key, value, jsonBool, "true or false"); }
-    bool string(char const* key, std::string& value) { return read(key, value, jsonText, "a string"); }
+    // Strict: a number is a JSON number, a boolean true or false, a string a string ("0.5" is not a number).
+    bool number(char const* key, double& value) { return read(key, value, jsonDouble, "a number", Json::Kind::Number); }
+    bool integer(char const* key, std::int64_t& value) { return read(key, value, jsonInt, "an integer", Json::Kind::Number); }
+    bool unsignedInt(char const* key, std::uint64_t& value) { return read(key, value, jsonUnsigned, "a non-negative integer", Json::Kind::Number); }
+    bool boolean(char const* key, bool& value) { return read(key, value, jsonBool, "true or false", Json::Kind::Bool); }
+    bool string(char const* key, std::string& value) { return read(key, value, jsonText, "a string", Json::Kind::String); }
     void invalid(std::string const& key, std::string const& expected)
     {
         if (error_.empty())
@@ -49,14 +53,14 @@ public:
 
 private:
     template <typename T, typename Convert>
-    bool read(char const* key, T& value, Convert convert, char const* expected)
+    bool read(char const* key, T& value, Convert convert, char const* expected, Json::Kind kind)
     {
         auto const* field = body_.get(key);
         if (field == nullptr)
         {
             return false;
         }
-        auto const converted = convert(*field);
+        auto const converted = field->kind == kind ? convert(*field) : std::nullopt;
         if (!converted)
         {
             invalid(key, expected);
@@ -70,6 +74,17 @@ private:
     std::string error_;
 };
 
+// Every string (and member name) of a parsed body is UTF-8 (a \u escape may make a lone surrogate).
+bool utf8Throughout(Json const& value)
+{
+    if (value.kind == Json::Kind::String)
+    {
+        return validUtf8(value.text);
+    }
+    return std::all_of(value.items.begin(), value.items.end(), utf8Throughout) &&
+           std::all_of(value.members.begin(), value.members.end(), [](auto const& member) { return validUtf8(member.first) && utf8Throughout(member.second); });
+}
+
 bool parseBody(std::string const& text, Json& body)
 {
     if (text.find_first_not_of(" \t\r\n") == std::string::npos)
@@ -77,8 +92,12 @@ bool parseBody(std::string const& text, Json& body)
         body.kind = Json::Kind::Object;
         return true;
     }
-    return parseJson(text, body) && body.kind == Json::Kind::Object;
+    return validUtf8(text) && parseJson(text, body) && body.kind == Json::Kind::Object && utf8Throughout(body);
 }
+
+// A command's JSON body at most (the config import, a production's whole catalog, may be larger: kImportBodyBytes).
+constexpr std::size_t kBodyBytes = 1u << 20;
+constexpr std::size_t kImportBodyBytes = 256u << 20;
 
 std::string queryValue(std::string const& query, std::string const& key)
 {
@@ -191,6 +210,10 @@ HttpResponse finish(Answer const& answer, Engine::Written const& written)
         if (!answer.current.empty())
         {
             body += ",\"current\":" + answer.current;
+        }
+        for (auto const& [name, value] : answer.members)
+        {
+            body += ",\"" + name + "\":" + value;
         }
         return json(answer.status != 200 ? answer.status : statusOf(answer.code), body + "}");
     }
@@ -424,10 +447,19 @@ Answer channelCommand(Engine& engine, int channel, std::string const& action, Js
         }
         else if (fields.error().empty() && fields.number("seconds", seconds))
         {
+            // A scrub of at most a year either way (seconds × 1e9 stays an int64).
+            if (!std::isfinite(seconds) || std::fabs(seconds) > 365.0 * 86400.0)
+            {
+                return bad("seconds must be between -31536000 and 31536000");
+            }
             engine.scrubSeconds(channel, seconds);
         }
         else if (fields.error().empty() && fields.unsignedInt("tai_ns", tai))
         {
+            if (tai > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            {
+                return bad("tai_ns must be at most 9223372036854775807");
+            }
             engine.setPosition(channel, tai);
         }
         else
@@ -612,7 +644,14 @@ Answer clipsCommand(Engine& engine, std::vector<std::string> const& s, std::stri
         }
         request.channel = static_cast<int>(channel);
         fields.string("name", request.name);
-        fields.string("colour", request.colour);
+        if (fields.string("colour", request.colour) && !request.colour.empty())
+        {
+            request.colour = cleanColour(request.colour);
+            if (request.colour.empty())
+            {
+                return bad("colour must be #rrggbb");
+            }
+        }
         fields.boolean("all_angles", request.allAngles);
         fields.boolean("post_roll", request.postRoll);
         fields.boolean("keep_marks", request.keepMarks);
@@ -675,7 +714,14 @@ Answer clipsCommand(Engine& engine, std::vector<std::string> const& s, std::stri
             }
         }
         clip.camera = static_cast<int>(camera);
-        fields.string("colour", clip.colour);
+        if (fields.string("colour", clip.colour))
+        {
+            clip.colour = cleanColour(clip.colour);
+            if (clip.colour.empty())
+            {
+                return bad("colour must be #rrggbb");
+            }
+        }
         bool force = false;
         fields.boolean("force", force);
         fields.boolean("post_roll", clip.postRoll);
@@ -721,9 +767,9 @@ Answer clipsCommand(Engine& engine, std::vector<std::string> const& s, std::stri
         {
             return bad(fields.error());
         }
-        if (clip.outNs < clip.inNs)
+        if (clip.outNs <= clip.inNs)
         {
-            return bad("out_ns must not be before in_ns");
+            return bad("out_ns must be after in_ns");
         }
         if (clip.speed < kMinClipSpeed || clip.speed > kMaxClipSpeed)
         {
@@ -1254,7 +1300,12 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
     {
         return failed(404, "not_found", "unknown playlist " + auxFor);
     }
+    if (!validUtf8(name) || !validUtf8(auxFor))
+    {
+        return failed(400, "bad_request", "name and aux_for must be UTF-8");
+    }
     Engine::Written written;
+    bool auxGone = false;
     // Under the engine lock, with the catalog's new id: the aux source, then the batch of both.
     auto const stored = [&](std::string const& id) {
         if (!auxFor.empty())
@@ -1263,6 +1314,10 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
             {
                 list.aux.source = id;
                 engine.updatePlaylist(list, false);
+            }
+            else
+            {
+                auxGone = true; // deleted while the upload ran
             }
         }
         written = engine.commitSync();
@@ -1284,12 +1339,39 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
     }
     bool const audio = id.rfind(kAudioItemPrefix, 0) == 0;
     logInfo("upload_stored", {{"id", id}, {"kind", audio ? "audio" : "clip"}, {"name", name}, {"bytes", std::to_string(bytes)}, {"aux_for", auxFor}});
-    Answer answer;
-    answer.status = 201;
+    // The playlist of aux_for was deleted while the file was stored: 404, the upload kept (its id and kind).
+    Answer answer = auxGone ? Engine::failed("not_found", "playlist " + auxFor + " was deleted during the upload; the upload is stored") : Answer{};
+    answer.status = auxGone ? 404 : 201;
     answer.add("id", jq(id)).add("kind", audio ? "\"audio\"" : "\"clip\"");
     return finish(answer, written);
 }
 } // namespace
+
+HttpBodyFiles uploadBodyFiles(Engine& engine)
+{
+    HttpBodyFiles uploads;
+    uploads.match = [](std::string const& method, std::string const& path) { return method == "POST" && path == "/api/v2/uploads"; };
+    uploads.directory = engine.uploadDirectory();
+    uploads.maxActive = 1; // one at a time: a second one waits for no 8 GB body
+    uploads.admit = [&engine](HttpRequest const&, std::uint64_t length) -> std::optional<HttpResponse> {
+        auto const [status, reason] = engine.admitUpload(length);
+        if (status == 0)
+        {
+            return std::nullopt;
+        }
+        return v2ErrorResponse(engine, status, "too_large", reason);
+    };
+    uploads.started = logUploadStarted;
+    uploads.failed = logUploadFailed;
+    // A JSON body (a command, the import) larger than an import may be is refused from its headers.
+    uploads.maxMemoryBody = kImportBodyBytes;
+    // The server's own refusals (a bad length, chunked, a second upload, too long) in the v2 form.
+    uploads.refusal = [&engine](HttpRequest const&, int status, std::string const& message) {
+        auto const code = status == 409 ? "busy" : status == 411 ? "length_required" : status == 413 ? "too_large" : "bad_request";
+        return v2ErrorResponse(engine, status, code, message);
+    };
+    return uploads;
+}
 
 HttpResponse v2ErrorResponse(Engine& engine, int status, std::string const& code, std::string const& message)
 {
@@ -1338,8 +1420,17 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
     {
         return upload(engine, request);
     }
-    if (c == "config" && s.size() == 2 && s[1] == "import" && method == "POST")
+    bool const importing = c == "config" && s.size() == 2 && s[1] == "import" && method == "POST";
+    if (request.body.size() > (importing ? kImportBodyBytes : kBodyBytes))
     {
+        return v2ErrorResponse(engine, 413, "too_large", "the body is larger than " + std::to_string(importing ? kImportBodyBytes : kBodyBytes) + " bytes");
+    }
+    if (importing)
+    {
+        if (!validUtf8(request.body))
+        {
+            return v2ErrorResponse(engine, 400, "bad_request", "the document must be UTF-8");
+        }
         if (hasQuery(request.query, "if_rev"))
         {
             return v2ErrorResponse(engine, 400, "bad_request", "if_rev on a command that names no entity");
@@ -1359,7 +1450,7 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
     Json body;
     if (!parseBody(request.body, body))
     {
-        return v2ErrorResponse(engine, 400, "bad_request", "the body must be a JSON object");
+        return v2ErrorResponse(engine, 400, "bad_request", "the body must be a JSON object in UTF-8");
     }
     // if_rev: a body field, or the query (a command without a body: DELETE).
     std::optional<std::uint64_t> ifRev;
@@ -1398,6 +1489,11 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
         if (found && found->first == *ifRev)
         {
             return std::nullopt;
+        }
+        // Channels and operators are fixed: one that is not there never was (404, not a deletion).
+        if (!found && (target->collection == Engine::kSyncChannels || target->collection == Engine::kSyncOperators))
+        {
+            return Engine::failed("not_found", "unknown " + std::string(target->collection == Engine::kSyncChannels ? "channel" : "operator"));
         }
         return Engine::failed("changed", target->item.empty() ? "it changed" : "the entry changed", found ? found->second : std::string("null"));
     };
@@ -1511,6 +1607,8 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
         }
         return command(engine, s, method, body);
     });
+    // A deleted clip's files go after its batch, without the engine lock.
+    engine.enforcePendingRetention();
     return finish(answer, written);
 }
 } // namespace replay

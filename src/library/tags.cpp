@@ -37,7 +37,12 @@ std::vector<std::string> defaultTagList()
 std::string cleanTag(std::string const& text)
 {
     auto tag = trim(text);
-    return tag.empty() || tag.size() > 40 || tag.find(',') != std::string::npos ? std::string{} : tag;
+    return tag.empty() || codePoints(tag) > 40 || !validUtf8(tag) || tag.find(',') != std::string::npos ? std::string{} : tag;
+}
+
+std::string trimTag(std::string const& text)
+{
+    return trim(text);
 }
 
 bool sameTag(std::string const& a, std::string const& b)

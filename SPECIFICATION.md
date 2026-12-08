@@ -1792,7 +1792,20 @@ entry and tag edits.
 
 An unknown id in a body or query (`clip_id`, `entry_id`, `after`,
 `mark_id`, `playlist_id`, `tag_ids`, an aux `source`, `aux_for`) is 404
-`not_found`, like one in the path.
+`not_found`, like one in the path. `if_rev` on a channel or operator that
+does not exist is 404 (they are never deleted).
+
+**Bodies.** A body is UTF-8 (every string too: no lone surrogate from a
+`\u` escape), at most 1 MiB (the import 256 MiB), else 400 `bad_request`
+or 413 `too_large`. Types are strict: a number is a JSON number, a boolean
+`true`/`false` (`"0.5"`, `"true"` are 400). `seconds` is within ±1 year,
+`tai_ns` within 2^63 − 1; a clip's `colour` is `#rrggbb`; a clip's OUT is
+after its IN. Everything the replay sends is UTF-8: a name stored before
+with bytes that are not is sent with U+FFFD in their place. The HTTP
+server's own refusals of `/api/v2` (a bad `Content-Length` 400
+`bad_request`, chunked 411 `length_required`, a second upload while one is
+stored 409 `busy`, a body over the limit 413 `too_large`) have the error
+form too.
 
 **What a command's own batch carries.** The engine sets these fields
 under its lock before it answers, also where the playout thread used to
@@ -1924,8 +1937,11 @@ for every client, in the command's batch.
   `play`. The engine keeps that; it does not guess it from the position.
   Any of those makes the shot `paused` (or `playing`).
 - **Cue on a loaded shot.** `cue` of the clip (or playlist entry) the
-  channel already has: when it is still `cued`, nothing changes; when it is
-  `paused`, `ended` or `playing`, it is loaded again at IN, paused, `cued`.
+  channel already has changes nothing only when the channel is exactly as
+  that cue leaves it: `cued`, at IN, with the clip's IN and OUT as its
+  marks, on the clip's camera, at the clip's (entry's) speed. Otherwise (a
+  jog, an angle, a cleared or moved mark, a fader move, `paused`, `ended`,
+  `playing`) it is loaded again at IN, paused, `cued`; a cue never plays.
   `play` of it plays from IN.
 - **A cued shot follows an edit.** After a write changes a clip's
   `in_ns`, `out_ns`, `camera`, `speed`, `end`, `motion`, `audio` or
@@ -1941,7 +1957,9 @@ for every client, in the command's batch.
   (docs/concepts/clip-speed-and-entry-editing.md §3.1).
 - **The channel's entry is deleted.** The channel keeps its clip, its
   position and its shot (`cued` becomes `paused`); `entry` becomes `""`
-  and `next_entry` the entry that followed the deleted one (or `""`). It
+  and `next_entry` the entry that followed the deleted one (or `""`), kept
+  by its id through later inserts and moves (when that one is deleted too,
+  the one after it). It
   shows the same picture. A play plays the clip on; at its end the
   playlist goes on with `next_entry` as the end action says. A re-cue never
   happens for it (it has no entry).
@@ -1971,7 +1989,8 @@ for every client, in the command's batch.
 - **Speed.** `speed` below 1 on a live channel: it leaves live and plays
   from the live picture at that speed (ramping from 100 %). `play: true` and
   a speed above 0: a cued, paused or ended channel plays as well (an LSM's
-  lever).
+  lever). An `ended` shot with its clip (or entry) loaded is loaded again at
+  IN and plays from there at the fader's speed (at OUT it would end again).
 - **Save speed.** `save-speed` on a channel not live with a clip loaded:
   `round(|target_speed| × 100) / 100`, clamped to 0.01–2, becomes the
   entry's speed (a playlist) or the clip's speed (also when its entry was
@@ -1994,7 +2013,8 @@ for every client, in the command's batch.
   channel takes the mark's camera and goes to its `tai_ns`, paused there.
   Space then plays from it. Was uncue, pause, angle, seek.
 - **Tags.** Adding a tag by name makes it when no tag has the name
-  (without case). Deleting one takes it off every clip. Renaming into
+  (without case: ASCII letters only, no Unicode case folding; the name
+  trimmed of spaces, tabs and line ends as a tag is; 1–40 code points). Deleting one takes it off every clip. Renaming into
   another's name merges them. A clip edit never touches the list.
 - **Derived fields follow in the same batch**: a playlist's `duration_ns`
   (its entries, or an edit of a clip in it), a channel's `entry` (`""` when
@@ -2008,6 +2028,9 @@ for every client, in the command's batch.
   `cameras.on` (the camera a channel shows, which the next grain confirms)
   and `aux_source` (§14.4). `cue` of a clip or an entry the channel has,
   still `cued`, makes no batch and no out-of-turn tick.
+- An upload's `aux_for` playlist deleted while the file was stored: the
+  upload is kept and the answer is 404 `not_found` with its `id` and
+  `kind`.
 - **`/api/v1`** stays until its removal (step 7 of the stack's plan) and
   shares the engine: a scrub, seek, goto-in/out or angle there also makes a
   `cued` shot `paused`, and a deleted entry a `cued` channel `paused`. Its

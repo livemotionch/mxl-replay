@@ -146,6 +146,11 @@ std::string errorText(HttpResponse const& response)
         {
             return error->text;
         }
+        // The v2 form: {"error":{"code","message"},…}.
+        if (auto const* error = json.get("error"); error != nullptr && error->get("message") != nullptr && error->get("message")->kind == Json::Kind::String)
+        {
+            return error->get("message")->text;
+        }
     }
     return response.body;
 }
@@ -572,6 +577,9 @@ struct HttpServer::Impl
                     }
                     bool const bodyFile = bodyFiles.match && bodyFiles.match(request.method, request.path);
                     // A body-file request answered here: the answer, and the `failed` hook.
+                    auto const refused = [&](int status, std::string const& message) {
+                        return bodyFiles.refusal ? bodyFiles.refusal(request, status, message) : errorResponse(status, message);
+                    };
                     auto const refuse = [&](HttpResponse const& response, std::string const& reason) {
                         if (bodyFile && bodyFiles.failed)
                         {
@@ -582,13 +590,13 @@ struct HttpServer::Impl
                     };
                     if (badLength)
                     {
-                        refuse(errorResponse(400, "invalid Content-Length"), "invalid Content-Length");
+                        refuse(refused(400, "invalid Content-Length"), "invalid Content-Length");
                         continue;
                     }
                     if (bodyFile && request.headers.count("transfer-encoding") != 0)
                     {
                         static char const kChunked[] = "the upload needs a Content-Length (no chunked transfer)";
-                        refuse(errorResponse(411, kChunked), kChunked);
+                        refuse(refused(411, kChunked), kChunked);
                         continue;
                     }
                     // A body for memory refused from its headers (too long, or the screen's answer): read and dropped like
@@ -598,7 +606,7 @@ struct HttpServer::Impl
                     {
                         if (bodyFiles.maxMemoryBody > 0 && bodyLen > bodyFiles.maxMemoryBody)
                         {
-                            memoryRefusal = errorResponse(413, "the body is larger than " + std::to_string(bodyFiles.maxMemoryBody) + " bytes");
+                            memoryRefusal = refused(413, "the body is larger than " + std::to_string(bodyFiles.maxMemoryBody) + " bytes");
                         }
                         else if (bodyFiles.screen)
                         {
@@ -616,7 +624,7 @@ struct HttpServer::Impl
                         }
                         else if (bodyFiles.maxActive > 0 && activeBodies() >= bodyFiles.maxActive)
                         {
-                            body->refusal = errorResponse(409, "an upload is already running; try again when it is stored");
+                            body->refusal = refused(409, "an upload is already running; try again when it is stored");
                         }
                         else if (bodyFiles.admit)
                         {

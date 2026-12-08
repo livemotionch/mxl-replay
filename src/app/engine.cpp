@@ -1202,6 +1202,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     readAhead(channel);
     int camera = runtime.scheduler.camera;
+    int const scheduledCamera = camera;
     auto position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
     // A clip still being rendered ahead plays while it renders: beyond the frames rendered so far (a grain needs the
     // frame after its own too) the source shows, blended, at the moment the rendered frame will show.
@@ -1265,9 +1266,14 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             followNs = shown;
         }
     }
-    runtime.rendered = true;
-    runtime.renderedNs = followNs;
-    runtime.renderedCamera = camera;
+    // A command that changed the angle while this grain waited without the lock set what the channel shows (cameras.on in
+    // its batch): this grain of the old angle does not undo it.
+    if (runtime.scheduler.camera == scheduledCamera)
+    {
+        runtime.rendered = true;
+        runtime.renderedNs = followNs;
+        runtime.renderedCamera = camera;
+    }
     // The grain's audio comes first (1.8.7): it needs only the position, not the picture, so it goes
     // out before the picture is rendered (10–20 ms on a busy GPU) and is no longer late by that much.
     int const samples = audioSamplesForFrame(timestampToIndex(config_.format.rateNum, config_.format.rateDen, outputTaiNs), config_.format.rateNum,
@@ -3372,31 +3378,45 @@ ClipEdit Engine::updateClip(ClipRef clip, bool force)
 
 bool Engine::deleteClip(std::string const& id)
 {
-    FrameRing* ring = nullptr;
+    std::lock_guard lock{mutex_};
+    auto clip = catalog_.clip(id);
+    if (clip.id.empty())
     {
-        std::lock_guard lock{mutex_};
-        auto clip = catalog_.clip(id);
-        if (clip.id.empty())
-        {
-            return false;
-        }
-        catalog_.deleteClip(id);
-        ++catalogVersion_;
-        listsChanged();
-        // A consolidated clip released its range already; releasing it again could remove
-        // another clip's identical range.
-        ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr;
-        if (ring != nullptr)
-        {
-            ring->unprotect(clip.inNs, clip.outNs);
-        }
+        return false;
     }
-    // Camera rings drop expired segments when they rotate; the library ring only here.
+    catalog_.deleteClip(id);
+    ++catalogVersion_;
+    listsChanged();
+    // A consolidated clip released its range already; releasing it again could remove
+    // another clip's identical range.
+    auto* ring = holdsRange(clip) ? ringOf(clip.camera) : nullptr;
     if (ring != nullptr)
     {
-        ring->enforceRetention();
+        ring->unprotect(clip.inNs, clip.outNs);
+        // Camera rings drop expired segments when they rotate; the library ring only when asked (files: not under
+        // the engine lock).
+        pendingRetention_.push_back(ring);
     }
     return true;
+}
+
+void Engine::enforcePendingRetention()
+{
+    std::vector<FrameRing*> rings;
+    {
+        std::lock_guard lock{mutex_};
+        rings.swap(pendingRetention_);
+    }
+    std::sort(rings.begin(), rings.end());
+    rings.erase(std::unique(rings.begin(), rings.end()), rings.end());
+    for (auto* ring : rings)
+    {
+        if (retentionObserver_)
+        {
+            retentionObserver_();
+        }
+        ring->enforceRetention();
+    }
 }
 
 std::string Engine::copyClip(std::string const& id, std::string const& name)
@@ -4137,6 +4157,28 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist, bool matchClips)
                 best = i;
             }
         }
+        // The entry of `before` that follows position `from` and is still in the playlist (by id); empty: none.
+        auto const followingFrom = [&](int from) {
+            for (int i = std::max(from, -1) + 1; i < static_cast<int>(before.entries.size()); ++i)
+            {
+                auto const& id = before.entries[static_cast<std::size_t>(i)].id;
+                if (std::any_of(stored.entries.begin(), stored.entries.end(), [&](PlaylistEntry const& e) { return !id.empty() && e.id == id; }))
+                {
+                    return id;
+                }
+            }
+            return std::string{};
+        };
+        auto const indexOf = [&](std::string const& id) {
+            for (int i = 0; i < size; ++i)
+            {
+                if (!id.empty() && stored.entries[static_cast<std::size_t>(i)].id == id)
+                {
+                    return i;
+                }
+            }
+            return -1;
+        };
         if (best >= 0)
         {
             runtime.playlistIndex = best;
@@ -4149,17 +4191,28 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist, bool matchClips)
             runtime.entryGone = false;
             leaveCued(runtime);
         }
-        else if (!runtime.entryGone)
-        {
-            // The playing entry was removed: it plays on to its OUT, then the entry now in its place. The channel keeps
-            // its clip, position and shot; a cued one is paused (SPECIFICATION.md §14.9: it has no entry to cue again).
-            runtime.entryGone = true;
-            runtime.playlistIndex = std::min(runtime.playlistIndex, size) - 1;
-            leaveCued(runtime);
-        }
         else
         {
-            runtime.playlistIndex = std::min(runtime.playlistIndex, size - 1);
+            // The playing entry was removed: it plays on to its OUT, then the entry that followed it (kept by its id
+            // through inserts and moves; when that goes too, the one after it). The channel keeps its clip, position
+            // and shot; a cued one is paused (SPECIFICATION.md §14.9: it has no entry to cue again).
+            if (!runtime.entryGone)
+            {
+                runtime.entryGone = true;
+                runtime.goneNext = followingFrom(runtime.playlistIndex);
+                leaveCued(runtime);
+            }
+            else if (!runtime.goneNext.empty() && indexOf(runtime.goneNext) < 0)
+            {
+                int at = -1;
+                for (int i = 0; i < static_cast<int>(before.entries.size()); ++i)
+                {
+                    at = before.entries[static_cast<std::size_t>(i)].id == runtime.goneNext ? i : at;
+                }
+                runtime.goneNext = at >= 0 ? followingFrom(at) : std::string{};
+            }
+            int const next = indexOf(runtime.goneNext);
+            runtime.playlistIndex = next >= 0 ? next - 1 : size - 1;
         }
     }
     return true;
@@ -5164,6 +5217,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
             if (!remap.empty())
             {
+                Catalog::Transaction remapping(catalog_);
                 for (auto clip : catalog_.clips())
                 {
                     std::vector<std::string> ids;
@@ -5181,6 +5235,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                         catalog_.upsertClip(clip);
                     }
                 }
+                remapping.commit();
             }
             storeTags(after);
             for (auto const& tag : after)

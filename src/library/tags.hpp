@@ -11,8 +11,11 @@ namespace replay
 {
 // The list a replay starts with until someone stores one.
 [[nodiscard]] std::vector<std::string> defaultTagList();
-// A tag is 1–40 characters without commas (trimmed). Empty when it is not one.
+// A tag is 1–40 characters (code points) without commas, trimmed of spaces, tabs and line ends. Empty when it is not one.
+// Tags are the same "without case" in ASCII only (A–Z = a–z; no Unicode case folding: É and é are two tags).
 [[nodiscard]] std::string cleanTag(std::string const& text);
+// `text` trimmed as cleanTag trims it (a lookup of a tag that is there, whatever its length).
+[[nodiscard]] std::string trimTag(std::string const& text);
 // From a JSON array of strings: trimmed, each a tag, none twice (case-insensitive). False with `problem` otherwise.
 bool readTagList(Json const& tags, std::vector<std::string>& out, std::string& problem);
 // A clip's comma list as tags (trimmed, empty ones left out), and back.

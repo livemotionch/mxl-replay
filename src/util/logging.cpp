@@ -55,12 +55,82 @@ LogLevel parseLogLevel(std::string const& text)
     return LogLevel::Info;
 }
 
+std::size_t utf8Sequence(std::string const& text, std::size_t i)
+{
+    auto const at = [&](std::size_t k) { return i + k < text.size() ? static_cast<unsigned char>(text[i + k]) : 0u; };
+    auto const cont = [&](std::size_t k) { return (at(k) & 0xC0u) == 0x80u; };
+    unsigned const c = at(0);
+    if (c < 0x80)
+    {
+        return 1;
+    }
+    if (c >= 0xC2 && c <= 0xDF)
+    {
+        return cont(1) ? 2 : 0;
+    }
+    if (c >= 0xE0 && c <= 0xEF)
+    {
+        unsigned const c1 = at(1);
+        bool const ok = cont(1) && cont(2) && !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0); // overlong, surrogate
+        return ok ? 3 : 0;
+    }
+    if (c >= 0xF0 && c <= 0xF4)
+    {
+        unsigned const c1 = at(1);
+        bool const ok = cont(1) && cont(2) && cont(3) && !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90);
+        return ok ? 4 : 0;
+    }
+    return 0;
+}
+
+bool validUtf8(std::string const& text)
+{
+    for (std::size_t i = 0; i < text.size();)
+    {
+        auto const n = utf8Sequence(text, i);
+        if (n == 0)
+        {
+            return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+std::size_t codePoints(std::string const& text)
+{
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < text.size(); ++count)
+    {
+        auto const n = utf8Sequence(text, i);
+        i += n == 0 ? 1 : n;
+    }
+    return count;
+}
+
 std::string jsonEscape(std::string const& text)
 {
     std::string out;
     out.reserve(text.size());
-    for (char c : text)
+    for (std::size_t i = 0; i < text.size();)
     {
+        char const c = text[i];
+        if (static_cast<unsigned char>(c) >= 0x80)
+        {
+            auto const n = utf8Sequence(text, i);
+            if (n == 0)
+            {
+                out += "\xEF\xBF\xBD"; // U+FFFD
+                ++i;
+            }
+            else
+            {
+                out.append(text, i, n);
+                i += n;
+            }
+            continue;
+        }
+        ++i;
         switch (c)
         {
         case '\\':

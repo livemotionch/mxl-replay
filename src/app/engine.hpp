@@ -263,8 +263,12 @@ public:
     // Stores the clip's fields. A new IN or OUT lands on the nearest recorded frame and the
     // protected range moves with it; growing the range at the protection cap needs `force`.
     ClipEdit updateClip(ClipRef clip, bool force = false);
-    // False when the id is unknown.
+    // False when the id is unknown. The files a deleted range frees are removed by enforcePendingRetention(), which the
+    // caller runs without the engine lock (the API: after the command's batch).
     bool deleteClip(std::string const& id);
+    void enforcePendingRetention();
+    // Tests: called right before a ring removes the segments a deleted clip freed.
+    void setRetentionObserver(std::function<void()> observer) { retentionObserver_ = std::move(observer); }
     // A new clip with the clip's fields (not its group), named `name` or "<name> (copy)", protecting the same range.
     // Empty when the id is unknown.
     std::string copyClip(std::string const& id, std::string const& name = {});
@@ -726,8 +730,10 @@ private:
         std::string playlistId;
         int playlistIndex = -1;
         // The playing entry was removed from the playlist while it played: the clip plays on to its OUT, then the
-        // entry after `playlistIndex` (the one now in its place) follows. Cleared by the next cue.
+        // entry after `playlistIndex` follows: `goneNext`, the entry that followed the removed one (empty: none), whose
+        // place `playlistIndex` is computed from again at every write of the playlist. Cleared by the next cue.
         bool entryGone = false;
+        std::string goneNext;
         // The audio fade: 0 audible, 2 silent; each grain moves one step (render).
         int fadeFramesLeft = 0;
         // The house time of the audio the last grain read (0: none yet).
@@ -918,6 +924,8 @@ private:
     static void letGo(ChannelRuntime& runtime);
     // A cued shot that moves (a scrub, a seek, goto-in/out, an angle) is paused (SPECIFICATION.md §14.9; lock held).
     static void leaveCued(ChannelRuntime& runtime);
+    // The channel is exactly as a cue of `clip` (with `entry`) leaves it: cued, at IN, its marks, camera and speed.
+    [[nodiscard]] static bool asCued(ChannelRuntime const& runtime, ClipRef const& clip, PlaylistEntry const* entry);
     // The camera the channel shows from now (cameras.on in the command's batch; the next grain sets it again).
     void showCamera(ChannelRuntime& runtime);
     // After a write changed how `clips` or `entries` play: every channel not live, cued (§14.9) on one of those clips
@@ -1074,6 +1082,9 @@ private:
     std::unique_ptr<sync::Store> syncStore_;
     std::unique_ptr<sync::Source> syncSource_;
     std::unique_ptr<sync::Hub> syncHub_;
+    // Rings whose deleted ranges wait for enforcePendingRetention (with mutex_).
+    std::vector<FrameRing*> pendingRetention_;
+    std::function<void()> retentionObserver_;
     std::array<std::uint64_t, 5> syncVersions_{};
     std::vector<bool> courseChanged_;
     std::string syncEngines_;

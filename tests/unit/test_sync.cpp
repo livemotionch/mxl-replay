@@ -7,6 +7,7 @@
 #include "app/engine.hpp"
 #include "config/config.hpp"
 #include "library/catalog.hpp"
+#include "media/jpeg.hpp"
 #include "media/timebase.hpp"
 #include "ops/api.hpp"
 #include "sync/hub.hpp"
@@ -561,20 +562,23 @@ TEST_CASE("catalog: stored entries get ids at the first start, playlist by playl
 
 namespace
 {
-std::unique_ptr<Engine> syncEngine(std::filesystem::path const& dir, int frames = 12, int channels = 1)
+std::unique_ptr<Engine> syncEngine(std::filesystem::path const& dir, int frames = 12, int channels = 1, int inputs = 1)
 {
-    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", std::to_string(channels)}, {"REPLAY_BUFFER_HOURS", "0.01"},
+    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", std::to_string(inputs)}, {"REPLAY_CHANNELS", std::to_string(channels)}, {"REPLAY_BUFFER_HOURS", "0.01"},
                                        {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
                                        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
         {});
     auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
     engine->openBuffer();
-    for (int i = 0; i < frames; ++i)
+    for (int camera = 1; camera <= inputs; ++camera)
     {
-        Frame10 frame;
-        frame.allocate(64, 32);
-        frame.fill(static_cast<std::uint16_t>(100 + i * 20), 512, 512);
-        engine->ingestVideo(1, 1, 1000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull, std::move(frame));
+        for (int i = 0; i < frames; ++i)
+        {
+            Frame10 frame;
+            frame.allocate(64, 32);
+            frame.fill(static_cast<std::uint16_t>(100 + i * 20), static_cast<std::uint16_t>(400 + camera * 50), 512);
+            engine->ingestVideo(camera, 1, 1000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull, std::move(frame));
+        }
     }
     return engine;
 }
@@ -711,7 +715,7 @@ TEST_CASE("engine: a write is one batch; one that changes nothing makes none; th
 TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == snapshot@rN, and no change goes past a batch")
 {
     auto const dir = syncDir("engine-property");
-    auto engine = syncEngine(dir);
+    auto engine = syncEngine(dir, 12, 2, 2);
     auto& store = engine->syncStore();
     auto model = modelOf(store);
     std::mt19937 random(814);
@@ -728,6 +732,45 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
     int serial = 0;
     std::uint64_t outputNs = 2000 * kSec;
     int v2Done = 0;
+    std::uint64_t earlierEpochs = 0; // the revs of the epochs before an import
+    // Collections have no order: compared by id.
+    auto const byId = [](Json const& state) {
+        std::map<std::string, std::string> out;
+        for (auto const& [name, list] : state.members)
+        {
+            for (auto const& entity : list.items)
+            {
+                out[name + "/" + entity.get("id")->text] = canonNoRev(entity);
+            }
+        }
+        return out;
+    };
+    // After a v2 command (no playout in between): the committed state is the engine's (its answer's rev covers every
+    // field it set), the answer's rev is the newest, and every channel's entry and next_entry are entries of its playlist.
+    auto const covered = [&](std::string const& what, HttpResponse const& response) {
+        Json answer;
+        REQUIRE(parseJson(response.body, answer));
+        CHECK_MESSAGE(jsonUnsigned(*answer.get("rev")).value_or(0) == store.rev(), what);
+        auto const fresh = parsed(engine->syncFreshStateJson());
+        CHECK_MESSAGE(byId(parsed(store.stateJson(store.snapshot(), sync::kAll))) == byId(fresh), what);
+        std::map<std::string, std::set<std::string>> entriesOf;
+        for (auto const& list : fresh.get("playlists")->items)
+        {
+            for (auto const& entry : list.get("entries")->items)
+            {
+                entriesOf[list.get("id")->text].insert(entry.get("id")->text);
+            }
+        }
+        for (auto const& channel : fresh.get("channels")->items)
+        {
+            auto const& list = channel.get("playlist")->text;
+            for (char const* key : {"entry", "next_entry"})
+            {
+                auto const& id = channel.get(key)->text;
+                CHECK_MESSAGE((id.empty() || entriesOf[list].count(id) == 1), std::string(what + " " + key + " " + id));
+            }
+        }
+    };
     for (int step = 0; step < 400; ++step)
     {
         auto const clips = engine->clips();
@@ -738,6 +781,10 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
             auto const response = api(*engine, method, "/api/v2" + path, body);
             CHECK_MESSAGE(response.status < 500, std::string(path + " " + response.body));
             v2Done += response.status < 300 ? 1 : 0;
+            if (response.contentType == "application/json")
+            {
+                covered(method + " " + path, response);
+            }
             return response;
         };
         auto const jsonId = [](HttpResponse const& response) {
@@ -749,7 +796,8 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
             return body.get("id")->text;
         };
         auto const anyEntry = [&](Catalog::Playlist const& list) { return list.entries.empty() ? std::string("e-0") : pick(list.entries).id; };
-        switch (random() % 24)
+        auto const channel = "/channels/" + std::to_string(1 + random() % 2);
+        switch (random() % 28)
         {
         case 0:
         case 1:
@@ -1073,11 +1121,67 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
                 v2("POST", "/playlists", "{\"name\":\"v\",\"entries\":[{\"clip_id\":\"" + pick(clips).id + "\"},{\"clip_id\":\"" + pick(clips).id + "\"}]}");
             }
             break;
+        case 24:
+            // Angle (with edit_clip), live, stop, on either channel.
+            switch (random() % 3)
+            {
+            case 0:
+                v2("POST", channel + "/angle", "{\"camera\":" + std::to_string(1 + random() % 2) + ",\"edit_clip\":true,\"force\":true}");
+                break;
+            case 1:
+                v2("POST", channel + "/transport", "{\"command\":\"live\"}");
+                break;
+            default:
+                v2("POST", channel + "/transport", "{\"command\":\"stop\"}");
+                break;
+            }
+            break;
+        case 25:
+            // The idle playlist: set (it plays now on an ended channel) or cleared.
+            v2("POST", channel + "/idle-playlist", "{\"playlist_id\":\"" + (lists.empty() || random() % 3 == 0 ? std::string{} : pick(lists).id) + "\"}");
+            break;
+        case 26:
+            if (random() % 4 == 0)
+            {
+                // An upload, as a playlist's aux track or not.
+                Frame10 still;
+                still.allocate(64, 32);
+                still.fill(300, 512, 512);
+                auto const jpeg = encodeJpeg422(still, 90);
+                HttpRequest request;
+                request.method = "POST";
+                request.path = "/api/v2/uploads";
+                request.body.assign(jpeg.begin(), jpeg.end());
+                request.query = "name=u" + (lists.empty() ? std::string{} : "&aux_for=" + pick(lists).id);
+                auto const response = handleApi(*engine, request, "");
+                CHECK_MESSAGE(response.status == 201, response.body);
+                covered("upload", response);
+            }
+            else if (!clips.empty())
+            {
+                v2("POST", channel + "/play", "{\"clip_id\":\"" + pick(clips).id + "\"}");
+            }
+            break;
+        case 27:
+            if (random() % 10 == 0)
+            {
+                // Export and import (version 2): a new epoch, the client starts again from its snapshot.
+                follow(model, store);
+                earlierEpochs += store.rev();
+                auto const exported = api(*engine, "GET", "/api/v2/config/export");
+                REQUIRE(exported.status == 200);
+                auto const imported = api(*engine, "POST", "/api/v2/config/import", exported.body);
+                CHECK_MESSAGE(imported.status == 200, imported.body);
+                covered("import", imported);
+                model = modelOf(store);
+            }
+            break;
         default:
             // Playout moves on: the engine's own changes (a clip at OUT, the next entry).
             for (int i = 0, n = 1 + static_cast<int>(random() % 15); i < n; ++i)
             {
                 (void)engine->render(1, outputNs);
+                (void)engine->render(2, outputNs);
                 outputNs += 20000000;
             }
             break;
@@ -1106,18 +1210,6 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
     CHECK(model.rev == store.rev());
     CHECK(model.text() == final.text());
     // The committed state is the engine's state: nothing changed without a batch.
-    // (Collections have no order: compared by id.)
-    auto const byId = [](Json const& state) {
-        std::map<std::string, std::string> out;
-        for (auto const& [name, list] : state.members)
-        {
-            for (auto const& entity : list.items)
-            {
-                out[name + "/" + entity.get("id")->text] = canonNoRev(entity);
-            }
-        }
-        return out;
-    };
     auto const committed = byId(parsed(store.stateJson(store.snapshot(), sync::kAll)));
     auto const fresh = byId(parsed(engine->syncFreshStateJson()));
     CHECK(committed.size() == fresh.size());
@@ -1129,7 +1221,7 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
             CHECK_MESSAGE(committed.at(key) == value, key);
         }
     }
-    CHECK(store.rev() > 50);
+    CHECK(earlierEpochs + store.rev() > 50);
     // The v2 commands that did something (the rest: 4xx, e.g. copy for an entry the channel is not on).
     MESSAGE("v2 commands done: " << v2Done);
     CHECK(v2Done > 80);

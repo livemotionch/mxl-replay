@@ -76,6 +76,9 @@ struct HttpBodyFiles
     // 100-continue); `failed` is not called for these. Unset: as before (the replay).
     std::uint64_t maxMemoryBody = 0;
     std::function<std::optional<HttpResponse>(HttpRequest const& request)> screen;
+    // The answer of a refusal the server makes itself (400 bad length, 409 busy, 411 chunked, 413 too long); unset: the
+    // plain {"error": message}.
+    std::function<HttpResponse(HttpRequest const& request, int status, std::string const& message)> refusal;
 };
 
 [[nodiscard]] int httpGetStatus(std::string const& host, int port, std::string const& path, int timeoutMs);
