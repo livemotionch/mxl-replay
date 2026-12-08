@@ -1356,7 +1356,8 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   order; every tag a clip has that is not on the list (compared without
   case) is added at the end in the order the clips are stored; each clip's
   comma list becomes ids (a name twice on a clip: once); each colour kept by
-  lower-case name goes to its tag.
+  lower-case name goes to its tag. The list's order is each tag's `pos`
+  (0, 1, 2, …).
 - Channels, cameras and operators: their index (an integer). The config:
   `"replay"`. Clips, playlists, marks and audio items keep their ids.
 
@@ -1382,6 +1383,12 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   ops where they change; channels, cameras, operators and the config are
   compared field by field with what was last committed, at the end of each
   write and at each sync tick, and the differences become `patch` ops.
+- **Ops.** A new entity is a `put`; a changed one a `patch` of the
+  top-level fields that changed, each whole (§4.4.4 of the stack's doc: no
+  paths into fields). A playlist whose entries change sends `entries`
+  whole (with `duration_ns` when it changed); each entry keeps its `rev`,
+  the rev of its own last change, so clients redraw only that entry. A tag
+  order change patches `pos` of every tag that moved, in one batch.
 - **The ring** keeps the batches of the last 10 s, at most 4096 batches and
   at most 8 MiB of encoded ops; the oldest leave first.
 
@@ -1392,16 +1399,29 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   is indexed it answers `503` like the rest of the API.
 - `hello`: `server` is `mxl-replay <version>`, `ring_ms` 10000, `idle_ms`
   500, `collections` in the order of §14.4, `motion` the streams of §14.5.
-- At most 32 sync connections; the next is closed with 4005.
-- Each connection has its own send queue; at 8 MiB unsent, or when its
-  oldest unsent batch leaves the ring, it is closed with 4002. Ticks are
-  skipped for a connection with anything unsent.
+- At most 32 sync connections; the next is closed with 4005. A WebSocket
+  ping goes out every 5 s; a connection that answered none of the last two,
+  or whose socket took no byte for 5 s while it had data to write, is
+  closed with 4003, so a vanished client frees its place within 10 s.
+- **Answering `sub`.** Under the engine lock (the one batches are
+  committed under) the replay takes the snapshot, or the ring's batches
+  after `since.rev`, at the newest rev R and attaches the connection to
+  every batch after R, in one step; the encoding and sending happen after
+  the lock. A `sub` on a connection that already has one first drops
+  everything not yet written on it (queued batches, the pending tick). A
+  `sub` whose `collections` differ from the connection's previous `sub`
+  gets a snapshot.
+- Each connection has its own send queue of batches; at 8 MiB unsent, or
+  when its oldest unsent batch leaves the ring, it is closed with 4002.
+- **One pending tick** per connection, written after its queued batches.
+  A tick due (regular or out of turn) while one is pending replaces it with
+  a tick of every row the connection subscribes, taken then, `oot` when
+  either was. So a slow client never loses a stop.
 - The ticks of all streams due at the same time go in one `tick` message.
   A connection subscribed to no stream gets an empty tick every 500 ms.
-- Collections without an order of the replay's (clips, playlists, marks,
-  audio) are in the order they were made, new ones at the end; clients
-  sort them. Only `tags` has an order (the shared list's) and gets `order`
-  ops.
+- Collections have no order (§4.4.2 of the stack's doc): the snapshot
+  lists clips, playlists, marks and audio items in the order they were
+  made; clients sort them. The tag list's order is the tags' `pos`.
 
 ### 14.4 Collections
 
@@ -1535,7 +1555,7 @@ channel's `live`).
 | --- | --- | --- |
 | `name` | str | |
 | `loop` | bool | |
-| `entries` | keyed list | the entries in order, each `{id, rev, clip_id, speed, end, auto_advance, transition, transition_frames, audio_frames, audio_frames_effective, own_audio, skip}` (the fields of `/api/v1`, plus `id` and `rev`) |
+| `entries` | list of items | the entries in order (sent whole, matched by id by the clients), each `{id, rev, clip_id, speed, end, auto_advance, transition, transition_frames, audio_frames, audio_frames_effective, own_audio, skip}` (the fields of `/api/v1`, plus `id` and `rev`) |
 | `aux` | object | `{source, level_db, loop, fade_out_frames, duck_db, attack_ms, release_ms}` |
 | `duration_ns` | int | as before: it changes with the entries and with an edit of a clip in it (same batch) |
 
@@ -1548,8 +1568,11 @@ Gone: the list's summary form (`entries` as a count, `clip_ids`,
 | --- | --- | --- |
 | `name` | str | 1–40 characters, no comma; unique without case |
 | `colour` | str | `#rrggbb`, `""` none |
+| `pos` | int | its place in the shared list: 0, 1, 2, … without gaps |
 
 Gone: `clips` (the count): clients count the clips whose `tags` have it.
+The list's order: `pos` (was the order of `GET /api/v1/tags`, most used
+first; clients may still sort by use).
 
 **`marks`** (id `mark-<n>`): `name` str, `tai_ns` int, `tc` str, `camera`
 int, `channel` int (0: none), `created_ns` int. As `GET /api/v1/marks`.
@@ -1560,6 +1583,40 @@ As `GET /api/v1/audio`.
 Renders, exports and workers are not synced (§14.10): no client of the
 stack shows them yet.
 
+**Timecodes.** Every `…_tc` field, and what clients show for a position
+(`pos_ns`, a pick's `frame_ns`), is formatted from TAI nanoseconds the way
+`formatTimecode` (`src/media/timebase.cpp`) does, non-drop-frame, with the
+config's `rate_num`/`rate_den`. There is no TAI → UTC offset: the replay
+shows the TAI clock's time of day.
+
+```text
+idx(t)   = floor((t · num + 500000000 · den) / (1000000000 · den))    (the grain of t, rounded)
+sec      = floor(t / 1e9)
+frame    = idx(t) − idx(sec · 1e9);  nominal = floor((num + floor(den/2)) / den)
+           if frame ≥ nominal: frame = frame mod nominal
+hh:mm:ss = gmtime(sec);  text = "hh:mm:ss:ff" (ff = frame, two digits)
+```
+
+The second stays `sec` even when the frame wraps to 0 near its end (a
+quirk kept so every client shows what the replay shows). `t · num` passes
+2^53: compute with wider integers (BigInt in a browser). Test vectors (the
+50/1 ones from the replay on the dev VM, 2026-12-08):
+
+| rate | tai_ns | text |
+| --- | --- | --- |
+| 50/1 | 0 | `00:00:00:00` |
+| 50/1 | 9999999 | `00:00:00:00` |
+| 50/1 | 10000000 | `00:00:00:01` |
+| 50/1 | 1796034131120000000 | `10:22:11:06` |
+| 50/1 | 1796762909880000000 | `20:48:29:44` |
+| 50/1 | 1796762909990000000 | `20:48:29:00` |
+| 30000/1001 | 16683333 | `00:00:00:00` |
+| 30000/1001 | 16683334 | `00:00:00:01` |
+| 30000/1001 | 1796762909880000000 | `20:48:29:26` |
+| 30000/1001 | 1796762909990000000 | `20:48:29:29` |
+| 30000/1001 | 1796762909999999999 | `20:48:29:00` |
+| 30000/1001 | 1796762910016683350 | `20:48:30:00` |
+
 ### 14.5 Motion streams
 
 Rows are `[id, …columns]`. A value is `null` where the status had `null`
@@ -1567,7 +1624,7 @@ or nothing.
 
 | Stream | Rate | Row id | Columns | `advance` |
 | --- | --- | --- | --- | --- |
-| `channels` | 25/s | the channel | `pos_ns`, `pos_rate`, `speed`, `target_speed`, `tc`, `clip_left_ns`, `list_left_ns`, `left_rate`, `mix_done`, `aux_pos_ns`, `aux_gain_db`, `aux_ducked` | `pos_ns` by `pos_rate`; `clip_left_ns`, `list_left_ns` by `left_rate` |
+| `channels` | 25/s | the channel | `pos_ns`, `pos_rate`, `pos_min_ns`, `pos_max_ns`, `speed`, `target_speed`, `tc`, `clip_left_ns`, `list_left_ns`, `left_rate`, `mix_done`, `aux_pos_ns`, `aux_gain_db`, `aux_ducked` | `pos_ns` `{rate: "pos_rate", min: "pos_min_ns", max: "pos_max_ns"}`; `clip_left_ns`, `list_left_ns` `{rate: "left_rate", min: 0}` |
 | `cameras` | 25/s | the camera | `oldest_ns`, `newest_ns`, `age_s` | none |
 | `meters` | 25/s | `channel:<n>`, `camera:<n>`, `pick:<o>:<c>` | `peaks` | none |
 | `picks` | 25/s | `<o>:<c>` (operator, camera) | `pos_ns`, `frame_ns`, `offset_ns` | none |
@@ -1577,6 +1634,12 @@ or nothing.
 - `channels`: `pos_ns` the position (was `position_ns`). `pos_rate` how
   fast it moves now, in ns of position per ns of time: 0 cued, paused,
   ended or black, the speed while playing (negative backwards), 1 live.
+  `pos_max_ns` where a forward play stops: the clip's OUT while it plays
+  forward toward OUT and does not play on past it (post-roll, §7), else
+  null (live, the buffer without a clip, post-roll). `pos_min_ns` the same
+  backwards: IN while it plays backwards on a clip, else null. Clients
+  extrapolate no further; a clip that goes on at OUT (next, loop) moves by
+  an out-of-turn tick.
   `speed` the speed now (it ramps), `target_speed` the fader's. `tc` the
   timecode of the last output grain as `tc_mode` says (was `timecode`).
   `clip_left_ns`, `list_left_ns` the countdowns (was `clip_remaining_ns`,
@@ -1613,10 +1676,14 @@ channel changes course:
   loop, next, return to live, post-roll's play-on), the next entry starts,
   a looped playlist wraps, play on red, the idle playlist starts.
 
-The batch of the change (a shot now `playing`) goes before the tick. At
-most one out-of-turn tick per channel per 10 ms; one asked for sooner is
-sent 10 ms after the last. The engine's own events are noticed within one
-grain (the playout thread signals the sync thread).
+The triggers are recorded where they happen (a per-channel "course
+changed" flag set by the command, or by the playout thread at the grain it
+happens), not found by comparing fields: a play at the same speed or a
+jump to the same timecode on another camera still ticks. The batch of the
+change (a shot now `playing`) goes before the tick. At most one
+out-of-turn tick per channel per 10 ms; one asked for sooner is sent 10 ms
+after the last. The playout thread signals the sync thread, so the
+engine's own events tick within one grain.
 
 ### 14.7 `GET /api/v2/state`
 
@@ -1664,8 +1731,28 @@ on the sync socket. `201` when something was made, `202` for a job, else
 **`if_rev`** is accepted on every command whose path names one entity: a
 clip, playlist, tag, mark, audio item, channel or operator (its `rev`), and
 on the entry commands `/playlists/{id}/entries/{entry_id}…` (the entry's
-`rev`). Elsewhere it is a 400. The stack's UI sends it on entry and tag
-edits.
+`rev`). A body field; on `DELETE` the query `?if_rev=`. Elsewhere it is a
+400. The stack's UI sends it on entry and tag edits.
+
+**What a command's own batch carries.** The engine sets these fields
+under its lock before it answers, also where the playout thread used to
+apply a command at its next grain; clients may overlay them
+(`optimistic`). Everything else (a ramp, `recording`, the countdowns, the
+motion columns) comes in later batches or ticks.
+
+| Command | Fields in its batch |
+| --- | --- |
+| transport | the channel's `live`, `playing`, `black`, `shot`, `clip`, `playlist`, `entry`, `next_entry`, `in_ns`…`has_out` (uncue, live), `idle`, `transition`, `aux_source` |
+| speed | `live`, `playing`, `shot` (when it leaves live or plays) |
+| position, goto-in/out | `shot` (a cued channel that moves is `paused`) |
+| marks | `in_ns`, `out_ns`, `in_tc`, `out_tc`, `has_in`, `has_out`; with `edit_clip` the clip's fields or the new clip, and the uncue |
+| angle | `camera`, `cameras.on`; with `edit_clip` the clip's `camera` |
+| cue, play, goto-mark | every channel field the load sets (`shot`, `shot_id`, `clip`, `playlist`, `entry`, `next_entry`, `playlist_loop`, `in_ns`…, `camera`, `motion`, `audio`, `rate`, `live`, `playing`, `own_audio`), `cameras.on` |
+| save-speed | the clip's or entry's `speed`, the re-cues |
+| mode, lock, idle-playlist, play-on-tally | their fields (an idle playlist that starts now: also what play sets) |
+| operators control | the operator's `controlled`, the channels' `operator` |
+| catalog writes | every entity they change, and the channels of §14.9 |
+| uploads | the new clip or audio item, the playlist of `aux_for` |
 
 Ranges and values not given here are those of `/api/v1` (§5, §7, §8.5,
 §8.9): speeds, transitions, aux levels, modes, end actions.
@@ -1677,9 +1764,9 @@ Channels (`{n}`: 1…`REPLAY_CHANNELS`):
 | `POST /channels/{n}/transport` | `{command}`: `play`, `pause`, `stop`, `live`, `uncue`, `next` | | As `/api/v1`. `next` without an entry after: 409 `no_entry` |
 | `POST /channels/{n}/speed` | `{speed, play?}` | | The speed (−1…2), ramped. Below 1 a live channel leaves live and plays from the live picture. `play: true` (the fader): a cued, paused or ended channel plays too, when the speed is above 0 (§14.9) |
 | `POST /channels/{n}/position` | `{frames}` \| `{seconds}` \| `{tai_ns}` | | Scrub by frames or seconds, or go to a point |
-| `POST /channels/{n}/marks` | `{which, edit_clip?}`: `in`, `out`, `clear-in`, `clear-out`, `goto-in`, `goto-out` | `did`, `clip_id`, `reason` | With `edit_clip` an IN or OUT trims the loaded clip or makes one (§14.9) |
-| `POST /channels/{n}/angle` | `{camera, edit_clip?}` | `clip_id` | The camera; with `edit_clip` the loaded clip takes it too (§14.9) |
-| `POST /channels/{n}/cue` | `{clip_id}` \| `{playlist_id, entry_id?}` | `shot` | Loads it paused at IN (a playlist at that entry, else the first that plays). A clip already cued there stays cued |
+| `POST /channels/{n}/marks` | `{which, edit_clip?, force?}`: `in`, `out`, `clear-in`, `clear-out`, `goto-in`, `goto-out` | `did`, `clip_id`, `reason` | With `edit_clip` an IN or OUT trims the loaded clip or makes one (§14.9); `force` past the protection cap |
+| `POST /channels/{n}/angle` | `{camera, edit_clip?, force?}` | `clip_id` | The camera; with `edit_clip` the loaded clip takes it too (§14.9); `force` past the protection cap |
+| `POST /channels/{n}/cue` | `{clip_id}` \| `{playlist_id, entry_id?}` | `shot` | Loads it paused at IN (a playlist at that entry, else the first that plays); §14.9 for a shot already there |
 | `POST /channels/{n}/play` | as cue | `shot` | Loads it and plays |
 | `POST /channels/{n}/goto-mark` | `{mark_id}` | | §14.9; 409 `gone` |
 | `POST /channels/{n}/save-speed` | `{}` | `clip_id` or `playlist_id`+`entry_id`, `speed` | The fader's speed into the loaded clip or entry (§14.9) |
@@ -1698,7 +1785,7 @@ Clips:
 
 | Method and path | Body | Answer adds | What |
 | --- | --- | --- | --- |
-| `POST /clips` | `{channel, name?, colour?, tag_ids?, angles?, all_angles?, post_roll?, keep_marks?, force?}` | `id`, `ids` | IN to OUT of the channel as a clip; with `angles`/`all_angles` one per camera in one group (`id` the channel's camera's, `ids` all). Lets go of the marks (§14.9) unless `keep_marks` |
+| `POST /clips` | `{channel, name?, colour?, tag_ids?, angles?, all_angles?, post_roll?, keep_marks?, force?}` | `id`, `ids` | IN to OUT of the channel as a clip, on any channel, live too; with `angles`/`all_angles` one per camera in one group (`ids` all; `id` the clip of the channel's camera when it is among them, else of the first of `angles`). Lets go of the marks (§14.9) unless `keep_marks` |
 | `PATCH /clips/{id}` | `{name?, in_ns?, out_ns?, camera?, speed?, colour?, motion?, audio?, end?, post_roll?, force?}` | | The given fields. Cued shots follow (§14.9) |
 | `DELETE /clips/{id}` | | | Entries with it stay and are skipped |
 | `POST /clips/{id}/copy` | `{name?}` | `id` | As `/api/v1` |
@@ -1736,16 +1823,16 @@ Tags, marks, audio items, uploads:
 | Method and path | Body | Answer adds | What |
 | --- | --- | --- | --- |
 | `POST /tags` | `{name, colour?}` | `id` | At the end of the list; 409 `exists` |
-| `PATCH /tags/{id}` | `{name?, colour?}` | `id` | Rename (every clip shows it, nothing else changes); renamed to another tag's name the two become one: its clips get the other and it goes; `id` the one left. `colour` `#rrggbb` or `""` |
-| `DELETE /tags/{id}` | | | Off every clip and the list, one batch |
-| `PUT /tags/order` | `{ids}` | | The list's order: every tag id once |
+| `PATCH /tags/{id}` | `{name?, colour?}` | `id` | Rename (every clip shows it, nothing else changes). A name that only changes case is a plain rename. Renamed to the name of another tag (without case; not itself) the two become one: its clips get the other and it goes; `id` the one left. `colour` `#rrggbb` or `""` |
+| `DELETE /tags/{id}` | | | Off every clip and the list (the `pos` after it close up), one batch |
+| `PUT /tags/order` | `{ids}` | | The list's order: every tag id once; sets `pos` |
 | `POST /marks` | `{channel, name?}` \| `{tai_ns, camera, name?}` | `id` | A mark at the channel's position (its camera and frame) or at a point |
 | `PATCH /marks/{id}` | `{name}` | | |
 | `DELETE /marks/{id}` | | | |
 | `DELETE /marks` | | | Every mark |
 | `PATCH /audio/{id}` | `{name}` | | |
 | `DELETE /audio/{id}` | | | |
-| `POST /uploads?name=<name>[&aux_for=<playlist id>]` | the file | `id`, `kind` (`clip`, `audio`) | 201 once stored and converted, as `/api/v1`. With `aux_for` the new item is that playlist's aux source in the same batch |
+| `POST /uploads?name=<name>[&aux_for=<playlist id>]` | the file | `id`, `kind` (`clip`, `audio`) | 201 once stored and converted, as `/api/v1`. The new clip or audio item, and with `aux_for` that playlist's aux source, are the upload's own batch: the answer's `rev` covers them (the stack's UI waits for it with `ctx.sync.shown`) |
 
 Jobs, config and reads:
 
@@ -1767,21 +1854,35 @@ Jobs, config and reads:
 One command per user action; what follows from it happens here, the same
 for every client, in the command's batch.
 
+- **Cued.** A channel's shot is `cued` from a cue (or a re-cue) until it
+  moves: a play, a scrub or seek, a goto-in/out, an angle, a speed with
+  `play`. The engine keeps that; it does not guess it from the position.
+  Any of those makes the shot `paused` (or `playing`).
+- **Cue on a loaded shot.** `cue` of the clip (or playlist entry) the
+  channel already has: when it is still `cued`, nothing changes; when it is
+  `paused`, `ended` or `playing`, it is loaded again at IN, paused, `cued`.
+  `play` of it plays from IN.
 - **A cued shot follows an edit.** After a write changes a clip's
   `in_ns`, `out_ns`, `camera`, `speed`, `end`, `motion`, `audio` or
   `post_roll`, or an entry's `clip_id`, `speed`, `end`, `transition`,
   `transition_frames`, `audio_frames` or `own_audio` (also by edit all and
-  save-speed): every channel that is not live, whose shot is `cued` (loaded
-  and not played since), and that has that clip as its single clip or that
-  entry as its entry, is cued again: the same clip or entry, at its new IN,
-  paused. Not the channel whose marks or angle command made the edit (it
-  stays where the operator is). Was the client's re-cue
+  save-speed): every channel that is not live, whose shot is `cued` (above),
+  and that has that clip as its single clip or that entry as its entry, is
+  cued again: the same clip or entry, at its new IN, paused. Not the
+  channel whose marks or angle command made the edit (it stays where the
+  operator is). Was the client's re-cue
   (docs/concepts/clip-speed-and-entry-editing.md §3.1).
+- **The channel's entry is deleted.** The channel keeps its clip, its
+  position and its shot (`cued` becomes `paused`); `entry` becomes `""`
+  and `next_entry` the entry that followed the deleted one (or `""`). It
+  shows the same picture. A play plays the clip on; at its end the
+  playlist goes on with `next_entry` as the end action says. A re-cue never
+  happens for it (it has no entry).
 - **A clip from IN and OUT lets go of the marks.** `POST /clips {channel}`
-  on a channel that is not live and has no clip or playlist loaded uncues
-  it after making the clip: IN and OUT cleared, position and transport as
-  they were. `keep_marks: true` keeps them. With a clip loaded the marks
-  stay (a sub-clip).
+  makes the clip on any channel, live too. On a channel that is not live
+  and has no clip or playlist loaded it then uncues: IN and OUT cleared,
+  position and transport as they were. `keep_marks: true` keeps them. With
+  a clip loaded, or live, the marks stay.
 - **IN and OUT on a loaded clip** (`marks` with `edit_clip: true`, `which`
   `in` or `out`). The mark is set first. Then:
   - with a clip loaded (single, or the entry's) on a channel not live, IN
@@ -1789,15 +1890,17 @@ for every client, in the command's batch.
     (`in_ns − 10 s ≤ mark ≤ out_ns + 10 s`): the clip takes the marks as its
     IN and OUT when either differs by more than half a frame (`did: "trim"`,
     `clip_id`). Every playlist with the clip plays the new range;
-  - else, for `out` on a channel not live with an IN: a new clip as
+  - else, for `out` on a channel with an IN, live or not: a new clip as
     `POST /clips {channel}` (`did: "new"`, `clip_id`, the marks let go as
-    above). OUT not after IN: no clip, `did: "mark"`, `reason`. At the
-    protection cap: 409 `protect_cap`, the mark stays set;
+    above, not on live). OUT not after IN: no clip, `did: "mark"`,
+    `reason`. At the protection cap: 409 `protect_cap`, the mark stays set;
+    the same command with `force: true` makes the clip;
   - else `did: "mark"`.
 - **An angle on a loaded clip** (`angle` with `edit_clip: true`): with a
   clip loaded that is not the library's (camera 0), IN and OUT set and
   within 10 s of it as above, and another camera: the clip takes the camera
-  (the same range on that angle; `clip_id`).
+  (the same range on that angle; `clip_id`). At the protection cap: 409
+  `protect_cap`, the angle stays; again with `force: true`.
 - **Speed.** `speed` below 1 on a live channel: it leaves live and plays
   from the live picture at that speed (ramping from 100 %). `play: true` and
   a speed above 0: a cued, paused or ended channel plays as well (an LSM's
@@ -1894,5 +1997,12 @@ for every client, in the command's batch.
   and tags (§14.1) and the import of a version 1 export; every behaviour of
   §14.9; out-of-turn ticks (a play, a stop, a clip at OUT) and their order
   after the change; backpressure (4002) and 4005; the plain GET's 426.
+- Also: a second `sub` drops what was unsent and attaches at the
+  answer's rev (no batch lost or doubled); a `sub` with other collections
+  gets a snapshot; one pending tick replaced, never older than the newest,
+  an out-of-turn stop kept under backpressure; ping and the 5 s write stall
+  (4003); an upload's answer rev covers its clip and `aux_for`; the
+  timecode vectors of §14.4; the `cued` state and the cue and entry-delete
+  cases of §14.9; `pos_max_ns` and `pos_min_ns`.
 - `tests/integration` and `tests/bench` move to `/api/v2` (the tally
   driver and `replay_bench.py` read `GET /api/v2/state?motion=channels`).
