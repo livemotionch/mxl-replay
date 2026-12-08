@@ -212,8 +212,10 @@ std::vector<sync::Entity> Engine::syncChannels()
         f.add("transition", channel.mix.active ? std::string("{\"kind\":\"") + (channel.mix.videoFrames > 0 ? "mix" : "cut") +
                                                     "\",\"frames\":" + integer(channel.mix.videoFrames) + ",\"audio_frames\":" + integer(channel.mix.audioFrames) + "}"
                                               : std::string("null"));
-        bool const aux = !channel.auxPlaylist.empty() && channel.auxRun > 0 && !channel.aux.source.empty();
-        f.add("aux_source", str(aux ? channel.aux.source : std::string{}));
+        // The aux track plays while the channel plays its playlist (set by the command that plays or stops it, in its batch,
+        // not by the gain's ramp at the next grains).
+        bool const aux = !channel.liveMode && !list.id.empty() && !list.aux.source.empty() && channel.scheduler.playing && !channel.black;
+        f.add("aux_source", str(aux ? list.aux.source : std::string{}));
         out.push_back(entity(integer(index), true, std::move(f)));
     }
     return out;

@@ -233,6 +233,12 @@ std::string Catalog::nextTagId(std::uint64_t atLeast)
     return "tag-" + std::to_string(takeSerial("tag_serial", atLeast));
 }
 
+void Catalog::continueIds(std::uint64_t entries, std::uint64_t tags)
+{
+    (void)takeSerial("entry_serial", entries, 0);
+    (void)takeSerial("tag_serial", tags, 0);
+}
+
 void Catalog::close()
 {
     if (db_ != nullptr)

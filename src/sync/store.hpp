@@ -150,6 +150,14 @@ public:
     [[nodiscard]] std::optional<std::vector<std::shared_ptr<Batch const>>> batchesAfterLocked(std::uint64_t rev) const;
     [[nodiscard]] Snapshot snapshotLocked(Mask collections) const;
     [[nodiscard]] std::string entityLocked(int collection, std::string const& id) const;
+    // The rev and JSON of an entity, or (`item` not empty) of the item `item` of one of its keyed lists (a playlist's
+    // entry, {"id","rev",…}); null when there is none. Lock held.
+    struct Found
+    {
+        std::uint64_t rev = 0;
+        std::string json;
+    };
+    [[nodiscard]] std::optional<Found> findLocked(int collection, std::string const& id, std::string const& item = {}) const;
 
     // Called after every commit and reset, without the lock (the sync hub wakes up).
     void setListener(std::function<void()> listener);

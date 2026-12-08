@@ -171,10 +171,7 @@ HttpResponse error(int status, std::string const& message)
 // An /api/v2 error (SPECIFICATION.md §14.8): {"error":{"code","message"},"epoch","rev"}.
 HttpResponse v2Error(Engine& engine, int status, std::string const& code, std::string const& message)
 {
-    auto& store = engine.syncStore();
-    std::lock_guard lock{store.mutex()};
-    return json(status, "{\"error\":{\"code\":\"" + jsonEscape(code) + "\",\"message\":\"" + jsonEscape(message) + "\"},\"epoch\":\"" + store.epochLocked() +
-                            "\",\"rev\":" + std::to_string(store.revLocked()) + "}");
+    return v2ErrorResponse(engine, status, code, message);
 }
 
 // A required field that is absent or of the wrong type.
@@ -1843,6 +1840,21 @@ HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string c
     // capture comes between its engine calls. Writes that take long without the engine (uploads, a clip's export or
     // consolidation, the config import) and the job lists (their own locks) are committed after their handler.
     auto const& path = request.path;
+    // /api/v2 (SPECIFICATION.md §14.8): the commands and the reads that stay; the sync socket and the state below.
+    if (path.rfind("/api/v2/", 0) == 0 && path != "/api/v2/sync" && path != "/api/v2/state" && path.rfind("/api/v2/state/", 0) != 0)
+    {
+        if (!engine.bufferReady())
+        {
+            return v2ErrorResponse(engine, 503, "not_ready", "the buffer is being indexed");
+        }
+        auto response = handleApiV2(engine, request);
+        // A command (cue, play, speed, angle, mode) starts the flows of its next grains now.
+        if (request.method != "GET" && !request.method.empty())
+        {
+            engine.planFlows();
+        }
+        return response;
+    }
     bool const write = request.method != "GET" && !request.method.empty() && engine.bufferReady();
     auto const under = [&] {
         if (!write)

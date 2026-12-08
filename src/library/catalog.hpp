@@ -93,6 +93,9 @@ public:
     [[nodiscard]] std::string nextEntryId();
     // A new tag id, "tag-<n>": never one used before in this catalog, and at least `atLeast`.
     [[nodiscard]] std::string nextTagId(std::uint64_t atLeast = 1);
+    // The next new entry and tag ids are at least e-<entries> and tag-<tags> (an import: the counters continue past the
+    // highest id imported).
+    void continueIds(std::uint64_t entries, std::uint64_t tags);
 
     // An audio-only library item (1.6.0): 48 kHz stereo float PCM in a file of the library.
     struct AudioItem

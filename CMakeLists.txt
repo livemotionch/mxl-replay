@@ -95,11 +95,13 @@ add_library(replay-core STATIC
     src/sync/websocket.cpp
     src/sync/hub.cpp
     src/app/sync.cpp
+    src/app/commands.cpp
     src/config/config.cpp
     src/control/operators.cpp
     src/domain/scan.cpp
     src/nmos/ids.cpp
     src/ops/api.cpp
+    src/ops/api_v2.cpp
     src/ops/preview.cpp
     src/ops/publisher.cpp
     src/ops/child.cpp
@@ -222,6 +224,7 @@ if(REPLAY_BUILD_TESTS)
         tests/unit/test_remoteexport.cpp
         tests/unit/test_rife_worker.cpp
         tests/unit/test_sync.cpp
+        tests/unit/test_api_v2.cpp
         src/worker/worker.cpp
         src/worker/exportjob.cpp
     )

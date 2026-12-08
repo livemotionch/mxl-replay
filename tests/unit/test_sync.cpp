@@ -727,12 +727,29 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
     };
     int serial = 0;
     std::uint64_t outputNs = 2000 * kSec;
-    for (int step = 0; step < 250; ++step)
+    int v2Done = 0;
+    for (int step = 0; step < 400; ++step)
     {
         auto const clips = engine->clips();
         auto const lists = engine->playlists();
         std::string error;
-        switch (random() % 16)
+        // The v2 commands (SPECIFICATION.md §14.8) too: through the API, each one batch with its consequences (§14.9).
+        auto const v2 = [&](std::string const& method, std::string const& path, std::string const& body = {}) {
+            auto const response = api(*engine, method, "/api/v2" + path, body);
+            CHECK_MESSAGE(response.status < 500, std::string(path + " " + response.body));
+            v2Done += response.status < 300 ? 1 : 0;
+            return response;
+        };
+        auto const jsonId = [](HttpResponse const& response) {
+            Json body;
+            if (!parseJson(response.body, body) || body.get("id") == nullptr)
+            {
+                return std::string{};
+            }
+            return body.get("id")->text;
+        };
+        auto const anyEntry = [&](Catalog::Playlist const& list) { return list.entries.empty() ? std::string("e-0") : pick(list.entries).id; };
+        switch (random() % 24)
         {
         case 0:
         case 1:
@@ -898,6 +915,164 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
                 engine->nextEntry(1, error);
             }
             break;
+        case 16:
+            // cue or play: a clip, or a playlist at an entry.
+            if (!lists.empty() && random() % 2 == 0)
+            {
+                auto const list = pick(lists);
+                v2("POST", std::string("/channels/1/") + (random() % 3 == 0 ? "play" : "cue"),
+                    "{\"playlist_id\":\"" + list.id + "\"" + (random() % 2 == 0 ? ",\"entry_id\":\"" + anyEntry(list) + "\"" : std::string{}) + "}");
+            }
+            else if (!clips.empty())
+            {
+                v2("POST", std::string("/channels/1/") + (random() % 3 == 0 ? "play" : "cue"), "{\"clip_id\":\"" + pick(clips).id + "\"}");
+            }
+            break;
+        case 17:
+        {
+            // IN or OUT with edit_clip: a trim or a new clip, at a scrubbed position.
+            v2("POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(static_cast<int>(random() % 12))) + "}");
+            static char const* const which[] = {"in", "out", "clear-in", "goto-in", "goto-out"};
+            v2("POST", "/channels/1/marks", std::string("{\"which\":\"") + which[random() % 5] + "\",\"edit_clip\":" + (random() % 2 == 0 ? "true" : "false") +
+                                                ",\"force\":true}");
+            break;
+        }
+        case 18:
+            // Entry commands, one entry at a time.
+            if (!lists.empty() && !clips.empty())
+            {
+                auto const list = pick(lists);
+                auto const path = "/playlists/" + list.id + "/entries";
+                switch (random() % 4)
+                {
+                case 0:
+                    v2("POST", path, "{\"clip_id\":\"" + pick(clips).id + "\"" + (random() % 2 == 0 ? ",\"after\":null" : std::string{}) + "}");
+                    break;
+                case 1:
+                    v2("PATCH", path + "/" + anyEntry(list), random() % 2 == 0 ? "{\"speed\":0.5,\"skip\":false}" : "{\"clip_id\":\"" + pick(clips).id + "\"}");
+                    break;
+                case 2:
+                    v2("POST", path + "/" + anyEntry(list) + "/move", random() % 2 == 0 ? "{\"after\":null}" : "{\"after\":\"" + anyEntry(list) + "\"}");
+                    break;
+                default:
+                    v2("DELETE", path + "/" + anyEntry(list));
+                    break;
+                }
+            }
+            break;
+        case 19:
+        {
+            // Tags by id: make, rename (merge), colour, delete, order; a clip's tags.
+            auto const tags = engine->tags();
+            switch (random() % 5)
+            {
+            case 0:
+                v2("POST", "/tags", "{\"name\":\"" + pick(names) + std::to_string(random() % 4) + "\"}");
+                break;
+            case 1:
+                if (!tags.empty())
+                {
+                    v2("PATCH", "/tags/" + pick(tags).id, "{\"name\":\"" + pick(names) + "\",\"colour\":\"#abcdef\"}");
+                }
+                break;
+            case 2:
+                if (!tags.empty() && random() % 2 == 0)
+                {
+                    v2("DELETE", "/tags/" + pick(tags).id);
+                }
+                break;
+            case 3:
+            {
+                std::string ids;
+                auto order = tags;
+                std::shuffle(order.begin(), order.end(), random);
+                for (auto const& tag : order)
+                {
+                    ids += (ids.empty() ? "\"" : ",\"") + tag.id + "\"";
+                }
+                v2("PUT", "/tags/order", "{\"ids\":[" + ids + "]}");
+                break;
+            }
+            default:
+                if (!clips.empty() && !tags.empty())
+                {
+                    auto const clip = pick(clips).id;
+                    if (random() % 2 == 0)
+                    {
+                        v2("POST", "/clips/" + clip + "/tags", "{\"name\":\"" + pick(names) + "\"}");
+                    }
+                    else
+                    {
+                        v2(random() % 2 == 0 ? "PUT" : "DELETE", "/clips/" + clip + "/tags/" + pick(tags).id);
+                    }
+                }
+                break;
+            }
+            break;
+        }
+        case 20:
+            // The fader with play, save-speed, goto-mark.
+            switch (random() % 3)
+            {
+            case 0:
+                v2("POST", "/channels/1/speed", random() % 2 == 0 ? "{\"speed\":0.5,\"play\":true}" : "{\"speed\":0.25}");
+                break;
+            case 1:
+                v2("POST", "/channels/1/save-speed");
+                break;
+            default:
+            {
+                auto const marks = engine->marks();
+                if (!marks.empty())
+                {
+                    v2("POST", "/channels/1/goto-mark", "{\"mark_id\":\"" + pick(marks).id + "\"}");
+                }
+                break;
+            }
+            }
+            break;
+        case 21:
+        {
+            // Copy for the channel's entry (409 when it is not on one).
+            auto const list = lists.empty() ? Catalog::Playlist{} : pick(lists);
+            if (!list.id.empty())
+            {
+                v2("POST", "/playlists/" + list.id + "/entries/" + anyEntry(list) + "/copy", "{\"channel\":1,\"force\":true}");
+            }
+            break;
+        }
+        case 22:
+            // A clip edit (cued shots follow), or a clip from IN and OUT.
+            if (!clips.empty() && random() % 2 == 0)
+            {
+                auto const clip = pick(clips);
+                v2("PATCH", "/clips/" + clip.id, "{\"in_ns\":" + std::to_string(at(static_cast<int>(random() % 3))) + ",\"speed\":" + (random() % 2 == 0 ? "0.5" : "1") +
+                                                     ",\"force\":true}");
+            }
+            else
+            {
+                (void)jsonId(v2("POST", "/clips", std::string("{\"channel\":1,\"force\":true,\"keep_marks\":") + (random() % 2 == 0 ? "true" : "false") + "}"));
+            }
+            break;
+        case 23:
+            // Edit all, clear, or a new playlist with entries.
+            if (!lists.empty() && random() % 2 == 0)
+            {
+                auto const list = pick(lists);
+                if (random() % 3 == 0)
+                {
+                    v2("DELETE", "/playlists/" + list.id + "/entries");
+                }
+                else
+                {
+                    v2("PATCH", "/playlists/" + list.id + "/entries", random() % 2 == 0 ? "{\"speed\":null}" : "{\"speed\":0.75,\"end\":\"next\"}");
+                }
+            }
+            else if (!clips.empty())
+            {
+                v2("POST", "/playlists", "{\"name\":\"v\",\"entries\":[{\"clip_id\":\"" + pick(clips).id + "\"},{\"clip_id\":\"" + pick(clips).id + "\"}]}");
+            }
+            break;
         default:
             // Playout moves on: the engine's own changes (a clip at OUT, the next entry).
             for (int i = 0, n = 1 + static_cast<int>(random() % 15); i < n; ++i)
@@ -955,6 +1130,9 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
         }
     }
     CHECK(store.rev() > 50);
+    // The v2 commands that did something (the rest: 4xx, e.g. copy for an entry the channel is not on).
+    MESSAGE("v2 commands done: " << v2Done);
+    CHECK(v2Done > 80);
     engine.reset();
     std::filesystem::remove_all(dir);
 }

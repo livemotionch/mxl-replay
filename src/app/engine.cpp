@@ -2596,6 +2596,7 @@ void Engine::scrubFrames(int channel, int frames)
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubFrames(frames);
+    leaveCued(runtime);
 }
 
 void Engine::scrubSeconds(int channel, double seconds)
@@ -2611,6 +2612,7 @@ void Engine::scrubSeconds(int channel, double seconds)
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubSeconds(seconds);
+    leaveCued(runtime);
 }
 
 void Engine::setPosition(int channel, std::uint64_t taiNs)
@@ -2625,6 +2627,7 @@ void Engine::setPosition(int channel, std::uint64_t taiNs)
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     runtime.liveMode = false;
     runtime.scheduler.positionNs = static_cast<std::int64_t>(taiNs);
+    leaveCued(runtime);
 }
 
 void Engine::markIn(int channel)
@@ -2690,6 +2693,7 @@ void Engine::gotoIn(int channel)
         runtime.liveMode = false;
         runtime.scheduler.playing = false;
         runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.inNs);
+        leaveCued(runtime);
     }
 }
 
@@ -2708,6 +2712,7 @@ void Engine::gotoOut(int channel)
         runtime.liveMode = false;
         runtime.scheduler.playing = false;
         runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.outNs);
+        leaveCued(runtime);
     }
 }
 
@@ -2724,7 +2729,35 @@ void Engine::setAngle(int channel, int camera)
     {
         return;
     }
-    channels_[static_cast<std::size_t>(channel - 1)].scheduler.camera = camera;
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    runtime.scheduler.camera = camera;
+    leaveCued(runtime);
+    showCamera(runtime);
+}
+
+void Engine::leaveCued(ChannelRuntime& runtime)
+{
+    if (runtime.shot.state == ShotState::Cued)
+    {
+        runtime.shot.state = ShotState::Paused;
+    }
+}
+
+void Engine::showCamera(ChannelRuntime& runtime)
+{
+    if (!runtime.rendered)
+    {
+        return;
+    }
+    runtime.renderedCamera = runtime.scheduler.camera;
+    // A clip still being rendered ahead shows its source (render) until its frames are there.
+    if (runtime.scheduler.camera == kLibraryCamera && !runtime.clipId.empty())
+    {
+        if (auto const link = renderLinks_.find(runtime.clipId); link != renderLinks_.end())
+        {
+            runtime.renderedCamera = link->second.sourceCamera;
+        }
+    }
 }
 
 void Engine::setMotion(int channel, MotionMode mode)
@@ -3176,7 +3209,7 @@ void Engine::applyTallyInput(bool camera, int index, TallyKind kind, bool value,
 }
 
 std::string Engine::createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour,
-    std::string const& tags, std::vector<int> const& angles, bool postRoll)
+    std::string const& tags, std::vector<int> const& angles, bool postRoll, std::vector<std::string>* made)
 {
     std::lock_guard lock{mutex_};
     error.clear();
@@ -3268,6 +3301,10 @@ std::string Engine::createClip(int channel, std::string const& name, bool allAng
         if (first.empty())
         {
             first = clip.id;
+        }
+        if (made != nullptr)
+        {
+            made->push_back(clip.id);
         }
     }
     return first;
@@ -3888,6 +3925,7 @@ void Engine::cueClip(int channel, ClipRef const& clip, PlaylistEntry const* entr
     runtime.inNs = clip.inNs;
     runtime.outNs = clip.outNs;
     runtime.scheduler.camera = clip.camera;
+    showCamera(runtime);
     // A clip rendered ahead in slow motion is stepped through faster: the operator's speeds stay real time.
     runtime.scheduler.rate = clip.timeScale > 0 && clip.timeScale < 1 ? 1.0 / clip.timeScale : 1.0;
     runtime.scheduler.positionNs = static_cast<std::int64_t>(clip.inNs);
@@ -4020,7 +4058,7 @@ std::string Engine::createPlaylist(std::string const& name, std::vector<Playlist
     return playlist.id;
 }
 
-bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
+bool Engine::updatePlaylist(Catalog::Playlist const& playlist, bool matchClips)
 {
     std::lock_guard lock{mutex_};
     auto const before = findPlaylist(catalog_, playlist.id);
@@ -4052,7 +4090,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
     }
     for (auto& entry : stored.entries)
     {
-        if (!entry.id.empty())
+        if (!entry.id.empty() || !matchClips)
         {
             continue;
         }
@@ -4090,7 +4128,7 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
                 best = i;
             }
         }
-        bool const byId = best >= 0;
+        bool const byId = best >= 0 || !matchClips;
         for (int i = 0; i < size && !byId; ++i)
         {
             if (stored.entries[static_cast<std::size_t>(i)].clipId == runtime.clipId &&
@@ -4109,12 +4147,15 @@ bool Engine::updatePlaylist(Catalog::Playlist const& playlist)
             runtime.playlistIndex = -1;
             runtime.playlistId.clear();
             runtime.entryGone = false;
+            leaveCued(runtime);
         }
         else if (!runtime.entryGone)
         {
-            // The playing entry was removed: it plays on to its OUT, then the entry now in its place.
+            // The playing entry was removed: it plays on to its OUT, then the entry now in its place. The channel keeps
+            // its clip, position and shot; a cued one is paused (SPECIFICATION.md §14.9: it has no entry to cue again).
             runtime.entryGone = true;
             runtime.playlistIndex = std::min(runtime.playlistIndex, size) - 1;
+            leaveCued(runtime);
         }
         else
         {
@@ -4429,17 +4470,17 @@ std::string Engine::markJson(Mark const& mark) const
     return out.str();
 }
 
-std::string Engine::upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error)
+std::string Engine::upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error, Stored const& stored)
 {
-    return storeUpload(UploadSource{{}, data, size}, name, error);
+    return storeUpload(UploadSource{{}, data, size}, name, error, stored);
 }
 
-std::string Engine::uploadFile(std::string const& path, std::string const& name, std::string& error)
+std::string Engine::uploadFile(std::string const& path, std::string const& name, std::string& error, Stored const& stored)
 {
-    return storeUpload(UploadSource{path, nullptr, 0}, name, error);
+    return storeUpload(UploadSource{path, nullptr, 0}, name, error, stored);
 }
 
-std::string Engine::storeUpload(UploadSource const& source, std::string const& name, std::string& error)
+std::string Engine::storeUpload(UploadSource const& source, std::string const& name, std::string& error, Stored const& stored)
 {
     // One upload at a time: its frames go to the library ring while the file is read (1.8.2), on the
     // frame grid after the ring's newest frame (a camera ring only appends, so frames older than its
@@ -4571,6 +4612,10 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
         ++catalogVersion_;
         listsChanged();
         error.clear();
+        if (stored)
+        {
+            stored(audioId);
+        }
         return audioId;
     }
     if (result.stopped || result.frames == 0 || (!result.error.empty() && result.error != "scaled"))
@@ -4597,6 +4642,10 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
     catalog_.upsertClip(clip);
     ++catalogVersion_;
     listsChanged();
+    if (stored)
+    {
+        stored(clip.id);
+    }
     return clip.id;
 }
 
@@ -4863,11 +4912,12 @@ bool Engine::setRouteState(int camera, int phase, bool video, Route const& expec
 }
 
 
-std::string Engine::exportConfigJson() const
+std::string Engine::exportConfigJson(int version) const
 {
     std::lock_guard lock{mutex_};
+    bool const v2 = version >= 2;
     std::ostringstream out;
-    out << "{\"version\":1,\"secrets\":false,\"settings\":{";
+    out << "{\"version\":" << (v2 ? 2 : 1) << ",\"secrets\":false,\"settings\":{";
     bool first = true;
     for (auto const& [key, value] : effective_)
     {
@@ -4894,7 +4944,24 @@ std::string Engine::exportConfigJson() const
         first = false;
         out << "{\"id\":\"" << jsonEscape(clip.id) << "\",\"name\":\"" << jsonEscape(clip.name) << "\",\"camera\":" << clip.camera << ",\"in_ns\":" << clip.inNs
             << ",\"out_ns\":" << clip.outNs << ",\"speed\":" << clip.speed << ",\"motion\":\"" << jsonEscape(clip.motion) << "\",\"audio\":\""
-            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":\"" << jsonEscape(tagNamesWith(names, clip.tags)) << "\",\"end\":\""
+            << jsonEscape(clip.audio) << "\",\"colour\":\"" << jsonEscape(clip.colour) << "\",\"tags\":";
+        if (v2)
+        {
+            // Version 2: the tag ids, as the sync's clips have them.
+            out << '[';
+            bool firstTag = true;
+            for (auto const& id : splitIds(clip.tags))
+            {
+                out << (firstTag ? "" : ",") << jsonString(id);
+                firstTag = false;
+            }
+            out << ']';
+        }
+        else
+        {
+            out << '"' << jsonEscape(tagNamesWith(names, clip.tags)) << '"';
+        }
+        out << ",\"end\":\""
             << endActionName(clip.end) << "\",\"library\":" << (clip.library ? "true" : "false") << ",\"group\":\"" << jsonEscape(clip.groupId)
             << "\",\"time_scale\":" << clip.timeScale << ",\"post_roll\":" << (clip.postRoll ? "true" : "false") << "}";
     }
@@ -4917,13 +4984,23 @@ std::string Engine::exportConfigJson() const
                 out << ',';
             }
             entryFirst = false;
-            out << "{\"clip_id\":\"" << jsonEscape(entry.clipId) << "\",\"speed\":" << entry.speed << ",\"end\":\"" << endActionName(entry.end)
+            out << '{';
+            if (v2)
+            {
+                out << "\"id\":" << jsonString(entry.id) << ',';
+            }
+            out << "\"clip_id\":\"" << jsonEscape(entry.clipId) << "\",\"speed\":" << entry.speed << ",\"end\":\"" << endActionName(entry.end)
                 << "\",\"auto_advance\":" << (entry.autoAdvance ? "true" : "false") << ',' << entryTransitionJson(entry) << '}';
         }
         out << "],\"aux\":" << auxJson(playlist.aux) << '}';
     }
-    // Version 1 as before (names; SPECIFICATION.md §14.12 brings version 2 with ids): the list's names, the colours
-    // by lower-case name.
+    if (v2)
+    {
+        // Version 2 (SPECIFICATION.md §14.12): the tags with their ids, in list order.
+        out << "],\"tags\":" << tagsJson(storedTags()) << '}';
+        return out.str();
+    }
+    // Version 1 (names): the list's names, the colours by lower-case name.
     TagColours colours;
     for (auto const& tag : storedTags())
     {
@@ -5036,6 +5113,88 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             auto const* field = item.get(key);
             return field != nullptr ? jsonText(*field).value_or(std::string{}) : std::string{};
         };
+        // Version 2 (SPECIFICATION.md §14.12): tags with ids, clip tags as ids, entries with ids. The imported tags take
+        // their place in the list in their order (a tag of the same id takes the imported name and colour); a tag
+        // that was there with the name of an imported one becomes that one on every clip; the others stay after.
+        auto const* versionField = doc.get("version");
+        bool const v2 = versionField != nullptr && jsonInt(*versionField).value_or(1) >= 2;
+        std::uint64_t highestEntry = 0;
+        std::uint64_t highestTag = 0;
+        auto const serialOf = [](std::string const& id, char const* prefix) -> std::uint64_t {
+            auto const n = std::strlen(prefix);
+            if (id.rfind(prefix, 0) != 0 || id.size() <= n || id.find_first_not_of("0123456789", n) != std::string::npos)
+            {
+                return 0;
+            }
+            return std::strtoull(id.c_str() + n, nullptr, 10);
+        };
+        std::set<std::string> knownTags;
+        if (auto const* tags = doc.get("tags"); v2 && tags != nullptr && tags->kind == Json::Kind::Array)
+        {
+            auto const before = storedTags();
+            std::vector<Tag> after;
+            for (auto const& item : tags->items)
+            {
+                Tag tag{text(item, "id"), text(item, "name"), cleanColour(text(item, "colour"))};
+                auto const name = tag.name;
+                bool const taken = std::any_of(after.begin(), after.end(), [&](Tag const& t) { return t.id == tag.id || sameTag(t.name, name); });
+                if (serialOf(tag.id, "tag-") == 0 || tag.name.empty() || tag.name.find(',') != std::string::npos || taken)
+                {
+                    continue;
+                }
+                highestTag = std::max(highestTag, serialOf(tag.id, "tag-"));
+                after.push_back(tag);
+            }
+            std::map<std::string, std::string> remap;
+            for (auto const& tag : before)
+            {
+                if (std::any_of(after.begin(), after.end(), [&](Tag const& t) { return t.id == tag.id; }))
+                {
+                    continue;
+                }
+                auto const same = std::find_if(after.begin(), after.end(), [&](Tag const& t) { return sameTag(t.name, tag.name); });
+                if (same != after.end())
+                {
+                    remap[tag.id] = same->id;
+                }
+                else
+                {
+                    after.push_back(tag);
+                }
+            }
+            if (!remap.empty())
+            {
+                for (auto clip : catalog_.clips())
+                {
+                    std::vector<std::string> ids;
+                    for (auto const& id : splitIds(clip.tags))
+                    {
+                        auto const now = remap.count(id) != 0 ? remap.at(id) : id;
+                        if (std::find(ids.begin(), ids.end(), now) == ids.end())
+                        {
+                            ids.push_back(now);
+                        }
+                    }
+                    if (joinIds(ids) != clip.tags)
+                    {
+                        clip.tags = joinIds(ids);
+                        catalog_.upsertClip(clip);
+                    }
+                }
+            }
+            storeTags(after);
+            for (auto const& tag : after)
+            {
+                knownTags.insert(tag.id);
+            }
+        }
+        else if (v2)
+        {
+            for (auto const& tag : storedTags())
+            {
+                knownTags.insert(tag.id);
+            }
+        }
         auto const* clips = doc.get("clips");
         for (auto const& item : clips != nullptr ? clips->items : std::vector<Json>{})
         {
@@ -5057,8 +5216,25 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             clip.motion = text(item, "motion");
             clip.audio = text(item, "audio");
             clip.colour = text(item, "colour");
-            // Names (an export of version 1) become tags as at the first start (SPECIFICATION.md §14.1).
-            clip.tags = tagIdsFor(text(item, "tags"));
+            if (v2)
+            {
+                // Tag ids on the list (others left out), each once.
+                std::vector<std::string> ids;
+                auto const* list = item.get("tags");
+                for (auto const& tag : list != nullptr && list->kind == Json::Kind::Array ? list->items : std::vector<Json>{})
+                {
+                    if (tag.kind == Json::Kind::String && knownTags.count(tag.text) != 0 && std::find(ids.begin(), ids.end(), tag.text) == ids.end())
+                    {
+                        ids.push_back(tag.text);
+                    }
+                }
+                clip.tags = joinIds(ids);
+            }
+            else
+            {
+                // Names (an export of version 1) become tags as at the first start (SPECIFICATION.md §14.1).
+                clip.tags = tagIdsFor(text(item, "tags"));
+            }
             bool endOk = false;
             clip.end = parseEndAction(text(item, "end"), &endOk);
             if (!endOk)
@@ -5087,6 +5263,26 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
         }
         auto const* playlists = doc.get("playlists");
+        // Version 2: an entry keeps its id unless another playlist (not imported) or an earlier imported entry has it.
+        std::set<std::string> entryIds;
+        if (v2)
+        {
+            std::set<std::string> imported;
+            for (auto const& item : playlists != nullptr ? playlists->items : std::vector<Json>{})
+            {
+                imported.insert(text(item, "id"));
+            }
+            for (auto const& playlist : catalog_.playlists())
+            {
+                if (imported.count(playlist.id) == 0)
+                {
+                    for (auto const& entry : playlist.entries)
+                    {
+                        entryIds.insert(entry.id);
+                    }
+                }
+            }
+        }
         for (auto const& item : playlists != nullptr ? playlists->items : std::vector<Json>{})
         {
             Catalog::Playlist playlist;
@@ -5103,6 +5299,11 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             {
                 PlaylistEntry entry;
                 entry.clipId = text(entryItem, "clip_id");
+                if (auto const id = text(entryItem, "id"); v2 && serialOf(id, "e-") > 0 && entryIds.insert(id).second)
+                {
+                    entry.id = id;
+                    highestEntry = std::max(highestEntry, serialOf(id, "e-"));
+                }
                 auto const* field = entryItem.get("speed");
                 entry.speed = field != nullptr ? jsonDouble(*field).value_or(entry.speed) : entry.speed;
                 bool endOk = false;
@@ -5137,7 +5338,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
         }
         // The tag list, when the export has one that reads: its names first in its order (a tag of that name keeps its
         // id), then the tags only clips have. The colours by name.
-        if (auto const* tags = doc.get("tags"); tags != nullptr)
+        if (auto const* tags = doc.get("tags"); tags != nullptr && !v2)
         {
             std::vector<std::string> list;
             std::string ignored;
@@ -5160,7 +5361,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 storeTags(after);
             }
         }
-        if (auto const* colours = doc.get("tag_colours"); colours != nullptr)
+        if (auto const* colours = doc.get("tag_colours"); colours != nullptr && !v2)
         {
             auto const read = readTagColours(*colours);
             auto tags = storedTags();
@@ -5170,6 +5371,8 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
             storeTags(tags);
         }
+        // The id counters continue past the highest id imported.
+        catalog_.continueIds(highestEntry + 1, highestTag + 1);
         continueSerial();
         // An import replaces the state (SPECIFICATION.md §14.12): a new epoch, every sync connection closed (4006).
         resetSync();

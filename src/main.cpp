@@ -253,14 +253,20 @@ int main(int argc, char** argv)
         {
             // Upload bodies go to a file in the storage directory as they arrive, not into memory (1.8.2).
             replay::HttpBodyFiles uploads;
-            uploads.match = [](std::string const& method, std::string const& path) { return method == "POST" && path == "/api/v1/uploads"; };
+            uploads.match = [](std::string const& method, std::string const& path) {
+                return method == "POST" && (path == "/api/v1/uploads" || path == "/api/v2/uploads");
+            };
             uploads.directory = engine.uploadDirectory();
             uploads.maxActive = 1; // one at a time: a second one waits for no 8 GB body
-            uploads.admit = [&engine](replay::HttpRequest const&, std::uint64_t length) -> std::optional<replay::HttpResponse> {
+            uploads.admit = [&engine](replay::HttpRequest const& request, std::uint64_t length) -> std::optional<replay::HttpResponse> {
                 auto const [status, reason] = engine.admitUpload(length);
                 if (status == 0)
                 {
                     return std::nullopt;
+                }
+                if (request.path == "/api/v2/uploads")
+                {
+                    return replay::v2ErrorResponse(engine, status, "too_large", reason);
                 }
                 replay::HttpResponse response;
                 response.status = status;

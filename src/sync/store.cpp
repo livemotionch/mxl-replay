@@ -450,6 +450,39 @@ std::string Store::entityLocked(int collection, std::string const& id) const
     return it == entities.end() ? std::string{} : *it->second.json;
 }
 
+std::optional<Store::Found> Store::findLocked(int collection, std::string const& id, std::string const& item) const
+{
+    if (collection < 0 || collection >= static_cast<int>(colls_.size()))
+    {
+        return std::nullopt;
+    }
+    auto const& entities = colls_[static_cast<std::size_t>(collection)].entities;
+    auto const it = entities.find(id);
+    if (it == entities.end())
+    {
+        return std::nullopt;
+    }
+    if (item.empty())
+    {
+        return Found{it->second.rev, *it->second.json};
+    }
+    for (auto const& field : it->second.fields)
+    {
+        if (!field.list)
+        {
+            continue;
+        }
+        for (auto const& stored : field.items)
+        {
+            if (stored.id == item)
+            {
+                return Found{stored.rev, listJson({stored}).substr(1, listJson({stored}).size() - 2)};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 void Store::setListener(std::function<void()> listener)
 {
     std::lock_guard lock{listenerMu_};

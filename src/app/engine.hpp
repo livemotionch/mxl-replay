@@ -257,8 +257,9 @@ public:
     // Empty id and a message in error when protection would exceed the cap. An empty colour
     // keeps the camera's colour. `tags`: tag ids, comma-separated (tagIdsFor makes them from names). `angles` (cameras): one clip per camera in one group, as `allAngles` (which wins).
     // `postRoll`: the clips' post-roll flag (ON by default).
+    // `made`: every clip made, in camera order.
     std::string createClip(int channel, std::string const& name, bool allAngles, bool force, std::string& error, std::string const& colour = {},
-        std::string const& tags = {}, std::vector<int> const& angles = {}, bool postRoll = true);
+        std::string const& tags = {}, std::vector<int> const& angles = {}, bool postRoll = true, std::vector<std::string>* made = nullptr);
     // Stores the clip's fields. A new IN or OUT lands on the nearest recorded frame and the
     // protected range moves with it; growing the range at the protection cap needs `force`.
     ClipEdit updateClip(ClipRef clip, bool force = false);
@@ -324,8 +325,11 @@ public:
     bool renameAudioItem(std::string const& id, std::string const& name);
     // Removes the item and its file, and the aux of the playlists that use it. False when unknown.
     bool deleteAudioItem(std::string const& id);
-    // False when the id is unknown. A channel playing the playlist stays on its entry.
-    bool updatePlaylist(Catalog::Playlist const& playlist);
+    // False when the id is unknown. A channel playing the playlist stays on its entry (by its id). `matchClips`
+    // (/api/v1, entries written whole): an entry without an id takes the id of an old one with its clip, and a channel
+    // whose entry went stays on an entry with its clip; the v2 commands give every entry its id and pass false. A
+    // channel whose entry goes keeps its clip, position and shot (cued becomes paused; SPECIFICATION.md §14.9).
+    bool updatePlaylist(Catalog::Playlist const& playlist, bool matchClips = true);
     bool deletePlaylist(std::string const& id);
     [[nodiscard]] std::vector<Catalog::Playlist> playlists() const;
     // Empty id when unknown.
@@ -360,10 +364,13 @@ public:
     void clearMarks();
     [[nodiscard]] std::string markJson(Mark const& mark) const;
 
-    // A clip ("upload-N"), or an audio item ("audio-N") for a file with audio and no video.
-    std::string upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error);
+    // A clip ("upload-N"), or an audio item ("audio-N") for a file with audio and no video. `stored` (optional) runs
+    // under the engine lock right after the catalog has the new id, before the lock is let go (/api/v2/uploads: the
+    // playlist of `aux_for` and the commit of the upload's batch).
+    using Stored = std::function<void(std::string const&)>;
+    std::string upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error, Stored const& stored = {});
     // The same for a file on disk (an HTTP upload's body, 1.8.2): read and stored one frame at a time.
-    std::string uploadFile(std::string const& path, std::string const& name, std::string& error);
+    std::string uploadFile(std::string const& path, std::string const& name, std::string& error, Stored const& stored = {});
     // Where the HTTP server writes upload bodies (in the storage directory; emptied at start).
     [[nodiscard]] std::string uploadDirectory() const { return config_.storageDir + "/incoming"; }
     // Whether an upload body of `bytes` may come in: {0, ""}, or {413, reason} over REPLAY_UPLOAD_MAX_MB,
@@ -443,7 +450,9 @@ public:
     bool setRouteState(int camera, int phase, bool video, Route const& expected, std::string const& state);
     [[nodiscard]] Route route(int camera, int phase, bool video) const;
 
-    [[nodiscard]] std::string exportConfigJson() const;
+    // `version` 2 (/api/v2/config/export, SPECIFICATION.md §14.12): clip tags as tag ids, entries with their ids, the tags
+    // as [{id, name, colour}]; 1: names (/api/v1).
+    [[nodiscard]] std::string exportConfigJson(int version = 1) const;
     struct ImportResult
     {
         bool ok = false;
@@ -493,6 +502,74 @@ public:
     // The channel changed course (SPECIFICATION.md §14.6): its `channels` row and the `picks` rows of the operators
     // following it go out of turn. Lock held or not.
     void courseChanged(int channel);
+
+    // The v2 commands (SPECIFICATION.md §14.8) and what the engine does on them (§14.9). Each takes the engine lock;
+    // the API runs it in syncWrite, so everything it changes is in the command's batch. `code` is an error code of
+    // §14.8 (empty: done), `members` the fields the answer adds (name, JSON), `current` the JSON of a 409's `current`.
+    struct Answer
+    {
+        int status = 200;
+        std::string code;
+        std::string message;
+        std::string current;
+        std::vector<std::pair<std::string, std::string>> members;
+        [[nodiscard]] bool ok() const { return code.empty(); }
+        Answer& add(std::string name, std::string json)
+        {
+            members.emplace_back(std::move(name), std::move(json));
+            return *this;
+        }
+    };
+    static Answer failed(std::string code, std::string message, std::string current = {});
+    // cue / play of a clip, or of a playlist at an entry (empty: its first that plays). A cue of the shot the channel
+    // has, still cued, changes nothing; otherwise it is loaded again at IN.
+    Answer cueShot(int channel, std::string const& clipId, std::string const& playlistId, std::string const& entryId, bool play);
+    // The speed (ramped); below 1 a live channel leaves live and plays; `play` with a speed above 0 plays a channel
+    // that stands (cued, paused, ended).
+    Answer setSpeedV2(int channel, double speed, bool play);
+    // marks {which, edit_clip, force}: the mark, then with `editClip` the loaded clip trimmed or a clip made (§14.9).
+    Answer marksV2(int channel, std::string const& which, bool editClip, bool force);
+    // angle {camera, edit_clip, force}.
+    Answer angleV2(int channel, int camera, bool editClip, bool force);
+    Answer gotoMark(int channel, std::string const& markId);
+    Answer saveSpeed(int channel);
+    struct ClipRequest
+    {
+        int channel = 1;
+        std::string name;
+        std::string colour;
+        std::vector<std::string> tagIds;
+        std::vector<int> angles;
+        bool allAngles = false;
+        bool postRoll = true;
+        bool keepMarks = false;
+        bool force = false;
+    };
+    // POST /clips: IN to OUT as a clip (one per angle); the marks let go on a channel not live without a clip or playlist.
+    Answer createClipV2(ClipRequest const& request);
+    // PATCH /clips/{id}: `edited` is the clip with the given fields; cued shots of it follow.
+    Answer patchClipV2(ClipRef const& edited, bool force);
+    Answer clipTag(std::string const& clipId, std::string const& tagId, bool add);
+    Answer clipTagByName(std::string const& clipId, std::string const& name);
+    Answer createTag(std::string const& name, std::string const& colour);
+    // A rename (into another tag's name: the two become one) and/or a colour.
+    Answer patchTag(std::string const& id, std::optional<std::string> const& name, std::optional<std::string> const& colour);
+    Answer deleteTag(std::string const& id);
+    Answer orderTags(std::vector<std::string> const& ids);
+    // Entries (SPECIFICATION.md §14.8). `after`: nullopt the end, "" the start, else after that entry.
+    Answer addEntry(std::string const& playlistId, PlaylistEntry entry, std::optional<std::string> const& after);
+    // One entry, by its id, as `edited` has it.
+    Answer replaceEntry(std::string const& playlistId, PlaylistEntry const& edited);
+    Answer moveEntry(std::string const& playlistId, std::string const& entryId, std::string const& after);
+    Answer deleteEntry(std::string const& playlistId, std::string const& entryId);
+    // Every entry through `edit` ("edit all"; the clip's speed is passed for `speed: null`).
+    Answer editEntries(std::string const& playlistId, std::function<void(PlaylistEntry&, ClipRef const&)> const& edit);
+    Answer clearEntries(std::string const& playlistId);
+    // Copy for this entry: a clip from the channel's marks, the entry plays it, the channel cued on it again.
+    Answer copyForEntry(std::string const& playlistId, std::string const& entryId, int channel, std::string const& name, bool force);
+    // The rev and JSON of an entity of the committed state, or of an item of its keyed list (a playlist's entry), after
+    // committing the engine's own changes (if_rev). Null when there is none.
+    std::optional<std::pair<std::uint64_t, std::string>> syncFind(int collection, std::string const& id, std::string const& item = {});
     // The rows of every motion stream now, after committing the engine's own changes (the hub's capture).
     // `slow`: the 1/s streams are read now (their tick), else their rows read last.
     sync::Capture syncCapture(bool slow = true);
@@ -839,6 +916,13 @@ private:
     static void clearMarks(ChannelRuntime& runtime);
     // Lets go of the channel's clip or playlist, its IN and OUT too (uncue, post-roll; lock held).
     static void letGo(ChannelRuntime& runtime);
+    // A cued shot that moves (a scrub, a seek, goto-in/out, an angle) is paused (SPECIFICATION.md §14.9; lock held).
+    static void leaveCued(ChannelRuntime& runtime);
+    // The camera the channel shows from now (cameras.on in the command's batch; the next grain sets it again).
+    void showCamera(ChannelRuntime& runtime);
+    // After a write changed how `clips` or `entries` play: every channel not live, cued (§14.9) on one of those clips
+    // (its single clip, or its entry's clip) or entries, is cued again there; not channel `except` (lock held).
+    void recueAfterEdit(std::set<std::string> const& clips, std::set<std::string> const& entries, int except);
     // Clips keep REPLAY_PROTECT_MAX_PCT of the storage budget or more (lock held).
     [[nodiscard]] bool protectionFull() const;
     // A clip that holds a protected range: not one consolidated out of a camera buffer.
@@ -951,7 +1035,7 @@ private:
     bool renderStop_ = false;
     std::uint64_t renderSerial_ = 1;
     std::uint64_t cameraBudgetBytes_ = 0; // the camera buffers' size on disk (estimate at start)
-    std::string storeUpload(UploadSource const& source, std::string const& name, std::string& error);
+    std::string storeUpload(UploadSource const& source, std::string const& name, std::string& error, Stored const& stored = {});
     struct Preview
     {
         std::chrono::steady_clock::time_point made;
