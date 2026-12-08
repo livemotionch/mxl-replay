@@ -1525,7 +1525,7 @@ are in the `channels` stream, the meters in `meters`.
 | `tally_play_ns` | int | when red last played it | same |
 | `own_audio` | bool | the entry's own audio | `own_audio` |
 | `transition` | object\|null | the transition into the entry: `{kind: "cut"\|"mix", frames, audio_frames}`; null when none runs | `transition` without `done` |
-| `aux_source` | str | the aux track playing (its gain above 0); `""` none | `aux.source` |
+| `aux_source` | str | the aux track playing: the loaded playlist's aux source while the channel plays it (not live, not black), set by the command that plays or stops it; `""` none | `aux.source` |
 
 Gone from the channel: `speed`, `target_speed`, `position_ns`,
 `timecode`, `clip_remaining_ns`, `playlist_remaining_ns`, `transition.done`,
@@ -1780,8 +1780,19 @@ on the sync socket. `201` when something was made, `202` for a job, else
 **`if_rev`** is accepted on every command whose path names one entity: a
 clip, playlist, tag, mark, audio item, channel or operator (its `rev`), and
 on the entry commands `/playlists/{id}/entries/{entry_id}…` (the entry's
-`rev`). A body field; on `DELETE` the query `?if_rev=`. Elsewhere it is a
-400. The stack's UI sends it on entry and tag edits.
+`rev`). A body field; on `DELETE` the query `?if_rev=` (the query is read on
+any method whose body has none). Elsewhere it is a 400 (`POST /clips`,
+`POST /playlists`, `POST /tags`, `PUT /tags/order`, `POST /marks`,
+`DELETE /marks`, uploads, the import, the job lists). It is compared with
+the committed state after the engine's own changes are committed, under the
+engine lock with the command, so a stale view never writes. An entity or
+entry that is not there (deleted) with an `if_rev` is 409 `changed` with
+`current: null`; without `if_rev` it is 404. The stack's UI sends it on
+entry and tag edits.
+
+An unknown id in a body or query (`clip_id`, `entry_id`, `after`,
+`mark_id`, `playlist_id`, `tag_ids`, an aux `source`, `aux_for`) is 404
+`not_found`, like one in the path.
 
 **What a command's own batch carries.** The engine sets these fields
 under its lock before it answers, also where the playout thread used to
@@ -1813,8 +1824,8 @@ Channels (`{n}`: 1…`REPLAY_CHANNELS`):
 | `POST /channels/{n}/transport` | `{command}`: `play`, `pause`, `stop`, `live`, `uncue`, `next` | | As `/api/v1`. `next` without an entry after: 409 `no_entry` |
 | `POST /channels/{n}/speed` | `{speed, play?}` | | The speed (−1…2), ramped. Below 1 a live channel leaves live and plays from the live picture. `play: true` (the fader): a cued, paused or ended channel plays too, when the speed is above 0 (§14.9) |
 | `POST /channels/{n}/position` | `{frames}` \| `{seconds}` \| `{tai_ns}` | | Scrub by frames or seconds, or go to a point |
-| `POST /channels/{n}/marks` | `{which, edit_clip?, force?}`: `in`, `out`, `clear-in`, `clear-out`, `goto-in`, `goto-out` | `did`, `clip_id`, `reason` | With `edit_clip` an IN or OUT trims the loaded clip or makes one (§14.9); `force` past the protection cap |
-| `POST /channels/{n}/angle` | `{camera, edit_clip?, force?}` | `clip_id` | The camera; with `edit_clip` the loaded clip takes it too (§14.9); `force` past the protection cap |
+| `POST /channels/{n}/marks` | `{which, edit_clip?, force?}`: `in`, `out`, `clear-in`, `clear-out`, `goto-in`, `goto-out` | `did` (always: `mark`, `trim`, `new`), `clip_id` (`trim`, `new`), `reason` (`mark` when OUT is not after IN) | With `edit_clip` an IN or OUT trims the loaded clip or makes one (§14.9); `force` past the protection cap |
+| `POST /channels/{n}/angle` | `{camera, edit_clip?, force?}` | `clip_id` (when the clip took the camera) | The camera; with `edit_clip` the loaded clip takes it too (§14.9); `force` past the protection cap |
 | `POST /channels/{n}/cue` | `{clip_id}` \| `{playlist_id, entry_id?}` | `shot` | Loads it paused at IN (a playlist at that entry, else the first that plays); §14.9 for a shot already there |
 | `POST /channels/{n}/play` | as cue | `shot` | Loads it and plays |
 | `POST /channels/{n}/goto-mark` | `{mark_id}` | | §14.9; 409 `gone` |
@@ -1834,8 +1845,8 @@ Clips:
 
 | Method and path | Body | Answer adds | What |
 | --- | --- | --- | --- |
-| `POST /clips` | `{channel, name?, colour?, tag_ids?, angles?, all_angles?, post_roll?, keep_marks?, force?}` | `id`, `ids` | IN to OUT of the channel as a clip, on any channel, live too; with `angles`/`all_angles` one per camera in one group (`ids` all; `id` the clip of the channel's camera when it is among them, else of the first of `angles`). Lets go of the marks (§14.9) unless `keep_marks` |
-| `PATCH /clips/{id}` | `{name?, in_ns?, out_ns?, camera?, speed?, colour?, motion?, audio?, end?, post_roll?, force?}` | | The given fields. Cued shots follow (§14.9) |
+| `POST /clips` | `{channel, name?, colour?, tag_ids?, angles?, all_angles?, post_roll?, keep_marks?, force?}` | `id`, `ids` | 201. IN to OUT of the channel as a clip, on any channel, live too; with `angles`/`all_angles` one per camera in one group (`ids` all; `id` the clip of the channel's camera when it is among them, else the first made). Lets go of the marks (§14.9) unless `keep_marks`. `channel` is required; IN or OUT missing, or OUT not after IN: 409 `no_marks` |
+| `PATCH /clips/{id}` | `{name?, in_ns?, out_ns?, camera?, speed?, colour?, motion?, audio?, end?, post_roll?, force?}` | | The given fields (`tags` is 400: the tag commands below). Cued shots follow (§14.9). A new IN or OUT without a recorded frame: 400 `no_frame` |
 | `DELETE /clips/{id}` | | | Entries with it stay and are skipped |
 | `POST /clips/{id}/copy` | `{name?}` | `id` | As `/api/v1` |
 | `POST /clips/{id}/tags` | `{name}` | `id` (the tag's) | Adds the tag of that name (without case), making it at the end of the list when there is none |
@@ -1843,8 +1854,8 @@ Clips:
 | `DELETE /clips/{id}/tags/{tag_id}` | | | Takes it off |
 | `POST /clips/{id}/consolidate` | | | As `/api/v1` |
 | `POST /clips/{id}/export` | | `path` | Frames and WAV into the storage directory, as `/api/v1` |
-| `POST /clips/{id}/exports` | `{format?, apply_speed?, speed?, where?}` | the job | 202; the export archive (§8.5) |
-| `POST /clips/{id}/render` | `{engine, speed, preset?, where?}` | the job | 202; render ahead (§7.4) |
+| `POST /clips/{id}/exports` | `{format?, apply_speed?, speed?, where?}` | `job` (the job as `GET /exports` lists it) | 202; the export archive (§8.5) |
+| `POST /clips/{id}/render` | `{engine, speed, preset?, where?}` | `job` (as `GET /renders`) | 202; render ahead (§7.4) |
 
 Playlists and entries (`{entry_id}`: an entry's `id`):
 
@@ -1857,9 +1868,9 @@ Playlists and entries (`{entry_id}`: an entry's `id`):
 | `PATCH /playlists/{id}/entries/{entry_id}` | entry fields (also `clip_id`) | | One entry. Cued shots follow (§14.9) |
 | `POST /playlists/{id}/entries/{entry_id}/move` | `{after}` | | `after` an entry id or `null` (first) |
 | `DELETE /playlists/{id}/entries/{entry_id}` | | | |
-| `PATCH /playlists/{id}/entries` | entry fields but `clip_id`; `speed: null` | | Every entry ("edit all"); `speed: null` puts each at its clip's speed |
+| `PATCH /playlists/{id}/entries` | entry fields but `clip_id` (400); `speed: null` | | Every entry ("edit all"); `speed: null` puts each at its clip's speed (`speed: null` on one entry is 400) |
 | `DELETE /playlists/{id}/entries` | | | Every entry |
-| `POST /playlists/{id}/entries/{entry_id}/copy` | `{channel, name?}` | `id` (the clip) | Copy for this entry (§14.9) |
+| `POST /playlists/{id}/entries/{entry_id}/copy` | `{channel, name?, force?}` | `id` (the clip) | 201. Copy for this entry (§14.9); at the protection cap 409 `protect_cap`, again with `force` |
 
 Entry fields: `speed` (0.01–2), `end`, `auto_advance`, `transition`
 (`cut`, `mix`), `transition_frames`, `audio_frames`, `own_audio`, `skip`.
@@ -1888,7 +1899,7 @@ Jobs, config and reads:
 | Method and path | What |
 | --- | --- |
 | `GET /renders`, `DELETE /renders/{id}` | Render jobs, as `/api/v1` (`DELETE` answers `{epoch, rev}`) |
-| `GET /exports`, `DELETE /exports/{id}`, `GET /exports/{id}/file` | Export jobs and their files; a job's `download` is `/api/v2/exports/{id}/file` |
+| `GET /exports`, `DELETE /exports/{id}`, `GET /exports/{id}/file` | Export jobs and their files; a job's `download` is `/api/v2/exports/{id}/file`; `DELETE` answers `{epoch, rev}` |
 | `GET /workers` | The render and export workers, as `/api/v1` |
 | `GET /config/export`, `POST /config/import` | §14.12 |
 | `GET /sync` | §14.3 |
@@ -1897,6 +1908,11 @@ Jobs, config and reads:
 | `GET /preview/map` | As `/api/v1/preview/map` |
 | `GET /operators/{o}/multiview/layout` | As `/api/v1` |
 | `GET /cameras/{n}/preview.jpg[?tai_ns=]`, `GET /channels/{n}/preview.jpg`, `GET /clips/{id}/thumbnail.jpg`, `GET /operators/{o}/multiview/preview.jpg` | The JPEGs of §8.5, §8.6 and §8.9, unchanged but the prefix |
+
+The reads answer as `/api/v1` did (no `epoch` and `rev` in a 200); their
+errors are in the form above (`not_found`, `bad_request`). An upload larger
+than the space for it is refused before its body arrives with 413 or 507,
+code `too_large` both.
 
 ### 14.9 What the engine does
 
@@ -1916,8 +1932,10 @@ for every client, in the command's batch.
   `post_roll`, or an entry's `clip_id`, `speed`, `end`, `transition`,
   `transition_frames`, `audio_frames` or `own_audio` (also by edit all and
   save-speed): every channel that is not live, whose shot is `cued` (above),
-  and that has that clip as its single clip or that entry as its entry, is
-  cued again: the same clip or entry, at its new IN, paused. Not the
+  and that has that clip as its single clip, that entry as its entry, or an
+  entry of that clip as its entry, is cued again: the same clip or entry, at
+  its new IN, paused (out of turn, §14.6). A change of the other fields
+  (`name`, `colour`, `skip`, `auto_advance`, tags) cues nothing again. Not the
   channel whose marks or angle command made the edit (it stays where the
   operator is). Was the client's re-cue
   (docs/concepts/clip-speed-and-entry-editing.md §3.1).
@@ -1956,7 +1974,8 @@ for every client, in the command's batch.
   lever).
 - **Save speed.** `save-speed` on a channel not live with a clip loaded:
   `round(|target_speed| × 100) / 100`, clamped to 0.01–2, becomes the
-  entry's speed (a playlist) or the clip's speed. Then as an edit above.
+  entry's speed (a playlist) or the clip's speed (also when its entry was
+  deleted). Then as an edit above: the channel itself, cued, is cued again.
   Live or nothing loaded: 409 `empty`.
 - **Copy for this entry.** `POST /playlists/{id}/entries/{entry_id}/copy
   {channel, name?}`: the channel must be on that entry (`playlist` and
@@ -1969,7 +1988,8 @@ for every client, in the command's batch.
   `clip_id`). The marks stay. Unless the channel plays, it is cued again on
   the entry (at the copy's IN, which is the marks). Was four requests.
 - **Go to a mark.** `goto-mark {mark_id}`: a mark older than its camera's
-  oldest frame is 409 `gone`. Else: a loaded clip or playlist is let go
+  oldest frame is 409 `gone` (a live channel leaves live there; its marks
+  stay, as live keeps marks made in the buffer). Else: a loaded clip or playlist is let go
   (as uncue, the channel not live), a playing or live channel pauses, the
   channel takes the mark's camera and goes to its `tai_ns`, paused there.
   Space then plays from it. Was uncue, pause, angle, seek.
@@ -1984,6 +2004,14 @@ for every client, in the command's batch.
   angle changes.
 - **Deleting** a clip keeps the entries with it (skipped when they come);
   a playlist loaded on a channel stays loaded until the channel lets go.
+- **The fields of a command's batch** are set under the engine lock: also
+  `cameras.on` (the camera a channel shows, which the next grain confirms)
+  and `aux_source` (§14.4). `cue` of a clip or an entry the channel has,
+  still `cued`, makes no batch and no out-of-turn tick.
+- **`/api/v1`** stays until its removal (step 7 of the stack's plan) and
+  shares the engine: a scrub, seek, goto-in/out or angle there also makes a
+  `cued` shot `paused`, and a deleted entry a `cued` channel `paused`. Its
+  writes do not cue shots again.
 
 ### 14.10 Endpoints that stay
 
@@ -2032,6 +2060,14 @@ for every client, in the command's batch.
 - `POST /api/v2/config/import` takes version 2, and version 1 (saved
   productions): names become tags as at the first start (§14.1), entries
   get new ids. Id counters continue past the highest id imported.
+  Version 2: the imported tags take their places at the head of the list
+  in their order (a tag with the same id takes the imported name and
+  colour); a tag that was there with the name of an imported one (without
+  case) and another id becomes the imported one on every clip; the other
+  tags stay after them. A clip's `tags` (an array of ids) keeps the ids on
+  the list. An entry keeps its `id` unless a playlist not imported, or an
+  entry imported before it, has it (then it gets a new one).
+- `GET /api/v1/config/export` stays version 1 (names) until `/api/v1` goes.
 - An import replaces the state: a new `epoch`, `rev` 1, and every sync
   connection closed with 4006 once the answer is written (at the latest
   2 s after the new epoch); until then a connection of the epoch before
