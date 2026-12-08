@@ -89,40 +89,39 @@ start_replay
 
 # The worker's health.
 for _ in $(seq 1 100); do
-  state=$(api /api/v1/workers | field 0.state)
+  state=$(api /api/v2/workers | field 0.state)
   [[ "$state" == ok ]] && break
   sleep 0.1
 done
 [[ "$state" == ok ]] || fail "worker state $state"
-api /api/v1/status | field local_jobs | grep -qx fallback || fail "status local_jobs"
-api /api/v1/status | field workers.0.name | grep -qx w1 || fail "status workers"
+api /api/v2/state/config/replay | field entity.local_jobs | grep -qx fallback || fail "status local_jobs"
+api /api/v2/workers | field 0.name | grep -qx w1 || fail "status workers"
 grep -q "$TOKEN" "$DIR/log.txt" && fail "the token is in the replay log"
-api /api/v1/config/export | grep -q "$TOKEN" && fail "the token is in the config export"
+api /api/v2/config/export | grep -q "$TOKEN" && fail "the token is in the config export"
 
 # A clip to render.
 "$CURL" -sf -X POST -H 'content-type: application/octet-stream' --data-binary "@$DIR/clip.y4m" \
-  "http://127.0.0.1:${PORT}/api/v1/uploads?name=source" | grep -q '"kind":"clip"' || fail "upload"
-CLIP=$(api /api/v1/clips | python3 -c '
+  "http://127.0.0.1:${PORT}/api/v2/uploads?name=source" | grep -q '"kind":"clip"' || fail "upload"
+CLIP=$(api "/api/v2/state?c=clips" | python3 -c '
 import json, sys
-doc = json.load(sys.stdin)
-clips = doc if isinstance(doc, list) else doc["clips"]
+clips = json.load(sys.stdin)["state"]["clips"]
 print([c for c in clips if c["name"] == "source"][0]["id"])')
 
 # An unknown worker: 400.
 code=$("$CURL" -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
-  -d '{"engine":"rife","speed":0.25,"where":"nobody"}' "http://127.0.0.1:${PORT}/api/v1/clips/${CLIP}/render")
+  -d '{"engine":"rife","speed":0.25,"where":"nobody"}' "http://127.0.0.1:${PORT}/api/v2/clips/${CLIP}/render")
 [[ "$code" == 400 ]] || fail "unknown worker answered $code"
 
 # Render on the worker; kill it in the middle, start it again.
 RENDER=$("$CURL" -sf -X POST -H 'content-type: application/json' -d '{"engine":"rife","speed":0.25,"where":"auto"}' \
-  "http://127.0.0.1:${PORT}/api/v1/clips/${CLIP}/render" | field id)
+  "http://127.0.0.1:${PORT}/api/v2/clips/${CLIP}/render" | field job.id)
 for _ in $(seq 1 200); do
-  done_=$(api "/api/v1/renders" | python3 -c 'import json,sys; j=[r for r in json.load(sys.stdin) if r["id"]==sys.argv[1]][0]; print(j["frames_done"])' "$RENDER")
+  done_=$(api "/api/v2/renders" | python3 -c 'import json,sys; j=[r for r in json.load(sys.stdin) if r["id"]==sys.argv[1]][0]; print(j["frames_done"])' "$RENDER")
   (( done_ >= 15 )) && break
   sleep 0.05
 done
 (( done_ >= 15 )) || fail "render did not progress ($done_)"
-job() { api /api/v1/renders | python3 -c 'import json,sys; j=[r for r in json.load(sys.stdin) if r["id"]==sys.argv[1]][0]; print(j[sys.argv[2]])' "$RENDER" "$1"; }
+job() { api /api/v2/renders | python3 -c 'import json,sys; j=[r for r in json.load(sys.stdin) if r["id"]==sys.argv[1]][0]; print(j[sys.argv[2]])' "$RENDER" "$1"; }
 [[ "$(job where)" == w1 && "$(job worker)" == w1 ]] || fail "where/worker $(job where)/$(job worker)"
 kill -KILL "$WPID"
 wait "$WPID" 2>/dev/null || true
@@ -138,10 +137,9 @@ done
 TOTAL=$(job frames_total)
 [[ "$(job frames_done)" == "$TOTAL" ]] || fail "frames_done $(job frames_done) of $TOTAL"
 RESULT=$(job result_clip_id)
-api /api/v1/clips | python3 -c '
+api "/api/v2/state?c=clips" | python3 -c '
 import json, sys
-doc = json.load(sys.stdin)
-clips = doc if isinstance(doc, list) else doc["clips"]
+clips = json.load(sys.stdin)["state"]["clips"]
 c = [c for c in clips if c["id"] == sys.argv[1]][0]
 frames = (c["out_ns"] - c["in_ns"]) // 20000000 + 1
 assert frames == int(sys.argv[2]), (frames, sys.argv[2])
@@ -154,15 +152,15 @@ api /metrics | grep -q 'mxl_replay_worker_jobs_total{kind="render",result="done"
 export_clip() {
   local id estate
   id=$("$CURL" -sf -X POST -H 'content-type: application/json' -d "{\"format\":\"mp4\",\"where\":\"$1\"}" \
-    "http://127.0.0.1:${PORT}/api/v1/clips/${RESULT}/exports" | field id)
+    "http://127.0.0.1:${PORT}/api/v2/clips/${RESULT}/exports" | field job.id)
   for _ in $(seq 1 300); do
-    estate=$(api /api/v1/exports | python3 -c 'import json,sys; print([e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]["state"])' "$id")
+    estate=$(api /api/v2/exports | python3 -c 'import json,sys; print([e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]["state"])' "$id")
     [[ "$estate" == done || "$estate" == failed ]] && break
     sleep 0.1
   done
   echo "$id"
 }
-export_field() { api /api/v1/exports | python3 -c 'import json,sys; e=[e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]; v=e[sys.argv[2]]; print("null" if v is None else v)' "$1" "$2"; }
+export_field() { api /api/v2/exports | python3 -c 'import json,sys; e=[e for e in json.load(sys.stdin) if e["id"]==sys.argv[1]][0]; v=e[sys.argv[2]]; print("null" if v is None else v)' "$1" "$2"; }
 EXPORT=$(export_clip auto)
 [[ "$(export_field "$EXPORT" state)" == done ]] || fail "remote export: $(export_field "$EXPORT" state) $(export_field "$EXPORT" error)"
 [[ "$(export_field "$EXPORT" where)" == w1 && "$(export_field "$EXPORT" worker)" == w1 ]] || fail "remote export where/worker"
@@ -174,8 +172,8 @@ api /metrics | grep -q 'mxl_replay_worker_jobs_total{kind="export",result="done"
 LOCAL=$(export_clip local)
 [[ "$(export_field "$LOCAL" state)" == done && "$(export_field "$LOCAL" where)" == local && "$(export_field "$LOCAL" worker)" == null ]] \
   || fail "local export: $(export_field "$LOCAL" state)/$(export_field "$LOCAL" where)"
-"$CURL" -sf -o "$DIR/remote.mp4" "http://127.0.0.1:${PORT}/api/v1/exports/${EXPORT}/file"
-"$CURL" -sf -o "$DIR/local.mp4" "http://127.0.0.1:${PORT}/api/v1/exports/${LOCAL}/file"
+"$CURL" -sf -o "$DIR/remote.mp4" "http://127.0.0.1:${PORT}/api/v2/exports/${EXPORT}/file"
+"$CURL" -sf -o "$DIR/local.mp4" "http://127.0.0.1:${PORT}/api/v2/exports/${LOCAL}/file"
 cmp -s "$DIR/remote.mp4" "$DIR/local.mp4" || fail "the worker's export differs from the local one"
 if command -v ffprobe >/dev/null; then
   n=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$DIR/remote.mp4")
@@ -191,20 +189,20 @@ ls "$DIR/worker/jobs" 2>/dev/null | grep -q "${EXPORT}\$" && fail "the export is
 
 # Cancel a render on the worker: its clip goes, the job leaves the worker.
 RENDER=$("$CURL" -sf -X POST -H 'content-type: application/json' -d '{"engine":"rife","speed":0.25}' \
-  "http://127.0.0.1:${PORT}/api/v1/clips/${CLIP}/render" | field id)
+  "http://127.0.0.1:${PORT}/api/v2/clips/${CLIP}/render" | field job.id)
 for _ in $(seq 1 100); do
   (( $(job frames_done) >= 3 )) && break
   sleep 0.05
 done
 RESULT=$(job result_clip_id)
-code=$("$CURL" -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:${PORT}/api/v1/renders/${RENDER}")
-[[ "$code" == 204 ]] || fail "cancel answered $code"
+code=$("$CURL" -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:${PORT}/api/v2/renders/${RENDER}")
+[[ "$code" == 200 ]] || fail "cancel answered $code"
 for _ in $(seq 1 50); do
   "$CURL" -sf "http://127.0.0.1:${WPORT}/metrics" | grep -q 'mxl_replay_worker_running{kind="render"} 0' && break
   sleep 0.1
 done
 "$CURL" -sf "http://127.0.0.1:${WPORT}/metrics" | grep -q 'mxl_replay_worker_running{kind="render"} 0' || fail "the job still runs on the worker"
-api /api/v1/clips | grep -q "\"${RESULT}\"" && fail "the cancelled render's clip is still there"
+api "/api/v2/state?c=clips" | grep -q "\"${RESULT}\"" && fail "the cancelled render's clip is still there"
 stop_replay
 
 # REPLAY_LOCAL_JOBS=never with the worker down: the render stays queued.
@@ -213,11 +211,11 @@ wait "$WPID" || true
 WPID=""
 start_replay REPLAY_LOCAL_JOBS=never
 RENDER=$("$CURL" -sf -X POST -H 'content-type: application/json' -d '{"engine":"rife","speed":0.25}' \
-  "http://127.0.0.1:${PORT}/api/v1/clips/${CLIP}/render" | field id)
+  "http://127.0.0.1:${PORT}/api/v2/clips/${CLIP}/render" | field job.id)
 sleep 3
 [[ "$(job state)" == queued && "$(job phase)" == queued && "$(job where)" == None ]] || fail "never: $(job state)/$(job phase)/$(job where)"
-api /api/v1/workers | field 0.state | grep -qx unreachable || fail "the worker is not unreachable"
-api /api/v1/status | field local_jobs | grep -qx never || fail "status local_jobs never"
-"$CURL" -sf -X DELETE "http://127.0.0.1:${PORT}/api/v1/renders/${RENDER}" >/dev/null
+api /api/v2/workers | field 0.state | grep -qx unreachable || fail "the worker is not unreachable"
+api /api/v2/state/config/replay | field entity.local_jobs | grep -qx never || fail "status local_jobs never"
+"$CURL" -sf -X DELETE "http://127.0.0.1:${PORT}/api/v2/renders/${RENDER}" >/dev/null
 stop_replay
 echo "worker ok"

@@ -1,5 +1,7 @@
 # Concept: PGM/PRV mode
 
+> Written before 1.8.7-lm.15: the `/api/v1` paths, the events WebSocket and the built-in web UI described here were removed then (SPECIFICATION.md §14.11). The replay is operated through the Livemotion stack with instance sync and the commands of `/api/v2` (§14.8, §14.9).
+
 Status: draft for discussion, not specified or built. Once agreed, it becomes a section of
 SPECIFICATION.md (§5.6 for the engine, §8.2a and §8.9 for the UI and operators).
 

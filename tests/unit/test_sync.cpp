@@ -15,6 +15,7 @@
 #include "sync/websocket.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
+#include "v2_test.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -595,7 +596,7 @@ HttpResponse api(Engine& engine, std::string method, std::string path, std::stri
     request.path = std::move(path);
     request.body = std::move(body);
     request.query = std::move(query);
-    return handleApi(engine, request, "");
+    return handleApi(engine, request);
 }
 
 std::string makeClip(Engine& engine, int from, int to, std::string const& name, std::string const& tags = {}, bool postRoll = true)
@@ -645,7 +646,7 @@ TEST_CASE("engine: tags get ids at the first start; a clip's names become ids; c
     CHECK(tags[3].name == "bar");
     CHECK(engine->clip("clip-2").tags == "tag-2,tag-3,tag-1");
     CHECK(engine->clip("clip-1").tags == "tag-4");
-    CHECK(engine->tagNames("tag-2,tag-3,tag-1") == "Save, Foo, Goal");
+    CHECK(test::tagNames(*engine, "tag-2,tag-3,tag-1") == "Save, Foo, Goal");
     // In the sync state: ids, pos, clip tags as ids.
     auto const state = parsed(engine->syncStateJson(sync::Mask{1} << Engine::kSyncTags | sync::Mask{1} << Engine::kSyncClips, {}));
     auto const& synced = state.get("state")->get("tags")->items;
@@ -653,13 +654,11 @@ TEST_CASE("engine: tags get ids at the first start; a clip's names become ids; c
     CHECK(canon(synced[2]) == "{\"id\":\"tag-3\",\"rev\":1,\"name\":\"Foo\",\"colour\":\"#00ff00\",\"pos\":2}");
     CHECK(canon(*state.get("state")->get("clips")->items[0].get("tags")) == "[\"tag-2\",\"tag-3\",\"tag-1\"]");
     // A new tag never takes an id that was used.
-    std::string error;
-    CHECK(engine->addTag("New", error));
+    CHECK(engine->createTag("New", "").ok());
     CHECK(engine->tags().back().id == "tag-5");
-    int changed = 0;
-    CHECK(engine->renameTag("new", "Goal", error, changed)); // into another's name: one tag
+    CHECK(engine->patchTag("tag-5", std::string("Goal"), std::nullopt).ok()); // into another's name: one tag
     CHECK(engine->tags().size() == 4);
-    CHECK(engine->addTag("Newer", error));
+    CHECK(engine->createTag("Newer", "").ok());
     CHECK(engine->tags().back().id == "tag-6");
     // A second start: nothing migrates again.
     engine.reset();
@@ -685,8 +684,8 @@ TEST_CASE("engine: a write is one batch; one that changes nothing makes none; th
     engine->markOut(1);
     auto const marked = engine->commitSync();
     CHECK(marked.rev == 2); // four engine calls, one commit: one batch
-    // A v1 write: one batch with the new clip, its tag, the playlist's.
-    auto const created = api(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"c","tags":"Brand new"})");
+    // A command: one batch with what it changed (the new clip, and the channel letting go of its marks).
+    auto const created = api(*engine, "POST", "/api/v2/clips", R"({"channel":1,"name":"c","tag_ids":["tag-1"]})");
     REQUIRE(created.status == 201);
     CHECK(store.rev() == 3);
     auto const batch = store.batch(3);
@@ -697,11 +696,20 @@ TEST_CASE("engine: a write is one batch; one that changes nothing makes none; th
         collections.insert(op.collection);
     }
     CHECK(collections.count(Engine::kSyncClips) == 1);
-    CHECK(collections.count(Engine::kSyncTags) == 1);
+    CHECK(collections.count(Engine::kSyncChannels) == 1);
+    // A tag made for a clip: the tag and the clip in one batch.
+    auto const tagged = api(*engine, "POST", "/api/v2/clips/" + test::member(created) + "/tags", R"({"name":"Brand new"})");
+    REQUIRE(tagged.status == 200);
+    collections.clear();
+    for (auto const& op : store.batch(store.rev())->ops)
+    {
+        collections.insert(op.collection);
+    }
+    CHECK(collections == std::set<int>{Engine::kSyncClips, Engine::kSyncTags});
     // Nothing changes: no batch, the newest rev.
-    CHECK(api(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"repeat"})").status == 200);
+    CHECK(api(*engine, "POST", "/api/v2/channels/1/mode", R"({"motion":"repeat"})").status == 200);
     auto const rev = store.rev();
-    CHECK(api(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"repeat"})").status == 200);
+    CHECK(api(*engine, "POST", "/api/v2/channels/1/mode", R"({"motion":"repeat"})").status == 200);
     CHECK(store.rev() == rev);
     CHECK(engine->commitSync().rev == rev);
     // syncWrite: the write's answer rev covers what it changed, under the lock.
@@ -873,33 +881,34 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
             break;
         case 7:
         {
+            // The tag list through the engine's commands (by id).
+            auto const tags = engine->tags();
             switch (random() % 4)
             {
             case 0:
-                engine->addTag(pick(names) + std::to_string(random() % 3), error);
+                (void)engine->createTag(pick(names) + std::to_string(random() % 3), "");
                 break;
             case 1:
-            {
-                int changed = 0;
-                auto const tags = engine->tags();
                 if (!tags.empty())
                 {
-                    engine->renameTag(pick(tags).name, pick(names), error, changed);
+                    (void)engine->patchTag(pick(tags).id, pick(names), std::nullopt);
                 }
                 break;
-            }
             case 2:
-                engine->setTagColour(pick(names), random() % 2 == 0 ? "#123456" : "", error);
+                if (!tags.empty())
+                {
+                    (void)engine->patchTag(pick(tags).id, std::nullopt, std::string(random() % 2 == 0 ? "#123456" : ""));
+                }
                 break;
             default:
             {
-                auto list = engine->tagList();
-                std::shuffle(list.begin(), list.end(), random);
-                if (!list.empty())
+                std::vector<std::string> ids;
+                for (auto const& tag : tags)
                 {
-                    list.pop_back();
+                    ids.push_back(tag.id);
                 }
-                engine->setTagList(list);
+                std::shuffle(ids.begin(), ids.end(), random);
+                (void)engine->orderTags(ids);
                 break;
             }
             }
@@ -954,7 +963,7 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
         case 13:
             if (!clips.empty())
             {
-                engine->shotClick(1, pick(clips).id);
+                (void)engine->cueShot(1, pick(clips).id, {}, {}, random() % 2 == 0);
             }
             break;
         case 14:
@@ -1153,7 +1162,7 @@ TEST_CASE("engine: for random operations, snapshot@r0 + the changes r0…rN == s
                 request.path = "/api/v2/uploads";
                 request.body.assign(jpeg.begin(), jpeg.end());
                 request.query = "name=u" + (lists.empty() ? std::string{} : "&aux_for=" + pick(lists).id);
-                auto const response = handleApi(*engine, request, "");
+                auto const response = handleApi(*engine, request);
                 CHECK_MESSAGE(response.status == 201, response.body);
                 covered("upload", response);
             }
@@ -1263,8 +1272,7 @@ TEST_CASE("engine: motion columns, pos_min_ns and pos_max_ns, and the out-of-tur
     // A clip played: rate the speed, max its OUT; the play is out of turn (with the operator's picks).
     auto const clip = makeClip(*engine, 5, 40, "c", {}, false); // no post-roll: a forward play stops at OUT
     (void)engine->syncCapture();
-    engine->shotClick(1, clip); // cue
-    engine->shotClick(1, clip); // play
+    (void)engine->cueShot(1, clip, {}, {}, true);
     capture = engine->syncCapture();
     REQUIRE(!capture.oot.empty());
     CHECK(capture.oot[0] == std::pair<int, std::string>{0, "1"});
@@ -1310,8 +1318,7 @@ TEST_CASE("engine: motion columns, pos_min_ns and pos_max_ns, and the out-of-tur
     CHECK(r.items[2].text == "0"); // frozen at OUT (post-roll off)
     // With post-roll the play goes on past OUT: no max.
     auto const rolling = makeClip(*engine, 5, 40, "r");
-    engine->shotClick(1, rolling);
-    engine->shotClick(1, rolling);
+    (void)engine->cueShot(1, rolling, {}, {}, true);
     r = row(engine->syncCapture());
     CHECK(r.items[2].text == "1");
     CHECK(r.items[4].kind == Json::Kind::Null);
@@ -1952,9 +1959,9 @@ TEST_CASE("api: /api/v2/sync answers a plain GET 426 and hands an upgrade to the
     upgrade.method = "GET";
     upgrade.path = "/api/v2/sync";
     upgrade.headers["upgrade"] = "WebSocket";
-    CHECK(handleApi(*engine, upgrade, "").status == 503); // the hub not started
+    CHECK(handleApi(*engine, upgrade).status == 503); // the hub not started
     engine->startSync();
-    auto const response = handleApi(*engine, upgrade, "");
+    auto const response = handleApi(*engine, upgrade);
     CHECK(response.websocket);
     CHECK(static_cast<bool>(response.upgrade));
     // The plain read: every collection, motion on demand.
@@ -1977,7 +1984,7 @@ TEST_CASE("api: /api/v2/sync answers a plain GET 426 and hands an upgrade to the
     CHECK(parsed(missing.body).get("error")->get("code")->text == "not_found");
     // Over a real socket: the HTTP server hands the upgraded socket to the hub.
     HttpServer server;
-    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request, ""); });
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request); });
     int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -2006,7 +2013,7 @@ TEST_CASE("api: /api/v2/sync answers a plain GET 426 and hands an upgrade to the
     REQUIRE(snapshot);
     auto const rev = snapshot->get("rev")->text;
     // A write: its change comes, then ticks carry its rev; the play's own tick out of turn.
-    CHECK(api(*engine, "POST", "/api/v1/channels/1/transport", R"({"command":"pause"})").status == 200);
+    CHECK(api(*engine, "POST", "/api/v2/channels/1/transport", R"({"command":"pause"})").status == 200);
     auto const change = client.nextOf("change");
     REQUIRE(change);
     CHECK(canon(change->get("ops")->items[0]).find("\"op\":\"patch\"") != std::string::npos);
@@ -2127,19 +2134,19 @@ TEST_CASE("review 2: new entry ids are reserved with one counter write")
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("review 3: GET /api/v1/clips with 450 tagged clips is quick (one id → name map per request)")
+TEST_CASE("review 3: GET /api/v2/state?c=clips with 450 tagged clips is quick")
 {
-    auto const dir = syncDir("review-v1-clips");
+    auto const dir = syncDir("review-v2-clips");
     seedClips(dir, 450, "Goal, Save, Home");
     auto engine = syncEngine(dir, 0);
-    (void)api(*engine, "GET", "/api/v1/clips");
+    (void)api(*engine, "GET", "/api/v2/state", {}, "c=clips");
     auto const t = std::chrono::steady_clock::now();
-    auto const answer = api(*engine, "GET", "/api/v1/clips");
+    auto const answer = api(*engine, "GET", "/api/v2/state", {}, "c=clips");
     auto const ms = msSince(t);
     CHECK(answer.status == 200);
-    CHECK(answer.body.find("\"tags\":\"Goal, Save, Home\"") != std::string::npos);
+    CHECK(answer.body.find("\"tags\":[\"tag-1\",\"tag-3\",\"tag-9\"]") != std::string::npos);
     CHECK_MESSAGE(ms < 40, ms << " ms");
-    MESSAGE("GET /api/v1/clips: " << ms << " ms");
+    MESSAGE("GET /api/v2/state?c=clips: " << ms << " ms");
     auto const e = std::chrono::steady_clock::now();
     (void)engine->exportConfigJson();
     CHECK_MESSAGE(msSince(e) < 60, msSince(e) << " ms");
@@ -2179,7 +2186,7 @@ TEST_CASE("review 4: the tag migration is one transaction: a failed start leaves
     {
         CHECK_MESSAGE(tag.name.rfind("tag-", 0) != 0, tag.name);
     }
-    CHECK(engine->tagNames(engine->clip("clip-1").tags) == "Foo, Bar");
+    CHECK(test::tagNames(*engine, engine->clip("clip-1").tags) == "Foo, Bar");
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -2190,14 +2197,14 @@ TEST_CASE("review 5: a stored tag longer than 40 characters is kept; a write of 
     std::string const longName(50, 'x');
     seedClips(dir, 1, longName + ", Short");
     auto engine = syncEngine(dir, 12);
-    CHECK(engine->tagNames(engine->clip("clip-1").tags) == longName + ", Short");
-    CHECK(api(*engine, "PATCH", "/api/v1/clips/clip-1", "{\"tags\":\"" + std::string(41, 'y') + "\"}").status == 400);
-    CHECK(engine->tagNames(engine->clip("clip-1").tags) == longName + ", Short");
-    engine->setPosition(1, at(1));
-    engine->markIn(1);
-    engine->setPosition(1, at(4));
-    engine->markOut(1);
-    CHECK(api(*engine, "POST", "/api/v1/clips", "{\"channel\":1,\"tags\":\"" + std::string(41, 'z') + "\"}").status == 400);
+    CHECK(test::tagNames(*engine, engine->clip("clip-1").tags) == longName + ", Short");
+    CHECK(api(*engine, "POST", "/api/v2/clips/clip-1/tags", "{\"name\":\"" + std::string(41, 'y') + "\"}").status == 400);
+    CHECK(api(*engine, "POST", "/api/v2/tags", "{\"name\":\"" + std::string(41, 'z') + "\"}").status == 400);
+    CHECK(test::tagNames(*engine, engine->clip("clip-1").tags) == longName + ", Short");
+    // Naming the long tag that is there finds it.
+    auto const found = api(*engine, "POST", "/api/v2/clips/clip-1/tags", "{\"name\":\"" + longName + "\"}");
+    CHECK(found.status == 200);
+    CHECK(test::tagNames(*engine, test::member(found)) == longName);
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -2236,7 +2243,7 @@ TEST_CASE("review 7: a sub in the same packet as the upgrade still gets hello fi
     auto engine = syncEngine(dir);
     engine->startSync();
     HttpServer server;
-    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request, ""); });
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request); });
     int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -2312,15 +2319,16 @@ TEST_CASE("review 9: after a new epoch an old connection gets no batch of it; on
     CHECK_FALSE(fresh->closed);
 }
 
-TEST_CASE("review 10: a failed v1 clip create or edit adds no tag; pongs do not pile up; the ring counts what it keeps")
+TEST_CASE("review 10: a failed tag write adds no tag; pongs do not pile up; the ring counts what it keeps")
 {
-    auto const dir = syncDir("review-v1-tags");
+    auto const dir = syncDir("review-v2-tags");
     auto engine = syncEngine(dir);
     auto const count = engine->tags().size();
-    CHECK(api(*engine, "POST", "/api/v1/clips", R"({"channel":1,"tags":"Never made"})").status == 400); // no marks
+    CHECK(api(*engine, "POST", "/api/v2/clips/clip-404/tags", R"({"name":"Never made"})").status == 404);
+    CHECK(api(*engine, "POST", "/api/v2/clips", R"({"channel":1,"tag_ids":["tag-404"]})").status == 404);
     CHECK(engine->tags().size() == count);
     auto const clip = makeClip(*engine, 1, 4, "c");
-    CHECK(api(*engine, "PATCH", "/api/v1/clips/" + clip, R"({"in_ns":5,"tags":"Never either"})").status == 400);
+    CHECK(api(*engine, "POST", "/api/v2/clips/" + clip + "/tags", R"({"name":"a,b"})").status == 400);
     CHECK(engine->tags().size() == count);
     engine.reset();
     std::filesystem::remove_all(dir);
@@ -2361,8 +2369,7 @@ TEST_CASE("review: a channel locked to the first follows its pos_rate and ticks 
     engine->pause(2);
     auto const clip = makeClip(*engine, 5, 40, "c");
     (void)engine->syncCapture();
-    engine->shotClick(1, clip);
-    engine->shotClick(1, clip);
+    (void)engine->cueShot(1, clip, {}, {}, true);
     auto const capture = engine->syncCapture();
     CHECK(std::any_of(capture.oot.begin(), capture.oot.end(), [](auto const& o) { return o == std::pair<int, std::string>{0, "2"}; }));
     auto const second = parsed(capture.rows[0][1].json);
@@ -2380,7 +2387,7 @@ TEST_CASE("engine with the hub running: clients that subscribe, resubscribe and 
     auto& store = engine->syncStore();
     std::atomic<bool> done{false};
     std::atomic<int> steps{0};
-    // Writes from another thread: /api/v1 requests (each one batch) and engine calls, the hub capturing meanwhile.
+    // Writes from another thread: /api/v2 commands (each one batch) and engine calls, the hub capturing meanwhile.
     std::thread writer([&] {
         std::mt19937 random(77);
         std::vector<std::string> clips;
@@ -2394,30 +2401,32 @@ TEST_CASE("engine with the hub running: clients that subscribe, resubscribe and 
                 engine->markIn(1);
                 engine->setPosition(1, at(12 + static_cast<int>(random() % 10)));
                 engine->markOut(1);
-                auto const made = api(*engine, "POST", "/api/v1/clips", "{\"channel\":1,\"tags\":\"T" + std::to_string(random() % 6) + "\"}");
+                auto const made = api(*engine, "POST", "/api/v2/clips", "{\"channel\":1}");
                 if (made.status == 201)
                 {
-                    clips.push_back(made.body.substr(made.body.find("clip-"), made.body.rfind('"') - made.body.find("clip-")));
+                    clips.push_back(test::member(made));
+                    (void)api(*engine, "POST", "/api/v2/clips/" + clips.back() + "/tags", "{\"name\":\"T" + std::to_string(random() % 6) + "\"}");
                 }
                 break;
             }
             case 1:
                 if (!clips.empty())
                 {
-                    (void)api(*engine, "PATCH", "/api/v1/clips/" + clips[random() % clips.size()], "{\"name\":\"n" + std::to_string(step) + "\"}");
+                    (void)api(*engine, "PATCH", "/api/v2/clips/" + clips[random() % clips.size()], "{\"name\":\"n" + std::to_string(step) + "\"}");
                 }
                 break;
             case 2:
                 if (clips.size() > 1)
                 {
-                    (void)api(*engine, "POST", "/api/v1/playlists", "{\"clips\":[\"" + clips[random() % clips.size()] + "\",\"" + clips[random() % clips.size()] + "\"]}");
+                    (void)api(*engine, "POST", "/api/v2/playlists",
+                        "{\"entries\":[{\"clip_id\":\"" + clips[random() % clips.size()] + "\"},{\"clip_id\":\"" + clips[random() % clips.size()] + "\"}]}");
                 }
                 break;
             case 3:
-                (void)api(*engine, "POST", "/api/v1/marks", "{\"channel\":1,\"name\":\"m" + std::to_string(step) + "\"}");
+                (void)api(*engine, "POST", "/api/v2/marks", "{\"channel\":1,\"name\":\"m" + std::to_string(step) + "\"}");
                 break;
             case 4:
-                (void)api(*engine, "POST", "/api/v1/channels/1/transport", random() % 2 == 0 ? R"({"command":"play"})" : R"({"command":"pause"})");
+                (void)api(*engine, "POST", "/api/v2/channels/1/transport", random() % 2 == 0 ? R"({"command":"play"})" : R"({"command":"pause"})");
                 break;
             case 5:
                 engine->scrubFrames(1, 1);
@@ -2425,12 +2434,15 @@ TEST_CASE("engine with the hub running: clients that subscribe, resubscribe and 
             case 6:
                 if (!clips.empty() && random() % 3 == 0)
                 {
-                    (void)api(*engine, "DELETE", "/api/v1/clips/" + clips[random() % clips.size()]);
+                    (void)api(*engine, "DELETE", "/api/v2/clips/" + clips[random() % clips.size()]);
                 }
                 break;
             default:
-                (void)api(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"T" + std::to_string(random() % 6) + "\",\"colour\":\"#00000" + std::to_string(random() % 9) + "\"}}");
+            {
+                auto const tags = engine->tags();
+                (void)api(*engine, "PATCH", "/api/v2/tags/" + tags[random() % tags.size()].id, "{\"colour\":\"#00000" + std::to_string(random() % 9) + "\"}");
                 break;
+            }
             }
             steps.fetch_add(1);
             std::this_thread::sleep_for(std::chrono::milliseconds(random() % 4));

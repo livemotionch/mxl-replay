@@ -68,13 +68,13 @@ stop() {
 
 # 1. Save a setting with NMOS_TAGS in the environment, then start again.
 start
-"$CURL" -sf -X POST "http://127.0.0.1:${PORT}/api/v1/channels/1/play-on-tally" \
+"$CURL" -sf -X POST "http://127.0.0.1:${PORT}/api/v2/channels/1/play-on-tally" \
   -H 'content-type: application/json' -d '{"enable":false}' >/dev/null
 grep -q CH1_PLAY_ON_TALLY "$DIR/state/config.json"
 ! grep -q NMOS_TAGS "$DIR/state/config.json" # only what the UI set is saved
 stop
 start
-"$CURL" -sf "http://127.0.0.1:${PORT}/api/v1/status" | grep -q '"play_on_tally":false'
+"$CURL" -sf "http://127.0.0.1:${PORT}/api/v2/state/channels/1" | grep -q '"play_on_tally":false'
 test ! -e "$DIR/state/config.json.bad"
 stop
 
@@ -84,7 +84,7 @@ start
 grep -q '"state_config_platform_keys_dropped".*"keys":"HOST_ID,NMOS_TAGS"' "$DIR/log.txt"
 grep -q CH1_PLAY_ON_TALLY "$DIR/state/config.json"
 ! grep -q -e NMOS_TAGS -e HOST_ID "$DIR/state/config.json"
-"$CURL" -sf "http://127.0.0.1:${PORT}/api/v1/status" | grep -q '"play_on_tally":false'
+"$CURL" -sf "http://127.0.0.1:${PORT}/api/v2/state/channels/1" | grep -q '"play_on_tally":false'
 stop
 
 # 3. A state file that cannot be read (cut off: no closing brace).
@@ -94,6 +94,6 @@ start
 cmp "$DIR/state/config.json.bad" "$DIR/expected.bad"
 test ! -e "$DIR/state/config.json"
 grep -q '"state_config_invalid"' "$DIR/log.txt"
-"$CURL" -sf "http://127.0.0.1:${PORT}/api/v1/status" | grep -q '"play_on_tally":true'
+"$CURL" -sf "http://127.0.0.1:${PORT}/api/v2/state/channels/1" | grep -q '"play_on_tally":true'
 stop
 echo "state config ok"

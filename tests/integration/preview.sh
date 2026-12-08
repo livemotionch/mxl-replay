@@ -3,7 +3,7 @@
 #  1. REPLAY_PREVIEW_MODE unset: JPEG pictures, no MediaMTX started, nothing published.
 #  2. webrtc, own mode: the built-in MediaMTX (`mediamtx` from PATH) gets the H.264 mosaic (RTSP DESCRIBE and
 #     HLS) and operator 1's multiview stream (OP1_MULTIVIEW, §8.9), the JPEG pictures are refused (not the
-#     multiview's), the tile map with the multiview stream, /widgets with CORS and the widget pages' CSP;
+#     multiview's), the tile map with the multiview stream, the removed widget routes (404);
 #     SIGTERM stops MediaMTX.
 #  3. webrtc, shared mode: a separate MediaMTX gets <prefix>/mosaic and none is started here; that MediaMTX
 #     goes away (error) and comes back (publishing).
@@ -50,7 +50,7 @@ start_replay() { # <name> [KEY=value ...]
     REPLAY_STORAGE_DIR="$WORK/$name/media" REPLAY_STATE_DIR="$WORK/$name/state" MXL_DOMAIN_SCAN_PATH="$WORK/$name/mxl" \
     MXL_OUTPUT_DOMAIN_DIR="$WORK/$name/mxl/replay" NMOS_ENABLE=false NMOS_HOST_ADDRESS="$HOST_ADDRESS" HOST_ID=ci-preview WEB_PORT="$WEB_PORT" \
     MEDIAMTX_RTSP_PORT="$RTSP_PORT" MEDIAMTX_WHEP_PORT="$WHEP_PORT" MEDIAMTX_HLS_PORT="$HLS_PORT" MEDIAMTX_ICE_UDP_PORT="$ICE_PORT" \
-    WIDGET_FRAME_ANCESTORS="'self' http://designer.test" "$@" \
+    "$@" \
     "$BIN" >"$WORK/$name.log" 2>&1 &
   PID=$!
   for _ in $(seq 1 100); do
@@ -70,8 +70,8 @@ stop_replay() {
   if [[ "$code" != 143 ]]; then echo "exit code $code, expected 143" >&2; exit 1; fi
 }
 
-statusz() { # <python expression on the preview object `p`>
-  curl -sf "http://127.0.0.1:${WEB_PORT}/statusz" | python3 -c "import json,sys; p=json.load(sys.stdin)['preview']; print(($1))"
+statusz() { # <python expression on the preview object `p` (the config's, without frame counts)>
+  curl -sf "http://127.0.0.1:${WEB_PORT}/api/v2/state/config/replay" | python3 -c "import json,sys; p=json.load(sys.stdin)['entity']['preview']; print(($1))"
 }
 
 wait_state() { # <state> <seconds>
@@ -118,11 +118,11 @@ code() { # <url>
 # ---- 1. JPEG (default): pictures on request, nothing published ------------------------------------
 start_replay jpeg
 for _ in $(seq 1 40); do
-  if [[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/cameras/2/preview.jpg")" == 200 ]]; then break; fi
+  if [[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/cameras/2/preview.jpg")" == 200 ]]; then break; fi
   sleep 0.25
 done
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/cameras/2/preview.jpg")" == 200 ]] || { echo "jpeg: no camera picture" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/channels/1/preview.jpg")" == 200 ]] || { echo "jpeg: no channel picture" >&2; exit 1; }
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/cameras/2/preview.jpg")" == 200 ]] || { echo "jpeg: no camera picture" >&2; exit 1; }
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/channels/1/preview.jpg")" == 200 ]] || { echo "jpeg: no channel picture" >&2; exit 1; }
 [[ "$(statusz "p")" == "{'mode': 'jpeg'}" ]] || { echo "jpeg: statusz $(statusz p)" >&2; exit 1; }
 closed "$RTSP_PORT" || { echo "jpeg: a MediaMTX runs" >&2; exit 1; }
 METRICS=$(curl -sf "http://127.0.0.1:${WEB_PORT}/metrics")
@@ -141,18 +141,18 @@ for _ in $(seq 1 40); do
   if [[ "$(statusz "p['streams'][1]['state']")" == publishing ]]; then break; fi
   sleep 0.25
 done
-[[ "$(statusz "(p['streams'][1]['kind'], p['streams'][1]['operator'], p['streams'][1]['path'], p['streams'][1]['state'], p['streams'][1]['encoder'], p['streams'][1]['frames'] > 0)")" == "('multiview', 1, 'mxl-replay/multiview-1', 'publishing', 'x264', True)" ]] || {
+[[ "$(statusz "(p['streams'][1]['kind'], p['streams'][1]['operator'], p['streams'][1]['path'], p['streams'][1]['state'], p['streams'][1]['encoder'])")" == "('multiview', 1, 'mxl-replay/multiview-1', 'publishing', 'x264')" ]] || {
   echo "own: multiview stream $(statusz p)" >&2
   exit 1
 }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/operators/1/multiview/preview.jpg")" == 200 ]] || { echo "own: no multiview JPEG" >&2; exit 1; }
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/operators/1/multiview/preview.jpg")" == 200 ]] || { echo "own: no multiview JPEG" >&2; exit 1; }
 [[ "$(statusz "(p['publish'], p['mediamtx']['running'], p['encoder'] in ('nvenc', 'x264'), p['streams'][0]['state'])")" == "('own', True, True, 'publishing')" ]] || {
   echo "own: statusz $(statusz p)" >&2
   exit 1
 }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/channels/1/preview.jpg")" == 404 ]] || { echo "own: a channel JPEG is served" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v1/cameras/1/preview.jpg")" == 404 ]] || { echo "own: a camera JPEG is served" >&2; exit 1; }
-MAP=$(curl -sf "http://127.0.0.1:${WEB_PORT}/api/v1/preview/map")
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/channels/1/preview.jpg")" == 404 ]] || { echo "own: a channel JPEG is served" >&2; exit 1; }
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/cameras/1/preview.jpg")" == 404 ]] || { echo "own: a camera JPEG is served" >&2; exit 1; }
+MAP=$(curl -sf "http://127.0.0.1:${WEB_PORT}/api/v2/preview/map")
 python3 - "$MAP" "$HOST_ADDRESS" "$WHEP_PORT" <<'PY'
 import json, sys
 m = json.loads(sys.argv[1])
@@ -176,16 +176,9 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [[ "$hls" == 1 ]] || { echo "own: no multiview HLS playlist" >&2; exit 1; }
-curl -sf -D "$WORK/widget.headers" -o /dev/null "http://127.0.0.1:${WEB_PORT}/widget/transport?channel=2&theme=transparent"
-grep -qi "^content-security-policy: frame-ancestors 'self' http://designer.test" "$WORK/widget.headers" || { echo "own: widget CSP" >&2; exit 1; }
-! grep -qi "^x-frame-options" "$WORK/widget.headers" || { echo "own: widget X-Frame-Options" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/transport?channel=3")" == 400 ]] || { echo "own: widget channel=3" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/clip-list")" == 200 ]] || { echo "own: clip-list widget" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/timeline?channel=1")" == 200 ]] || { echo "own: timeline widget" >&2; exit 1; }
-[[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/timeline")" == 400 ]] || { echo "own: timeline widget without channel" >&2; exit 1; }
-curl -sf -D "$WORK/widgets.headers" -H 'Origin: http://designer.test' "http://127.0.0.1:${WEB_PORT}/widgets" |
-  python3 -c 'import json,sys; assert [w["id"] for w in json.load(sys.stdin)] == ["transport", "clip-list", "playlist-editor", "timeline", "multiview"]'
-grep -qi "^access-control-allow-origin: http://designer.test" "$WORK/widgets.headers" || { echo "own: /widgets CORS" >&2; exit 1; }
+# The widget pages and /widgets went with the web UIs (SPECIFICATION.md §14.11).
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/widget/transport?channel=2")" == 404 ]] || { echo "own: a widget page is served" >&2; exit 1; }
+[[ "$(code "http://127.0.0.1:${WEB_PORT}/widgets")" == 404 ]] || { echo "own: /widgets is served" >&2; exit 1; }
 METRICS=$(curl -sf "http://127.0.0.1:${WEB_PORT}/metrics")
 for line in 'preview_mode{mode="webrtc"} 1' 'preview_publish_mode{mode="own"} 1' 'preview_publish_state{state="publishing",stream="mxl-replay/mosaic"} 1' \
   'preview_publish_state{state="publishing",stream="mxl-replay/multiview-1"} 1' 'preview_multiview_encode_seconds_count{operator="1"}'; do

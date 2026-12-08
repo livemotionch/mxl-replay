@@ -357,19 +357,19 @@ TEST_CASE("the upload API takes a body file")
     writeAv(dir / "clip.nut", 25, false);
     HttpRequest request;
     request.method = "POST";
-    request.path = "/api/v1/uploads";
+    request.path = "/api/v2/uploads";
     request.query = "name=from-file";
     request.bodyPath = (dir / "clip.nut").string();
     // The log lines (1.8.3): upload_stored with what was stored, upload_failed with the answer.
     std::ostringstream log;
     auto* const cerr = std::cerr.rdbuf(log.rdbuf());
-    auto const response = handleApi(*engine, request, "");
+    auto const response = handleApi(*engine, request);
     CHECK(response.status == 201);
     CHECK(response.body.find("\"kind\":\"clip\"") != std::string::npos);
     request.bodyPath.clear();
-    CHECK(handleApi(*engine, request, "").status == 400); // no body at all
+    CHECK(handleApi(*engine, request).status == 400); // no body at all
     request.body = "not a media file";
-    CHECK(handleApi(*engine, request, "").status == 400);
+    CHECK(handleApi(*engine, request).status == 400);
     std::cerr.rdbuf(cerr);
     auto const lines = log.str();
     auto const size = std::to_string(std::filesystem::file_size(dir / "clip.nut"));
@@ -584,9 +584,9 @@ TEST_CASE("an upload of a damaged JPEG answers 400, a still over 64 MB 413")
     }
     HttpRequest request;
     request.method = "POST";
-    request.path = "/api/v1/uploads";
+    request.path = "/api/v2/uploads";
     request.bodyPath = (dir / "junk.jpg").string();
-    CHECK(handleApi(*engine, request, "").status == 400);
+    CHECK(handleApi(*engine, request).status == 400);
     {
         std::ofstream out(dir / "big.jpg", std::ios::binary);
         out.write(reinterpret_cast<char const*>(junk.data()), 2);
@@ -597,7 +597,7 @@ TEST_CASE("an upload of a damaged JPEG answers 400, a still over 64 MB 413")
         }
     }
     request.bodyPath = (dir / "big.jpg").string();
-    auto const big = handleApi(*engine, request, "");
+    auto const big = handleApi(*engine, request);
     CHECK(big.status == 413);
     CHECK(big.body.find("64 MB") != std::string::npos);
     engine.reset();

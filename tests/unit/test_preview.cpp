@@ -1,4 +1,4 @@
-// Previews (SPECIFICATION.md §8.6), widgets (§8.7), the playout resync counter and the audio stall watch.
+// Previews (SPECIFICATION.md §8.6), the removed UI routes (§14.11), the playout resync counter and the audio stall watch.
 #include <doctest/doctest.h>
 
 #include "app/composer.hpp"
@@ -70,7 +70,7 @@ HttpResponse get(Engine& engine, std::string path, std::string query = {}, std::
     request.path = std::move(path);
     request.query = std::move(query);
     request.headers = std::move(headers);
-    return handleApi(engine, request, "<html>replay</html>");
+    return handleApi(engine, request);
 }
 
 std::string header(HttpResponse const& response, std::string const& name)
@@ -132,7 +132,7 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "rtsp://user:pw@mediamtx:8554"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "rtsp://mediamtx:8554/path"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PATH_PREFIX", "a/../b"}}), ConfigError);
-    CHECK_THROWS_AS(configOf({{"WIDGET_FRAME_ANCESTORS", "'self'; script-src *"}}), ConfigError);
+    CHECK_NOTHROW(configOf({{"WIDGET_FRAME_ANCESTORS", "'self'; script-src *"}})); // retired (1.8.7-lm.15): ignored
     // The own MediaMTX's ports may not take the web or NMOS ports; a shared one binds nothing here.
     CHECK_THROWS_AS(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"MEDIAMTX_WHEP_PORT", "8150"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"MEDIAMTX_HLS_PORT", "3303"}}), ConfigError);
@@ -158,16 +158,16 @@ TEST_CASE("never both: the WebRTC mode makes no camera or channel JPEG")
     frame.fill(400, 512, 512);
     jpeg->ingestVideo(1, 1, 1000 * 1000000000ull, frame);
     (void)jpeg->render(1, 1000 * 1000000000ull);
-    CHECK(get(*jpeg, "/api/v1/channels/1/preview.jpg").status == 200);
-    CHECK(get(*jpeg, "/api/v1/cameras/1/preview.jpg").status == 200);
-    CHECK(get(*jpeg, "/api/v1/preview/map").body.find("\"mode\":\"jpeg\"") != std::string::npos);
+    CHECK(get(*jpeg, "/api/v2/channels/1/preview.jpg").status == 200);
+    CHECK(get(*jpeg, "/api/v2/cameras/1/preview.jpg").status == 200);
+    CHECK(get(*jpeg, "/api/v2/preview/map").body.find("\"mode\":\"jpeg\"") != std::string::npos);
 
     auto webrtc = engineIn("mxl-replay-preview-webrtc", {{"REPLAY_PREVIEW_MODE", "webrtc"}});
     webrtc->ingestVideo(1, 1, 1000 * 1000000000ull, frame);
     (void)webrtc->render(1, 1000 * 1000000000ull);
-    CHECK(get(*webrtc, "/api/v1/channels/1/preview.jpg").status == 404);
-    CHECK(get(*webrtc, "/api/v1/cameras/1/preview.jpg").status == 404);
-    CHECK(get(*webrtc, "/api/v1/preview/map").body.find("\"mode\":\"webrtc\"") != std::string::npos);
+    CHECK(get(*webrtc, "/api/v2/channels/1/preview.jpg").status == 404);
+    CHECK(get(*webrtc, "/api/v2/cameras/1/preview.jpg").status == 404);
+    CHECK(get(*webrtc, "/api/v2/preview/map").body.find("\"mode\":\"webrtc\"") != std::string::npos);
 }
 
 TEST_CASE("the tile map: channels above cameras, even edges, within 1920x1080")
@@ -444,127 +444,24 @@ TEST_CASE("the status and the metrics show the preview mode and the publish stat
     CHECK(metrics.find("mxl_replay_preview_frames_total 42") != std::string::npos);
 }
 
-TEST_CASE("widgets: the list with CORS for listed origins, the pages with CSP frame-ancestors")
+TEST_CASE("the web UIs and /api/v1 are gone (SPECIFICATION.md §14.11): / is a text line, the rest 404; their settings are ignored")
 {
-    auto engine = engineIn("mxl-replay-widgets", {{"WIDGET_FRAME_ANCESTORS", "'self' https://designer.example"}});
-    auto const list = get(*engine, "/widgets", {}, {{"origin", "https://designer.example"}});
-    CHECK(list.status == 200);
-    CHECK(header(list, "Access-Control-Allow-Origin") == "https://designer.example");
-    CHECK(header(list, "Vary") == "Origin");
-    CHECK(header(get(*engine, "/widgets", {}, {{"origin", "https://evil.example"}}), "Access-Control-Allow-Origin").empty());
-    CHECK(header(get(*engine, "/widgets"), "Access-Control-Allow-Origin").empty());
-    Json widgets;
-    REQUIRE(parseJson(list.body, widgets));
-    REQUIRE(widgets.items.size() == widgetSpecs().size());
-    std::vector<std::string> ids;
-    for (auto const& item : widgets.items)
+    auto engine = engineIn("mxl-replay-no-ui");
+    auto const root = get(*engine, "/");
+    CHECK(root.status == 200);
+    CHECK(root.contentType.rfind("text/plain", 0) == 0);
+    CHECK(root.body == std::string("mxl-replay ") + REPLAY_VERSION + ": API at /api/v2\n");
+    for (auto const* path : {"/index.html", "/operator", "/operator/", "/widgets", "/widget/transport", "/statusz", "/api/v1/status", "/api/v1/events",
+             "/api/v1/clips", "/api/v1/nmos", "/api/v1/channels/1/preview.jpg"})
     {
-        ids.push_back(item.get("id")->text);
-        CHECK(item.get("version")->text == REPLAY_VERSION);
-        CHECK(item.get("params")->get("type")->text == "object");
+        auto const response = get(*engine, path, "channel=1");
+        CHECK_MESSAGE(response.status == 404, path);
+        Json body;
+        REQUIRE(parseJson(response.body, body));
+        CHECK(body.get("error")->get("code")->text == "not_found");
     }
-    CHECK(ids == std::vector<std::string>{"transport", "clip-list", "playlist-editor", "timeline", "multiview"});
-    auto const& transport = widgets.items[0];
-    CHECK(transport.get("min_size")->get("w")->text == "480");
-    CHECK(transport.get("min_size")->get("h")->text == "180");
-    auto const* transportParams = transport.get("params")->get("properties");
-    CHECK(transportParams->get("channel")->get("maximum")->text == "2");
-    // channel, or operator (follows its primary): one of them.
-    CHECK(transport.get("params")->get("required") == nullptr);
-    REQUIRE(transport.get("params")->get("anyOf")->items.size() == 2);
-    CHECK(transport.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
-    CHECK(transport.get("params")->get("anyOf")->items[1].get("required")->items[0].text == "operator");
-    CHECK(transportParams->get("operator")->get("maximum")->text == "1");
-    // The optional sections: clip off, presets on (the look before them).
-    CHECK(transportParams->get("clip")->get("type")->text == "boolean");
-    CHECK_FALSE(transportParams->get("clip")->get("default")->boolean);
-    CHECK(transportParams->get("presets")->get("default")->boolean);
-    auto const& clips = widgets.items[1];
-    CHECK(clips.get("min_size")->get("w")->text == "400");
-    CHECK(clips.get("params")->get("required") == nullptr);
-    auto const& editor = widgets.items[2];
-    CHECK(editor.get("params")->get("properties")->get("playlist")->get("type")->text == "string");
-    CHECK(editor.get("params")->get("required") == nullptr);
-    auto const& timeline = widgets.items[3];
-    CHECK(timeline.get("params")->get("anyOf")->items[0].get("required")->items[0].text == "channel");
-    CHECK(timeline.get("min_size")->get("w")->text == "600");
-    auto const& multiview = widgets.items[4];
-    CHECK(multiview.get("min_size")->get("w")->text == "480");
-    CHECK(multiview.get("params")->get("properties")->get("operator")->get("type")->text == "integer");
-    CHECK(multiview.get("params")->get("required") == nullptr);
-
-    auto const page = get(*engine, "/widget/transport", "channel=2&theme=transparent");
-    CHECK(page.status == 200);
-    CHECK(page.body == "<html>replay</html>");
-    CHECK(header(page, "Content-Security-Policy") == "frame-ancestors 'self' https://designer.example");
-    CHECK(header(page, "X-Frame-Options").empty());
-    // Every listed widget is served, with the same CSP.
-    for (auto const& spec : widgetSpecs())
-    {
-        auto const each = get(*engine, "/widget/" + spec.id, "channel=1");
-        CHECK(each.status == 200);
-        CHECK(header(each, "Content-Security-Policy") == "frame-ancestors 'self' https://designer.example");
-    }
-    CHECK(get(*engine, "/widget/clip-list").status == 200);
-    CHECK(get(*engine, "/widget/clip-list", "channel=1&theme=light").status == 200);
-    CHECK(get(*engine, "/widget/transport", "channel=1&clip=true&presets=false").status == 200);
-    CHECK(get(*engine, "/widget/transport", "channel=1&clip=1&presets=0").status == 200);
-    CHECK(get(*engine, "/widget/transport", "channel=1&clip=yes").status == 400);
-    CHECK(get(*engine, "/widget/transport", "channel=1&presets=2").status == 400);
-    CHECK(get(*engine, "/widget/transport").status == 400);
-    CHECK(get(*engine, "/widget/transport", "channel=3").status == 400);
-    CHECK(get(*engine, "/widget/transport", "channel=x").status == 400);
-    CHECK(get(*engine, "/widget/clip-list", "theme=pink").status == 400);
-    CHECK(get(*engine, "/widget/playlist-editor").status == 200);
-    CHECK(get(*engine, "/widget/playlist-editor", "playlist=playlist-3").status == 200);
-    CHECK(get(*engine, "/widget/playlist-editor", "playlist=a%2Fb").status == 400);
-    CHECK(get(*engine, "/widget/playlist-editor", "playlist=" + std::string(65, 'p')).status == 400);
-    // 1.7.0: the playlist player widget is gone (playlists play from clip-list, as in the shotbox).
-    CHECK(get(*engine, "/widget/playlist-player", "channel=2&playlist=playlist-3").status == 404);
-    CHECK(get(*engine, "/widget/timeline", "channel=2").status == 200);
-    CHECK(get(*engine, "/widget/timeline").status == 400);
-    CHECK(get(*engine, "/widget/timeline", "channel=0").status == 400);
-    // ?operator= instead of ?channel=: that operator's primary.
-    CHECK(get(*engine, "/widget/transport", "operator=1").status == 200);
-    CHECK(get(*engine, "/widget/timeline", "operator=1&theme=dark").status == 200);
-    CHECK(get(*engine, "/widget/clip-list", "operator=1").status == 200);
-    CHECK(get(*engine, "/widget/transport", "operator=2").status == 400);
-    CHECK(get(*engine, "/widget/transport", "operator=x").status == 400);
-    CHECK(get(*engine, "/widget/multiview").status == 200);
-    CHECK(get(*engine, "/widget/multiview", "operator=1").status == 200);
-    CHECK(get(*engine, "/widget/multiview", "operator=0").status == 400);
-    CHECK(get(*engine, "/widget/tally").status == 404);
-    CHECK(get(*engine, "/widget/").status == 404);
-    CHECK(get(*engine, "/widget/transport/x", "channel=1").status == 404);
-    CHECK(findWidget("timeline") != nullptr);
-    CHECK(findWidget("Timeline") == nullptr);
-    // The app itself is not framed by others.
-    CHECK(header(get(*engine, "/"), "Content-Security-Policy").empty());
-
-    CHECK(listedOrigin("'self' https://A.example/", "https://a.example"));
-    CHECK(listedOrigin("*", "http://x.example:8080"));
-    CHECK_FALSE(listedOrigin("'self'", "null"));
-    CHECK(configOf().widgetFrameAncestors == "'self'");
-}
-
-TEST_CASE("the operator screen is served at /operator, with a note when it was not embedded")
-{
-    auto engine = engineIn("mxl-replay-operator-page");
-    HttpRequest request;
-    request.method = "GET";
-    request.path = "/operator";
-    auto const page = handleApi(*engine, request, "<html>replay</html>", "<html>operator</html>");
-    CHECK(page.status == 200);
-    CHECK(page.body == "<html>operator</html>");
-    CHECK(page.contentType.rfind("text/html", 0) == 0);
-    request.path = "/operator/";
-    CHECK(handleApi(*engine, request, "", "<html>operator</html>").body == "<html>operator</html>");
-    request.path = "/operator";
-    auto const missing = handleApi(*engine, request, "<html>replay</html>");
-    CHECK(missing.status == 200);
-    CHECK(missing.body.find("not embedded") != std::string::npos);
-    request.path = "/operator/x";
-    CHECK(handleApi(*engine, request, "", "<html>operator</html>").body != "<html>operator</html>");
+    // A retired setting in a config file or the state file is ignored (not exit 78).
+    CHECK_NOTHROW((void)loadConfig({}, {{"WIDGET_FRAME_ANCESTORS", "'self'"}}, {{"REPLAY_PLAY_ON_FIRST_CLICK", "true"}}));
 }
 
 TEST_CASE("a channel more than two grains late resyncs once, counted and logged at most every 10 s")

@@ -542,6 +542,11 @@ The flow step (1–5) is a module behind one interface:
 
 ## 8. User interface
 
+> **Since 1.8.7-lm.15 (§14):** the replay serves no UI. §8.1–8.4, §8.2a and §8.9 stay as the operator behaviour that
+> the Livemotion stack's replay UI service builds (REP-4); the pages, routes and keys they name were the fork's own UI
+> (`web/`, `operator-ui/`), removed with `/api/v1` (§14.11). §8.5 and §8.7 describe what was removed; §8.6 and §8.8
+> stay, with their paths under `/api/v2` (§14.10).
+
 ### 8.1 Shotbox (main screen — clean and simple)
 
 - A grid of large buttons, one per clip (or playlist), each with thumbnail, name,
@@ -584,7 +589,7 @@ The flow step (1–5) is a module behind one interface:
 - Clip inspector: edit IN/OUT frame-accurately, speed, modes, end action, name,
   colour, tags.
 
-### 8.2a Operator screen (`/operator`)
+### 8.2a Operator screen (`/operator` until 1.8.7-lm.15; now the stack's replay UI service)
 
 Up to 1.8.7-lm.14. From 1.8.7-lm.15 the page is removed (§14.11); the
 behaviour below stays the operator's, built by the Livemotion stack's
@@ -736,7 +741,7 @@ tally; config import/export as one JSON document) — like the siblings.
   (Mackie Control) via Web MIDI: fader for speed, wheel for jog and shuttle. Out of scope: dedicated
   LSM remote panels.
 
-### 8.5 API
+### 8.5 API (removed in 1.8.7-lm.15: §14.8 and §14.10)
 
 Up to 1.8.7-lm.14. From 1.8.7-lm.15 `/api/v1` and its events WebSocket are
 removed: clients use instance sync and the v2 commands of §14.
@@ -882,7 +887,7 @@ here as before.
   `GET /api/v1/preview/map` lists them in `multiview` (`operator`, `path`, `whep`, `hls`,
   `width`, `height`, `fps`; empty in JPEG mode).
 
-### 8.7 Widgets (1.4.0, operator screens)
+### 8.7 Widgets (1.4.0, operator screens; removed in 1.8.7-lm.15 with the web UI, §14.11)
 
 Up to 1.8.7-lm.14; removed in 1.8.7-lm.15 (§14.11).
 
@@ -2031,10 +2036,11 @@ for every client, in the command's batch.
 - An upload's `aux_for` playlist deleted while the file was stored: the
   upload is kept and the answer is 404 `not_found` with its `id` and
   `kind`.
-- **`/api/v1`** stays until its removal (step 7 of the stack's plan) and
-  shares the engine: a scrub, seek, goto-in/out or angle there also makes a
-  `cued` shot `paused`, and a deleted entry a `cued` channel `paused`. Its
-  writes do not cue shots again.
+- **The shotbox click is gone with `/api/v1`**: `cue` and `play` replace it
+  (a client wanting click semantics cues, then plays, pauses and resumes with
+  `transport`); `REPLAY_PLAY_ON_FIRST_CLICK` went with it (ignored where it is
+  still set). A playlist written whole is gone too: entries keep their ids and
+  are changed one at a time; a channel's entry is found by its id only.
 
 ### 14.10 Endpoints that stay
 
@@ -2090,7 +2096,7 @@ for every client, in the command's batch.
   tags stay after them. A clip's `tags` (an array of ids) keeps the ids on
   the list. An entry keeps its `id` unless a playlist not imported, or an
   entry imported before it, has it (then it gets a new one).
-- `GET /api/v1/config/export` stays version 1 (names) until `/api/v1` goes.
+- The export is version 2 only (`/api/v1/config/export` went with `/api/v1`); version 1 documents are still imported.
 - An import replaces the state: a new `epoch`, `rev` 1, and every sync
   connection closed with 4006 once the answer is written (at the latest
   2 s after the new epoch); until then a connection of the epoch before

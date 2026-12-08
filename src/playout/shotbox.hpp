@@ -114,12 +114,9 @@ struct AuxTrack
 struct Shotbox
 {
     ShotState state = ShotState::Idle;
-    bool playOnFirstClick = false;
     std::string clipId;
     EndAction end = EndAction::Freeze;
 
-    // Returns the state after the click.
-    ShotState click();
     ShotState finished();
 };
 

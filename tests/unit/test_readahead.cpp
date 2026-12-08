@@ -172,7 +172,7 @@ TEST_CASE("the next playlist entry's first frames are read before OUT; the frame
         // A clip ending with freeze plays the idle playlist from b: b's IN is read before the clip's OUT.
         auto const c = clipOf(*engine, 20, 29);
         seen.clear();
-        engine->playClip(1, c);
+        (void)engine->cueShot(1, c, {}, {}, true);
         render(1);
         CHECK(seen.startsAt(at(25), false));
         CHECK(seen.startsAt(at(40)));
@@ -180,7 +180,7 @@ TEST_CASE("the next playlist entry's first frames are read before OUT; the frame
     SUBCASE("post-roll: the frames after OUT are read before OUT; off, they are not read at OUT")
     {
         auto const c = clipOf(*engine, 20, 29);
-        engine->playClip(1, c);
+        (void)engine->cueShot(1, c, {}, {}, true);
         render(1);
         CHECK(seen.startsAt(at(29)));
         engine->live(1);
@@ -188,13 +188,13 @@ TEST_CASE("the next playlist entry's first frames are read before OUT; the frame
         clip.postRoll = false;
         REQUIRE(engine->updateClip(clip) == ClipEdit::Ok);
         seen.clear();
-        engine->playClip(1, c);
+        (void)engine->cueShot(1, c, {}, {}, true);
         render(1);
         CHECK_FALSE(seen.startsAt(at(29)));
     }
     SUBCASE("a cued clip (play on a red light) has its first frames read at the cue")
     {
-        CHECK(engine->shotClick(1, b) == ShotState::Cued);
+        CHECK(engine->cueShot(1, b, {}, {}, false).ok());
         render(1);
         CHECK(seen.startsAt(at(40)));
         CHECK(seen.startsAt(at(49), false));

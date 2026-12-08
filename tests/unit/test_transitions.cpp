@@ -42,7 +42,7 @@ HttpResponse request(Engine& engine, std::string method, std::string path, std::
     req.path = std::move(path);
     req.body = std::move(body);
     req.query = std::move(query);
-    return handleApi(engine, req, "");
+    return handleApi(engine, req);
 }
 
 // One camera, 64×32p50, `CH1_MOTION=repeat`: frames 0–29 grey 200 with audio at 0.5, frames 30–59 grey 800 with
@@ -468,14 +468,14 @@ TEST_CASE("an uploaded WAV is an audio item; the aux track plays at its level, d
     auto const a = clipOf(*engine, 10, 20);
     auto const b = clipOf(*engine, 40, 50);
     // The playlist ends on b's freeze: without post-roll.
-    REQUIRE(request(*engine, "PATCH", "/api/v1/clips/" + b, "{\"post_roll\":false}").status == 200);
+    REQUIRE(request(*engine, "PATCH", "/api/v2/clips/" + b, "{\"post_roll\":false}").status == 200);
     // A 2 s WAV at 44.1 kHz, constant 0.4: 48 kHz float after the upload.
     std::vector<float> tone(44100 * 2 * 2, 0.4F);
     auto const wav = writeWav(tone, 2, 44100);
-    auto const uploaded = request(*engine, "POST", "/api/v1/uploads", std::string(wav.begin(), wav.end()), "name=bed");
+    auto const uploaded = request(*engine, "POST", "/api/v2/uploads", std::string(wav.begin(), wav.end()), "name=bed");
     REQUIRE(uploaded.status == 201);
     CHECK(uploaded.body.find("\"kind\":\"audio\"") != std::string::npos);
-    auto const items = request(*engine, "GET", "/api/v1/audio");
+    auto const items = request(*engine, "GET", "/api/v2/state", {}, "c=audio");
     CHECK(items.body.find("\"name\":\"bed\"") != std::string::npos);
     auto const item = engine->audioItems().at(0);
     CHECK(item.samples == doctest::Approx(96000).epsilon(0.01));
@@ -484,14 +484,14 @@ TEST_CASE("an uploaded WAV is an audio item; the aux track plays at its level, d
     auto const body = "{\"name\":\"bed\",\"entries\":[{\"clip_id\":\"" + a + "\",\"own_audio\":false},{\"clip_id\":\"" + b +
                       "\",\"end\":\"freeze\"}],\"aux\":{\"source\":\"" + item.id +
                       "\",\"level_db\":-6,\"duck_db\":-12,\"attack_ms\":20,\"release_ms\":20,\"fade_out_frames\":3}}";
-    auto const created = request(*engine, "POST", "/api/v1/playlists", body);
+    auto const created = request(*engine, "POST", "/api/v2/playlists", body);
     REQUIRE(created.status == 201);
     auto const id = created.body.substr(created.body.find("\"id\":\"") + 6, created.body.find('"', created.body.find("\"id\":\"") + 6) - created.body.find("\"id\":\"") - 6);
-    auto const got = request(*engine, "GET", "/api/v1/playlists/" + id);
+    auto const got = request(*engine, "GET", "/api/v2/state/playlists/" + id);
     CHECK(got.body.find("\"own_audio\":false") != std::string::npos);
     CHECK(got.body.find("\"aux\":{\"source\":\"" + item.id + "\",\"level_db\":-6") != std::string::npos);
-    CHECK(request(*engine, "PUT", "/api/v1/playlists/" + id, "{\"aux\":{\"source\":\"audio-99\"}}").status == 400);
-    CHECK(request(*engine, "PUT", "/api/v1/playlists/" + id, "{\"aux\":{\"level_db\":-6}}").status == 200);
+    CHECK(request(*engine, "PATCH", "/api/v2/playlists/" + id, "{\"aux\":{\"source\":\"audio-99\"}}").status == 404);
+    CHECK(request(*engine, "PATCH", "/api/v2/playlists/" + id, "{\"aux\":{\"level_db\":-6}}").status == 200);
 
     engine->playPlaylist(1, id);
     std::uint64_t out = at(300);
@@ -522,9 +522,9 @@ TEST_CASE("an uploaded WAV is an audio item; the aux track plays at its level, d
     CHECK(engine->statusJson().find("\"own_audio\":true") != std::string::npos);
 
     // Deleting the item removes it from the playlist.
-    CHECK(request(*engine, "DELETE", "/api/v1/audio/" + item.id).status == 200);
+    CHECK(request(*engine, "DELETE", "/api/v2/audio/" + item.id).status == 200);
     CHECK(engine->playlist(id).aux.source.empty());
-    CHECK(request(*engine, "GET", "/api/v1/audio/" + item.id).status == 404);
+    CHECK(request(*engine, "GET", "/api/v2/state/audio/" + item.id).status == 404);
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -557,7 +557,7 @@ TEST_CASE("aux on a looped playlist does not fade at the wrap; a short entry get
     };
     std::vector<float> tone(44100 * 2 * 2, 0.4F);
     auto const wav = writeWav(tone, 2, 44100);
-    REQUIRE(request(*engine, "POST", "/api/v1/uploads", std::string(wav.begin(), wav.end()), "name=bed").status == 201);
+    REQUIRE(request(*engine, "POST", "/api/v2/uploads", std::string(wav.begin(), wav.end()), "name=bed").status == 201);
     auto const bed = engine->audioItems().at(0).id;
 
     // Looped, both entries silent (own audio off), aux at 0 dB with a 3-frame end fade: the bed plays on at 0.4 over
@@ -565,7 +565,7 @@ TEST_CASE("aux on a looped playlist does not fade at the wrap; a short entry get
     {
         auto const body = "{\"name\":\"looped bed\",\"loop\":true,\"entries\":[{\"clip_id\":\"" + a + "\",\"own_audio\":false},{\"clip_id\":\"" + c +
                           "\",\"own_audio\":false,\"end\":\"freeze\"}],\"aux\":{\"source\":\"" + bed + "\",\"fade_out_frames\":3}}";
-        auto const created = request(*engine, "POST", "/api/v1/playlists", body);
+        auto const created = request(*engine, "POST", "/api/v2/playlists", body);
         REQUIRE(created.status == 201);
         auto const left = play(idOf(created.body), 45);
         CHECK(*std::min_element(left.begin() + 3 * 960, left.end()) > 0.39F);
@@ -575,7 +575,7 @@ TEST_CASE("aux on a looped playlist does not fade at the wrap; a short entry get
     {
         auto const body = "{\"name\":\"short\",\"entries\":[{\"clip_id\":\"" + a + "\"},{\"clip_id\":\"" + b +
                           "\",\"transition\":\"mix\",\"transition_frames\":8},{\"clip_id\":\"" + c + "\",\"end\":\"freeze\"}]}";
-        auto const created = request(*engine, "POST", "/api/v1/playlists", body);
+        auto const created = request(*engine, "POST", "/api/v2/playlists", body);
         REQUIRE(created.status == 201);
         // Grains 2–17: from after the fade-in to before the last entry freezes (its fade-out reads the audio after
         // its OUT, here the fixture's other tone).
@@ -595,7 +595,7 @@ TEST_CASE("aux on a looped playlist does not fade at the wrap; a short entry get
     engine = twoToneEngine(dir, true);
     std::vector<float> shorter(44100 * 2, 0.1F);
     auto const wav2 = writeWav(shorter, 2, 44100);
-    REQUIRE(request(*engine, "POST", "/api/v1/uploads", std::string(wav2.begin(), wav2.end()), "name=sting").status == 201);
+    REQUIRE(request(*engine, "POST", "/api/v2/uploads", std::string(wav2.begin(), wav2.end()), "name=sting").status == 201);
     auto const items = engine->audioItems();
     REQUIRE(items.size() == 2);
     CHECK(items[0].id != items[1].id);

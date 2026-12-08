@@ -22,6 +22,7 @@
 #include "record/ring.hpp"
 #include "util/logging.hpp"
 #include "util/uuid.hpp"
+#include "v2_test.hpp"
 
 #include <arpa/inet.h>
 #include <sqlite3.h>
@@ -216,6 +217,37 @@ StoredFrame frameAt(std::uint64_t tai, std::uint8_t value)
     frame.jpeg = {value, static_cast<std::uint8_t>(value + 1)};
     frame.audio = {static_cast<float>(value), 0.5F};
     return frame;
+}
+
+// What the shotbox click of /api/v1 did, with the v2 engine commands (SPECIFICATION.md §14.8: cue and play replace a
+// click): a clip or playlist the channel does not have (or ended) is cued; a cued or paused one plays where it stands; a
+// playing one pauses. The shot after it.
+ShotState click(Engine& engine, int channel, std::string const& id)
+{
+    engine.commitSync();
+    auto const state = replay::test::channel(engine, channel);
+    auto const shot = replay::test::text(state, "shot");
+    bool const same = replay::test::text(state, "shot_id") == id;
+    if (!same || shot == "idle" || shot == "ended")
+    {
+        bool const isClip = !engine.clip(id).id.empty();
+        (void)engine.cueShot(channel, isClip ? id : std::string{}, isClip ? std::string{} : id, {}, false);
+    }
+    else if (shot == "cued" || shot == "paused")
+    {
+        engine.play(channel);
+    }
+    else
+    {
+        engine.pause(channel);
+    }
+    auto const after = replay::test::text(replay::test::channel(engine, channel), "shot");
+    return after == "cued" ? ShotState::Cued : after == "playing" ? ShotState::Playing : after == "paused" ? ShotState::Paused : after == "ended" ? ShotState::Ended : ShotState::Idle;
+}
+
+void playClip(Engine& engine, int channel, std::string const& id)
+{
+    (void)engine.cueShot(channel, id, {}, {}, true);
 }
 } // namespace
 
@@ -534,15 +566,9 @@ TEST_CASE("disk ring reads while it writes and deletes segments")
     std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("shotbox cues then plays and a playlist advances")
+TEST_CASE("shotbox ends on its end action and a playlist advances")
 {
     Shotbox box;
-    CHECK(box.click() == ShotState::Cued);
-    CHECK(box.click() == ShotState::Playing);
-    CHECK(box.click() == ShotState::Paused);
-    box.playOnFirstClick = true;
-    box.state = ShotState::Idle;
-    CHECK(box.click() == ShotState::Playing);
     box.end = EndAction::Loop;
     CHECK(box.finished() == ShotState::Playing);
     box.end = EndAction::Freeze;
@@ -923,8 +949,8 @@ TEST_CASE("engine records two angles, plays at half speed and creates a clip")
     CHECK(error.empty());
     CHECK_FALSE(id.empty());
     CHECK(engine.clips().size() == 2);
-    engine.shotClick(1, id);
-    CHECK(engine.shotClick(1, id) == ShotState::Playing);
+    click(engine, 1, id);
+    CHECK(click(engine, 1, id) == ShotState::Playing);
     auto const played = engine.render(1, 0);
     CHECK(played.camera == 1);
     Frame10 still;
@@ -937,7 +963,7 @@ TEST_CASE("engine records two angles, plays at half speed and creates a clip")
     auto const exported = engine.exportClip(id, error);
     CHECK(std::filesystem::exists(exported + "/audio.wav"));
     HttpServer server;
-    server.start(0, [&](HttpRequest const& request) { return handleApi(engine, request, "<html>replay</html>"); });
+    server.start(0, [&](HttpRequest const& request) { return handleApi(engine, request); });
     CHECK(server.port() > 0);
     server.stop();
     std::filesystem::remove_all(dir);
@@ -960,17 +986,17 @@ TEST_CASE("engine answers livez while the buffer is indexed and removes unused c
     HttpRequest request;
     request.method = "GET";
     request.path = "/livez";
-    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request).status == 200);
     request.path = "/readyz";
-    CHECK(handleApi(engine, request, "").status == 503);
-    request.path = "/api/v1/status";
-    CHECK(handleApi(engine, request, "").status == 503);
+    CHECK(handleApi(engine, request).status == 503);
+    request.path = "/api/v2/state";
+    CHECK(handleApi(engine, request).status == 503);
     engine.openBuffer();
     CHECK(engine.bufferReady());
     request.path = "/readyz";
-    CHECK(handleApi(engine, request, "").status == 200);
+    CHECK(handleApi(engine, request).status == 200);
     request.path = "/metrics";
-    CHECK(handleApi(engine, request, "").body.find("mxl_replay_storage_write_failed_total{camera=\"1\"} 0") != std::string::npos);
+    CHECK(handleApi(engine, request).body.find("mxl_replay_storage_write_failed_total{camera=\"1\"} 0") != std::string::npos);
     std::filesystem::remove_all(dir);
 }
 
@@ -1026,7 +1052,7 @@ TEST_CASE("engine plays camera audio and an upload made after recording")
         }
     }
     CHECK(clip.camera == kLibraryCamera);
-    engine.playClip(1, id);
+    playClip(engine, 1, id);
     engine.pause(1);
     engine.setPosition(1, clip.inNs);
     auto const played = engine.render(1, base + 10 * period);
@@ -1125,13 +1151,13 @@ TEST_CASE("pause, a clip's end and black fade the audio out to silence, play and
     fadesIn();
     CHECK(steady(next(), 0.5F));
     // A clip that ends on Freeze.
-    engine.playClip(1, id);
+    playClip(engine, 1, id);
     fadesOut(untilFadeOut());
     // A clip that ends on Black.
     auto clip = engine.clip(id);
     clip.end = EndAction::Black;
     REQUIRE(engine.updateClip(clip) == ClipEdit::Ok);
-    engine.playClip(1, id);
+    playClip(engine, 1, id);
     fadesIn();
     fadesOut(untilFadeOut());
     // Back to live fades in, then live is the source again.
@@ -1433,7 +1459,7 @@ HttpResponse call(Engine& engine, std::string method, std::string path, std::str
     request.path = std::move(path);
     request.body = std::move(body);
     request.query = std::move(query);
-    return handleApi(engine, request, "");
+    return handleApi(engine, request);
 }
 
 std::string idOf(std::string const& body)
@@ -1473,28 +1499,29 @@ TEST_CASE("api checks request bodies instead of failing on them")
 {
     auto const dir = freshDir("mxl-replay-api-checks");
     auto engine = recordedEngine(dir, 4);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/speed", "{}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/speed", "{\"speed\":\"fast\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/speed", "{\"speed\":3}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/speed", "{\"speed\":\"0.5\"}").status == 200);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/speed", "{\"speed\":0.5").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/2/transport", "{\"command\":\"play\"}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"rewind\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/marks", "{\"which\":\"middle\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/position", "{\"frames\":\"x\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/position", "{}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/angle", "{\"camera\":2}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/mode", "{\"motion\":\"warp\",\"audio\":\"stretch\"}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{\"speed\":\"fast\"}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{\"speed\":3}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{\"speed\":\"0.5\"}").status == 400); // strict types (v2)
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{\"speed\":0.5}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/speed", "{\"speed\":0.5").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/2/transport", "{\"command\":\"play\"}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"rewind\"}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/marks", "{\"which\":\"middle\"}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/position", "{\"frames\":\"x\"}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/position", "{}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/angle", "{\"camera\":2}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/mode", "{\"motion\":\"warp\",\"audio\":\"stretch\"}").status == 400);
     CHECK(engine->config().channelList[0].audio == AudioMode::Mute);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/mode", "{\"audio\":\"stretch\",\"timecode\":\"output\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/mode", "{\"audio\":\"stretch\",\"timecode\":\"output\"}").status == 200);
     CHECK(engine->config().channelList[0].audio == AudioMode::Stretch);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/lock", "{}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/control", "{\"channel\":1,\"action\":\"jump\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/control", "{\"channel\":\"one\",\"action\":\"play\"}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/clips", "{\"channel\":1}").status == 400); // no marks yet
-    CHECK(call(*engine, "POST", "/api/v1/shotbox/nothing", "{}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/uploads", "").status == 400);
-    CHECK(call(*engine, "GET", "/api/v1/cameras/2/preview.jpg").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/lock", "{}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/clips", "{\"channel\":1}").status == 409); // no marks yet
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"clip_id\":\"nothing\"}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/uploads", "").status == 400);
+    CHECK(call(*engine, "GET", "/api/v2/cameras/2/preview.jpg").status == 404);
+    // /api/v1 is gone (SPECIFICATION.md §14.11).
+    CHECK(call(*engine, "POST", "/api/v1/control", "{\"channel\":1,\"action\":\"play\"}").status == 404);
 
     // A handler that throws answers 500 and the server keeps running.
     HttpServer server;
@@ -1514,6 +1541,7 @@ TEST_CASE("api checks request bodies instead of failing on them")
 
 TEST_CASE("api edits clips and playlists and serves previews")
 {
+    using namespace replay::test;
     auto const dir = freshDir("mxl-replay-api-edit");
     auto engine = recordedEngine(dir, 12);
     engine->setPosition(1, frameTime(2));
@@ -1522,22 +1550,24 @@ TEST_CASE("api edits clips and playlists and serves previews")
     engine->markOut(1);
     // Set while paused: the clip keeps the speed that was set, not the one the ramp reached.
     engine->setSpeed(1, 0.5);
-    auto const created = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"say \"hi\"\tnow","colour":"#123456","tags":"goal"})");
+    auto const goal = engine->tags().front();
+    REQUIRE(goal.name == "Goal");
+    auto const created = call(*engine, "POST", "/api/v2/clips",
+        "{\"channel\":1,\"name\":\"say \\\"hi\\\"\\tnow\",\"colour\":\"#123456\",\"tag_ids\":[\"" + goal.id + "\"],\"keep_marks\":true}");
     REQUIRE(created.status == 201);
-    auto const id = idOf(created.body);
+    auto const id = member(created);
     auto clip = engine->clip(id);
     CHECK(clip.name == "say \"hi\"\tnow");
     CHECK(clip.colour == "#123456");
-    // Tags are ids (1.8.7-lm.15): "goal" found the default list's "Goal".
-    CHECK(engine->tagNames(clip.tags) == "Goal");
+    CHECK(tagNames(*engine, clip.tags) == "Goal");
     CHECK(clip.speed == doctest::Approx(0.5));
     CHECK(engine->statusJson().find("\"target_speed\":0.5") != std::string::npos);
-    auto const list = call(*engine, "GET", "/api/v1/clips").body;
+    auto const list = call(*engine, "GET", "/api/v2/state", {}, "c=clips").body;
     CHECK(list.find(R"(say \"hi\"\u0009now)") != std::string::npos);
     CHECK(list.find("\"in_tc\":\"") != std::string::npos);
 
     // IN lands on the nearest recorded frame; the other fields change as given.
-    auto const patched = call(*engine, "PATCH", "/api/v1/clips/" + id,
+    auto const patched = call(*engine, "PATCH", "/api/v2/clips/" + id,
         "{\"name\":\"goal\",\"in_ns\":" + std::to_string(frameTime(3) + 4000000) + ",\"speed\":0.5,\"end\":\"loop\",\"motion\":\"blend\"}");
     CHECK(patched.status == 200);
     clip = engine->clip(id);
@@ -1547,36 +1577,35 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(clip.speed == doctest::Approx(0.5));
     CHECK(clip.end == EndAction::Loop);
     CHECK(clip.motion == "blend");
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"end\":\"sideways\"}").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"end\":\"sideways\"}").status == 400);
     // The camera: one of the inputs (this engine has one).
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"camera\":1}").status == 200);
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"camera\":2}").status == 400);
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"camera\":0}").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"camera\":1}").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"camera\":2}").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"camera\":0}").status == 400);
     CHECK(engine->clip(id).camera == 1);
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"out_ns\":" + std::to_string(frameTime(1)) + "}").status == 400);
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/clip-999", "{\"name\":\"x\"}").status == 404);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"out_ns\":" + std::to_string(frameTime(1)) + "}").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/clip-999", "{\"name\":\"x\"}").status == 404);
 
     // Previews: the channel output, the camera's newest frame, the clip's IN frame.
     (void)engine->render(1, frameTime(12));
-    auto const preview = call(*engine, "GET", "/api/v1/channels/1/preview.jpg");
+    auto const preview = call(*engine, "GET", "/api/v2/channels/1/preview.jpg");
     CHECK(preview.status == 200);
     CHECK(preview.contentType == "image/jpeg");
     CHECK(preview.body.rfind("\xff\xd8", 0) == 0);
-    CHECK(call(*engine, "GET", "/api/v1/cameras/1/preview.jpg").body.rfind("\xff\xd8", 0) == 0);
-    auto const thumbnail = call(*engine, "GET", "/api/v1/clips/" + id + "/thumbnail.jpg");
+    CHECK(call(*engine, "GET", "/api/v2/cameras/1/preview.jpg").body.rfind("\xff\xd8", 0) == 0);
+    auto const thumbnail = call(*engine, "GET", "/api/v2/clips/" + id + "/thumbnail.jpg");
     CHECK(thumbnail.status == 200);
     CHECK(thumbnail.cacheControl == "max-age=3600");
 
-    // Playlists: clips as an array, the entries, a replacement, delete.
-    auto const playlist = call(*engine, "POST", "/api/v1/playlists", "{\"name\":\"best\",\"clips\":[\"" + id + "\"]}");
+    // Playlists: entries, a rename and an entry edit, delete.
+    auto const playlist = call(*engine, "POST", "/api/v2/playlists", "{\"name\":\"best\",\"entries\":[{\"clip_id\":\"" + id + "\"}]}");
     REQUIRE(playlist.status == 201);
-    auto const pid = idOf(playlist.body);
-    CHECK(call(*engine, "GET", "/api/v1/playlists/" + pid).body.find("\"clip_id\":\"" + id + "\"") != std::string::npos);
-    CHECK(call(*engine, "GET", "/api/v1/playlists").body.find("\"entries\":1") != std::string::npos);
-    CHECK(call(*engine, "POST", "/api/v1/playlists", "{\"clips\":[\"clip-999\"]}").status == 400);
-    auto const replaced = call(*engine, "PUT", "/api/v1/playlists/" + pid,
-        "{\"name\":\"better\",\"entries\":[{\"clip_id\":\"" + id + "\",\"speed\":0.25,\"end\":\"freeze\",\"auto_advance\":false}]}");
-    CHECK(replaced.status == 200);
+    auto const pid = member(playlist);
+    CHECK(call(*engine, "GET", "/api/v2/state/playlists/" + pid).body.find("\"clip_id\":\"" + id + "\"") != std::string::npos);
+    CHECK(call(*engine, "POST", "/api/v2/playlists", "{\"entries\":[{\"clip_id\":\"clip-999\"}]}").status == 404);
+    auto const first = engine->playlist(pid).entries.at(0).id;
+    REQUIRE(call(*engine, "PATCH", "/api/v2/playlists/" + pid, "{\"name\":\"better\"}").status == 200);
+    REQUIRE(call(*engine, "PATCH", "/api/v2/playlists/" + pid + "/entries/" + first, "{\"speed\":0.25,\"end\":\"freeze\",\"auto_advance\":false}").status == 200);
     auto const stored = engine->playlist(pid);
     CHECK(stored.name == "better");
     REQUIRE(stored.entries.size() == 1);
@@ -1584,114 +1613,102 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(stored.entries[0].end == EndAction::Freeze);
     CHECK_FALSE(stored.entries[0].autoAdvance);
     // Cue puts the channel on the playlist's first clip, paused; play plays it.
-    auto const cued = call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1}");
+    auto const cued = call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + pid + "\"}");
     CHECK(cued.status == 200);
-    CHECK(cued.body.find("\"shot\":\"cued\"") != std::string::npos);
-    CHECK(cued.body.find("\"playlist\":\"" + pid + "\"") != std::string::npos);
-    CHECK(cued.body.find("\"playing\":false") != std::string::npos);
-    CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":9}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/playlists/playlist-999/cue", "{\"channel\":1}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/play", "{\"channel\":1}").status == 200);
-    CHECK(call(*engine, "GET", "/api/v1/status").body.find("\"shot\":\"playing\"") != std::string::npos);
-    // `index` cues (or plays) from that entry; one outside the playlist is refused.
-    REQUIRE(call(*engine, "PUT", "/api/v1/playlists/" + pid, "{\"clips\":[\"" + id + "\",\"" + id + "\"]}").status == 200);
-    auto const second = call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1,\"index\":1}");
-    CHECK(second.status == 200);
-    CHECK(second.body.find("\"playlist_index\":1") != std::string::npos);
-    CHECK(second.body.find("\"shot\":\"cued\"") != std::string::npos);
-    CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1,\"index\":2}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1,\"index\":-1}").status == 400);
+    CHECK(member(cued, "shot") == "cued");
+    CHECK(text(channel(*engine, 1), "playlist") == pid);
+    CHECK(text(channel(*engine, 1), "playing") == "false");
+    CHECK(call(*engine, "POST", "/api/v2/channels/9/cue", "{\"playlist_id\":\"" + pid + "\"}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"playlist-999\"}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/play", "{\"playlist_id\":\"" + pid + "\"}").status == 200);
+    CHECK(text(channel(*engine, 1), "shot") == "playing");
+    // An entry: cues (or plays) from that entry; one not in the playlist is 404.
+    auto const second = member(call(*engine, "POST", "/api/v2/playlists/" + pid + "/entries", "{\"clip_id\":\"" + id + "\"}"));
+    auto const atSecond = call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + pid + "\",\"entry_id\":\"" + second + "\"}");
+    CHECK(atSecond.status == 200);
+    CHECK(text(channel(*engine, 1), "entry") == second);
+    CHECK(member(atSecond, "shot") == "cued");
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + pid + "\",\"entry_id\":\"e-999\"}").status == 404);
     // Uncue: the channel lets go of the playlist and its clip and stays where it is, paused; its IN and OUT go too.
-    auto const field = [](std::string const& body, std::string const& key) {
-        auto const at = body.find("\"" + key + "\":") + key.size() + 3;
-        return body.substr(at, body.find_first_of(",}", at) - at);
-    };
-    auto const position = field(engine->statusJson(), "position_ns");
-    auto const uncued = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"uncue\"}");
+    auto const position = motionRow(*engine, 1).items[1].text;
+    auto const uncued = call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"uncue\"}");
     CHECK(uncued.status == 200);
-    CHECK(uncued.body.find("\"playlist\":\"\"") != std::string::npos);
-    CHECK(uncued.body.find("\"shot\":\"paused\"") != std::string::npos);
-    CHECK(field(uncued.body, "position_ns") == position);
-    CHECK(field(uncued.body, "has_in") == "false");
-    CHECK(field(uncued.body, "has_out") == "false");
-    CHECK(field(uncued.body, "clip") == "\"\"");
+    auto state = channel(*engine, 1);
+    CHECK(text(state, "playlist").empty());
+    CHECK(text(state, "shot") == "paused");
+    CHECK(motionRow(*engine, 1).items[1].text == position);
+    CHECK(text(state, "has_in") == "false");
+    CHECK(text(state, "has_out") == "false");
+    CHECK(text(state, "clip").empty());
     // Live uncues a cued clip too, IN and OUT included; IN marked in the buffer without a clip stays on live.
-    REQUIRE(call(*engine, "POST", "/api/v1/playlists/" + pid + "/cue", "{\"channel\":1}").status == 200);
-    CHECK(field(engine->statusJson(), "has_in") == "true");
-    auto const live = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"live\"}");
-    CHECK(field(live.body, "has_in") == "false");
-    CHECK(field(live.body, "has_out") == "false");
-    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"pause\"}").status == 200);
-    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/marks", "{\"which\":\"in\"}").status == 200);
-    auto const liveAgain = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"live\"}");
-    CHECK(field(liveAgain.body, "has_in") == "true");
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + pid + "\"}").status == 200);
+    CHECK(text(channel(*engine, 1), "has_in") == "true");
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"live\"}").status == 200);
+    CHECK(text(channel(*engine, 1), "has_in") == "false");
+    CHECK(text(channel(*engine, 1), "has_out") == "false");
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"pause\"}").status == 200);
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/marks", "{\"which\":\"in\"}").status == 200);
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"live\"}").status == 200);
+    CHECK(text(channel(*engine, 1), "has_in") == "true");
     // A copy: the same fields under a new id, "(copy)" or the given name; it outlives the original.
-    auto const copy = call(*engine, "POST", "/api/v1/clips/" + id + "/copy", "{}");
+    auto const copy = call(*engine, "POST", "/api/v2/clips/" + id + "/copy", "{}");
     REQUIRE(copy.status == 201);
-    auto const copyId = idOf(copy.body);
+    auto const copyId = member(copy);
     CHECK(copyId != id);
     CHECK(engine->clip(copyId).name == engine->clip(id).name + " (copy)");
     CHECK(engine->clip(copyId).inNs == engine->clip(id).inNs);
     CHECK(engine->clip(copyId).speed == doctest::Approx(engine->clip(id).speed));
-    auto const named = call(*engine, "POST", "/api/v1/clips/" + id + "/copy", "{\"name\":\"second\"}");
-    CHECK(engine->clip(idOf(named.body)).name == "second");
-    CHECK(call(*engine, "POST", "/api/v1/clips/clip-999/copy", "{}").status == 404);
-    CHECK(call(*engine, "DELETE", "/api/v1/clips/" + idOf(named.body)).status == 200);
-    // The tag list: a default until one is stored; GET has every tag of the list or a clip, most used first; POST
-    // adds one; PUT replaces the list (checked); a rename reaches the clips; the config export carries the list.
-    CHECK(call(*engine, "GET", "/api/v1/tags").body.find("{\"name\":\"Goal\",") != std::string::npos);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"tags\":[\" Goal \",\"Save\"]}").status == 200);
-    CHECK(engine->tagList() == std::vector<std::string>{"Goal", "Save"});
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"tags\":[\"Goal\",\"goal\"]}").status == 400);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"tags\":[\"a,b\"]}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/tags", "{\"name\":\"Penalty\"}").status == 200);
-    CHECK(call(*engine, "POST", "/api/v1/tags", "{\"name\":\"penalty\"}").status == 200);
-    CHECK(call(*engine, "POST", "/api/v1/tags", "{\"name\":\" \"}").status == 400);
-    CHECK(engine->tagList() == std::vector<std::string>{"Goal", "Save", "Penalty"});
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"tags\":\"goal, Home\"}").status == 200);
-    auto const used = call(*engine, "GET", "/api/v1/tags").body;
-    CHECK(used.rfind("{\"tags\":[{\"name\":\"Goal\",\"clips\":", 0) == 0); // the most used first
-    // Made on the list by the clip edit (1.8.7-lm.15: every tag a clip has is on the list).
-    CHECK(used.find("{\"name\":\"Home\",\"clips\":1,\"colour\":\"\"}") != std::string::npos);
-    CHECK(used.find("{\"name\":\"Penalty\",\"clips\":0,\"colour\":\"\"}") != std::string::npos);
-    // A tag's colour (1.8.7-lm.14): #rrggbb, kept lower-case and by any case of the name; anything else 400.
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"goal\",\"colour\":\"#E5484D\"}}").status == 200);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Save\",\"colour\":\"red\"}}").status == 400);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Save\"}}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/tags", "{\"name\":\"Card\",\"colour\":\"#ffb020\"}").status == 200);
-    auto const coloured = call(*engine, "GET", "/api/v1/tags").body;
-    CHECK_MESSAGE(coloured.find("\"name\":\"Goal\",\"clips\":2,\"colour\":\"#e5484d\"") != std::string::npos, coloured);
-    CHECK(coloured.find("\"name\":\"Card\",\"clips\":0,\"colour\":\"#ffb020\"") != std::string::npos);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"colour\":{\"name\":\"Card\",\"colour\":\"\"}}").status == 200);
-    CHECK(call(*engine, "GET", "/api/v1/tags").body.find("\"name\":\"Card\",\"clips\":0,\"colour\":\"\"") != std::string::npos);
-    auto const renamed = call(*engine, "PUT", "/api/v1/tags", "{\"rename\":{\"from\":\"Goal\",\"to\":\"Tor\"}}");
+    auto const named = call(*engine, "POST", "/api/v2/clips/" + id + "/copy", "{\"name\":\"second\"}");
+    CHECK(engine->clip(member(named)).name == "second");
+    CHECK(call(*engine, "POST", "/api/v2/clips/clip-999/copy", "{}").status == 404);
+    CHECK(call(*engine, "DELETE", "/api/v2/clips/" + member(named)).status == 200);
+    // The tag list: the default list; a new tag at its end (any case of a name that is there: 409, a blank one 400);
+    // a clip's tags by name (found, or made); the order; colours (#rrggbb, lower-case); a rename reaches every clip; the
+    // config export carries the list with ids.
+    CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=tags").body.find("\"name\":\"Goal\"") != std::string::npos);
+    auto const penalty = member(call(*engine, "POST", "/api/v2/tags", "{\"name\":\"Penalty\"}"));
+    CHECK(!penalty.empty());
+    CHECK(call(*engine, "POST", "/api/v2/tags", "{\"name\":\"penalty\"}").status == 409);
+    CHECK(call(*engine, "POST", "/api/v2/tags", "{\"name\":\" \"}").status == 400);
+    CHECK(engine->tags().back().name == "Penalty");
+    REQUIRE(call(*engine, "POST", "/api/v2/clips/" + id + "/tags", "{\"name\":\"goal\"}").status == 200);
+    auto const home = member(call(*engine, "POST", "/api/v2/clips/" + id + "/tags", "{\"name\":\"Home\"}"));
+    CHECK(tagNames(*engine, engine->clip(id).tags) == "Goal, Home");
+    CHECK(call(*engine, "PATCH", "/api/v2/tags/" + goal.id, "{\"colour\":\"#E5484D\"}").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/tags/" + penalty, "{\"colour\":\"red\"}").status == 400);
+    auto const card = member(call(*engine, "POST", "/api/v2/tags", "{\"name\":\"Booking\",\"colour\":\"#ffb020\"}"));
+    auto const tagState = call(*engine, "GET", "/api/v2/state", {}, "c=tags").body;
+    CHECK(tagState.find("\"name\":\"Goal\",\"colour\":\"#e5484d\"") != std::string::npos);
+    CHECK(tagState.find("\"name\":\"Booking\",\"colour\":\"#ffb020\"") != std::string::npos);
+    CHECK(call(*engine, "PATCH", "/api/v2/tags/" + card, "{\"colour\":\"\"}").status == 200);
+    CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=tags").body.find("\"name\":\"Booking\",\"colour\":\"\"") != std::string::npos);
+    auto const renamed = call(*engine, "PATCH", "/api/v2/tags/" + goal.id, "{\"name\":\"Tor\"}");
     CHECK(renamed.status == 200);
-    // Every clip tagged "goal" (any case), this one and an earlier one of this test.
-    CHECK_MESSAGE(renamed.body.find("\"renamed\":2}") != std::string::npos, renamed.body);
-    CHECK(engine->tagNames(engine->clip(id).tags) == "Tor, Home");
-    CHECK(engine->tagList() == std::vector<std::string>{"Tor", "Save", "Penalty", "Home", "Card"});
+    CHECK(member(renamed) == goal.id);
+    CHECK(tagNames(*engine, engine->clip(id).tags) == "Tor, Home");
     // The colour went with the name.
-    CHECK(call(*engine, "GET", "/api/v1/tags").body.find("\"name\":\"Tor\",\"clips\":2,\"colour\":\"#e5484d\"") != std::string::npos);
-    CHECK(call(*engine, "PUT", "/api/v1/tags", "{\"rename\":{\"from\":\"Nope\",\"to\":\"X\"}}").status == 400);
-    CHECK(engine->exportConfigJson().find("\"tags\":[\"Tor\",\"Save\",\"Penalty\",\"Home\",\"Card\"],\"tag_colours\":{\"tor\":\"#e5484d\"}") != std::string::npos);
-    CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 200);
-    CHECK(call(*engine, "DELETE", "/api/v1/playlists/" + pid).status == 404);
+    CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=tags").body.find("\"name\":\"Tor\",\"colour\":\"#e5484d\"") != std::string::npos);
+    CHECK(call(*engine, "PATCH", "/api/v2/tags/tag-999", "{\"name\":\"X\"}").status == 404);
+    CHECK(engine->exportConfigJson().find("{\"id\":\"" + goal.id + "\",\"name\":\"Tor\",\"colour\":\"#e5484d\"}") != std::string::npos);
+    (void)home;
+    CHECK(call(*engine, "DELETE", "/api/v2/playlists/" + pid).status == 200);
+    CHECK(call(*engine, "DELETE", "/api/v2/playlists/" + pid).status == 404);
 
     // An upload takes its name from the query.
     Frame10 still;
     still.allocate(64, 32);
     still.fill(700, 512, 512);
     auto const jpeg = encodeJpeg422(still, 90);
-    auto const uploaded = call(*engine, "POST", "/api/v1/uploads", std::string(jpeg.begin(), jpeg.end()), "name=My%20still");
+    auto const uploaded = call(*engine, "POST", "/api/v2/uploads", std::string(jpeg.begin(), jpeg.end()), "name=My%20still");
     REQUIRE(uploaded.status == 201);
-    CHECK(engine->clip(idOf(uploaded.body)).name == "My still");
+    CHECK(engine->clip(member(uploaded)).name == "My still");
     // Live after an upload follows a camera again.
-    engine->playClip(1, idOf(uploaded.body));
+    playClip(*engine, 1, member(uploaded));
     CHECK(engine->render(1, frameTime(13)).camera == kLibraryCamera);
     engine->live(1);
     CHECK(engine->render(1, frameTime(14)).camera == 1);
-    CHECK(call(*engine, "DELETE", "/api/v1/clips/" + id).status == 200);
-    CHECK(call(*engine, "DELETE", "/api/v1/clips/" + id).status == 404);
+    CHECK(call(*engine, "DELETE", "/api/v2/clips/" + id).status == 200);
+    CHECK(call(*engine, "DELETE", "/api/v2/clips/" + id).status == 404);
 
     auto const status = engine->statusJson();
     CHECK(status.find("\"newest_ns\":" + std::to_string(frameTime(11))) != std::string::npos);
@@ -1716,7 +1733,7 @@ TEST_CASE("playlist entries bring their speed, end action and auto-advance; a pa
     auto const first = clipFrom(0, 4);
     auto const second = clipFrom(10, 14);
     // The last entry freezes at its end, without post-roll.
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + second, "{\"post_roll\":false}").status == 200);
+    REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + second, "{\"post_roll\":false}").status == 200);
     auto const id = engine->createPlaylist("two", {PlaylistEntry{first, 0.5, EndAction::Next, false}, PlaylistEntry{second, 1.0, EndAction::Freeze, true}});
     engine->playPlaylist(1, id);
     CHECK(engine->render(1, 0).speed == doctest::Approx(0.5));
@@ -1740,18 +1757,18 @@ TEST_CASE("playlist entries bring their speed, end action and auto-advance; a pa
     CHECK(status.find("\"playing\":false") != std::string::npos);
 
     // Shotbox: cue, play, pause, and the next click resumes where it paused.
-    CHECK(engine->shotClick(1, first) == ShotState::Cued);
+    CHECK(click(*engine, 1, first) == ShotState::Cued);
     CHECK(engine->render(1, 0).positionNs == frameTime(0));
-    CHECK(engine->shotClick(1, first) == ShotState::Playing);
+    CHECK(click(*engine, 1, first) == ShotState::Playing);
     (void)engine->render(1, 0);
     (void)engine->render(1, 0);
-    CHECK(engine->shotClick(1, first) == ShotState::Paused);
+    CHECK(click(*engine, 1, first) == ShotState::Paused);
     auto const paused = engine->render(1, 0).positionNs;
     CHECK(paused > frameTime(0));
-    CHECK(engine->shotClick(1, first) == ShotState::Playing);
+    CHECK(click(*engine, 1, first) == ShotState::Playing);
     CHECK(engine->render(1, 0).positionNs > paused);
     // A playlist is a shotbox button too.
-    CHECK(engine->shotClick(1, id) == ShotState::Cued);
+    CHECK(click(*engine, 1, id) == ShotState::Cued);
     CHECK(engine->statusJson().find("\"playlist\":\"" + id + "\"") != std::string::npos);
     engine.reset();
     std::filesystem::remove_all(dir);
@@ -1769,7 +1786,7 @@ TEST_CASE("clip edits stay on recorded frames, under the protection cap and forw
     std::string error;
     auto const id = engine->createClip(1, "edit", false, false, error);
     REQUIRE(error.empty());
-    auto const path = "/api/v1/clips/" + id;
+    auto const path = "/api/v2/clips/" + id;
     // IN lands on frame 7, after the unchanged OUT.
     CHECK(call(*engine, "PATCH", path, "{\"in_ns\":" + std::to_string(frameTime(6) + 11000000) + "}").status == 400);
     CHECK(call(*engine, "PATCH", path, "{\"in_ns\":0}").status == 400);
@@ -1783,10 +1800,10 @@ TEST_CASE("clip edits stay on recorded frames, under the protection cap and forw
     CHECK(call(*engine, "PATCH", path, "{\"out_ns\":" + std::to_string(frameTime(9)) + ",\"force\":true}").status == 200);
     CHECK(engine->clip(id).outNs == frameTime(9));
     CHECK(call(*engine, "PATCH", path, "{\"in_ns\":" + std::to_string(frameTime(4)) + "}").status == 200);
-    CHECK(call(*engine, "POST", "/api/v1/playlists", "{\"entries\":[{\"clip_id\":\"" + id + "\",\"speed\":0}]}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/playlists", "{\"entries\":[{\"clip_id\":\"" + id + "\",\"speed\":0}]}").status == 400);
     // A thumbnail needs the IN frame: an imported clip far outside the buffer has none.
     REQUIRE(engine->importConfigJson("{\"clips\":[{\"id\":\"far\",\"name\":\"far\",\"camera\":1,\"in_ns\":5,\"out_ns\":9}]}").ok);
-    CHECK(call(*engine, "GET", "/api/v1/clips/far/thumbnail.jpg").status == 404);
+    CHECK(call(*engine, "GET", "/api/v2/clips/far/thumbnail.jpg").status == 404);
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -1838,16 +1855,13 @@ TEST_CASE("a playlist keeps deleted clips as skipped entries and a playing chann
     auto const id = engine->createPlaylist("p", {PlaylistEntry{first, 1, EndAction::Next, true}, PlaylistEntry{second, 1, EndAction::Next, true},
                                                     PlaylistEntry{gone, 1, EndAction::Next, true}});
     CHECK(engine->deleteClip(gone));
-    auto const entries = [&](std::vector<std::string> const& ids) {
-        std::string out;
-        for (auto const& clip : ids)
-        {
-            out += (out.empty() ? "" : ",") + std::string("{\"clip_id\":\"") + clip + "\"}";
-        }
-        return "{\"name\":\"renamed\",\"entries\":[" + out + "]}";
-    };
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + id, entries({first, second, gone})).status == 200);
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + id, entries({first, "clip-999"})).status == 400);
+    // The entry of the deleted clip stays (skipped when it comes); the playlist can still be renamed and edited; an
+    // entry of a clip that does not exist is refused.
+    auto const list = engine->playlist(id);
+    REQUIRE(list.entries.size() == 3);
+    CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + id, "{\"name\":\"renamed\"}").status == 200);
+    CHECK(engine->playlist(id).entries.size() == 3);
+    CHECK(call(*engine, "POST", "/api/v2/playlists/" + id + "/entries", "{\"clip_id\":\"clip-999\"}").status == 404);
     // Play into the second entry (before its OUT: it is the last and post-rolls there), then move it to the front: the
     // channel stays on it.
     engine->playPlaylist(1, id);
@@ -1856,7 +1870,7 @@ TEST_CASE("a playlist keeps deleted clips as skipped entries and a playing chann
         (void)engine->render(1, 0);
     }
     REQUIRE(engine->statusJson().find("\"playlist_index\":1") != std::string::npos);
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + id, entries({second, first})).status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/playlists/" + id + "/entries/" + list.entries[1].id + "/move", "{\"after\":null}").status == 200);
     CHECK(engine->statusJson().find("\"playlist_index\":0") != std::string::npos);
     engine.reset();
     std::filesystem::remove_all(dir);
@@ -1882,14 +1896,7 @@ TEST_CASE("playlist entries can be skipped, Next cuts to the next entry, edits a
         auto const at = body.find("\"" + key + "\":") + key.size() + 3;
         return body.substr(at, body.find_first_of(",}", at) - at);
     };
-    auto const entries = [&](std::vector<std::pair<std::string, bool>> const& list) {
-        std::string out;
-        for (auto const& [clip, skip] : list)
-        {
-            out += (out.empty() ? "" : ",") + std::string("{\"clip_id\":\"") + clip + "\",\"skip\":" + (skip ? "true" : "false") + "}";
-        }
-        return "{\"entries\":[" + out + "]}";
-    };
+
     // Plays until the channel is on another clip (at most 30 grains).
     auto const playToNext = [&] {
         auto const before = field(engine->statusJson(), "clip");
@@ -1900,78 +1907,84 @@ TEST_CASE("playlist entries can be skipped, Next cuts to the next entry, edits a
         return field(engine->statusJson(), "clip");
     };
     auto const id = engine->createPlaylist("p", {PlaylistEntry{a}, PlaylistEntry{b}, PlaylistEntry{c}, PlaylistEntry{d}});
-    auto const path = "/api/v1/playlists/" + id;
+    auto const path = "/api/v2/playlists/" + id;
+    auto const ids = engine->playlist(id).entries;
+    auto const entry = [&](int i) { return path + "/entries/" + ids[static_cast<std::size_t>(i)].id; };
+    auto const state = [&] { return call(*engine, "GET", "/api/v2/state/playlists/" + id).body; };
 
     // A skipped entry is kept, answered and stored, left out of the duration and passed over in playback.
-    auto const full = field(call(*engine, "GET", path).body, "duration_ns");
-    REQUIRE(call(*engine, "PUT", path, entries({{a, false}, {b, true}, {c, false}, {d, false}})).status == 200);
-    CHECK(call(*engine, "GET", path).body.find("\"skip\":true") != std::string::npos);
+    auto const full = field(state(), "duration_ns");
+    REQUIRE(call(*engine, "PATCH", entry(1), "{\"skip\":true}").status == 200);
+    CHECK(state().find("\"skip\":true") != std::string::npos);
     CHECK(engine->playlist(id).entries[1].skip);
-    CHECK(std::stoll(field(call(*engine, "GET", path).body, "duration_ns")) < std::stoll(full));
+    CHECK(std::stoll(field(state(), "duration_ns")) < std::stoll(full));
     engine->playPlaylist(1, id);
     CHECK(field(engine->statusJson(), "playlist_next") == "2");
     CHECK(playToNext() == "\"" + c + "\"");
     // A skipped entry cued on purpose plays.
-    CHECK(call(*engine, "POST", path + "/cue", "{\"channel\":1,\"index\":1}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + id + "\",\"entry_id\":\"" + ids[1].id + "\"}").status == 200);
     CHECK(field(engine->statusJson(), "clip") == "\"" + b + "\"");
 
     // Next: from c (playing) to d at once, still playing; after the last entry there is none.
     engine->playPlaylist(1, id, true, 2);
-    auto next = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}");
+    auto next = call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"next\"}");
     CHECK(next.status == 200);
-    CHECK(field(next.body, "clip") == "\"" + d + "\"");
-    CHECK(field(next.body, "playlist_index") == "3");
-    CHECK(field(next.body, "playing") == "true");
-    CHECK(field(next.body, "playlist_next") == "-1");
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}").status == 409);
+    auto status = engine->statusJson();
+    CHECK(field(status, "clip") == "\"" + d + "\"");
+    CHECK(field(status, "playlist_index") == "3");
+    CHECK(field(status, "playing") == "true");
+    CHECK(field(status, "playlist_next") == "-1");
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"next\"}").status == 409);
     // Cued (paused), Next cues the next entry; a looped playlist wraps past its skipped entries.
-    REQUIRE(call(*engine, "PUT", path, "{\"loop\":true}").status == 200);
+    REQUIRE(call(*engine, "PATCH", path, "{\"loop\":true}").status == 200);
     engine->playPlaylist(1, id, false, 3);
-    next = call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}");
-    CHECK(field(next.body, "clip") == "\"" + a + "\"");
-    CHECK(field(next.body, "shot") == "\"cued\"");
-    REQUIRE(call(*engine, "PUT", path, "{\"loop\":false}").status == 200);
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"next\"}").status == 200);
+    status = engine->statusJson();
+    CHECK(field(status, "clip") == "\"" + a + "\"");
+    CHECK(field(status, "shot") == "\"cued\"");
+    REQUIRE(call(*engine, "PATCH", path, "{\"loop\":false}").status == 200);
     engine->live(1);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"next\"}").status == 409);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"next\"}").status == 409);
 
-    // Edits while playing: the playing entry removed, it plays to its OUT and the entry now in its place follows.
-    REQUIRE(call(*engine, "PUT", path, entries({{a, false}, {b, false}, {c, false}, {d, false}})).status == 200);
+    // Edits while playing: the playing entry removed, it plays to its OUT and the entry that followed it plays next.
+    REQUIRE(call(*engine, "PATCH", entry(1), "{\"skip\":false}").status == 200);
     engine->playPlaylist(1, id);
     (void)engine->render(1, 0);
-    REQUIRE(call(*engine, "PUT", path, entries({{b, false}, {c, false}, {d, false}})).status == 200);
-    auto status = engine->statusJson();
+    REQUIRE(call(*engine, "DELETE", entry(0)).status == 200);
+    status = engine->statusJson();
     CHECK(field(status, "clip") == "\"" + a + "\"");
     CHECK(field(status, "playlist_index") == "-1");
     CHECK(field(status, "playlist_next") == "0");
     CHECK(playToNext() == "\"" + b + "\"");
     CHECK(field(engine->statusJson(), "playlist_index") == "0");
     // An entry moved in after the playing one plays next.
-    REQUIRE(call(*engine, "PUT", path, entries({{b, false}, {d, false}, {c, false}})).status == 200);
+    REQUIRE(call(*engine, "POST", entry(3) + "/move", "{\"after\":\"" + ids[1].id + "\"}").status == 200);
     CHECK(field(engine->statusJson(), "playlist_next") == "1");
     CHECK(playToNext() == "\"" + d + "\"");
 
     // Marks: a channel's position on its camera, or a given point; renamed, deleted, cleared.
     engine->setPosition(1, frameTime(6));
-    auto const mark = call(*engine, "POST", "/api/v1/marks", "{\"channel\":1}");
-    REQUIRE(mark.status == 201);
+    auto const created = call(*engine, "POST", "/api/v2/marks", "{\"channel\":1}");
+    REQUIRE(created.status == 201);
+    auto const markId = replay::test::member(created);
+    auto const mark = call(*engine, "GET", "/api/v2/state/marks/" + markId);
     CHECK(field(mark.body, "tai_ns") == std::to_string(frameTime(6)));
     CHECK(field(mark.body, "camera") == "1");
     CHECK(field(mark.body, "channel") == "1");
     CHECK(field(mark.body, "name") == "\"M1\"");
-    auto const markId = field(mark.body, "id").substr(1, field(mark.body, "id").size() - 2);
-    auto const at = call(*engine, "POST", "/api/v1/marks", "{\"tai_ns\":" + std::to_string(frameTime(3)) + ",\"camera\":1,\"name\":\"Goal\"}");
+    auto const at = call(*engine, "POST", "/api/v2/marks", "{\"tai_ns\":" + std::to_string(frameTime(3)) + ",\"camera\":1,\"name\":\"Goal\"}");
     CHECK(at.status == 201);
-    CHECK(field(at.body, "id") == "\"mark-2\"");
-    CHECK(call(*engine, "POST", "/api/v1/marks", "{\"tai_ns\":1,\"camera\":9}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/marks", "{\"channel\":9}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/marks", "{}").status == 400);
-    CHECK(call(*engine, "PUT", "/api/v1/marks/" + markId, "{\"name\":\"Save\"}").status == 200);
-    CHECK(call(*engine, "GET", "/api/v1/marks").body.find("\"name\":\"Save\"") != std::string::npos);
-    CHECK(call(*engine, "DELETE", "/api/v1/marks/" + markId).status == 200);
-    CHECK(call(*engine, "DELETE", "/api/v1/marks/" + markId).status == 404);
+    CHECK(replay::test::member(at) == "mark-2");
+    CHECK(call(*engine, "POST", "/api/v2/marks", "{\"tai_ns\":1,\"camera\":9}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/marks", "{\"channel\":9}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/marks", "{}").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/marks/" + markId, "{\"name\":\"Save\"}").status == 200);
+    CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=marks").body.find("\"name\":\"Save\"") != std::string::npos);
+    CHECK(call(*engine, "DELETE", "/api/v2/marks/" + markId).status == 200);
+    CHECK(call(*engine, "DELETE", "/api/v2/marks/" + markId).status == 404);
     CHECK(engine->marks().size() == 1);
-    CHECK(call(*engine, "DELETE", "/api/v1/marks").status == 200);
-    CHECK(call(*engine, "GET", "/api/v1/marks").body == "[]");
+    CHECK(call(*engine, "DELETE", "/api/v2/marks").status == 200);
+    CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=marks").body.find("\"marks\":[]") != std::string::npos);
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -1996,7 +2009,7 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     auto const has = [&](std::string const& text) { return engine->statusJson().find(text) != std::string::npos; };
 
     // The countdowns of a clip: 4 frames to OUT at 100 %, 8 at 50 %; no playlist.
-    engine->playClip(1, shot);
+    playClip(*engine, 1, shot);
     CHECK(has("\"clip_remaining_ns\":80000000"));
     CHECK(has("\"playlist_remaining_ns\":null"));
     engine->setSpeed(1, 0.5);
@@ -2005,7 +2018,7 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(has("\"clip_remaining_ns\":null"));
 
     // Without an idle playlist, stop ends the shot where it stands.
-    engine->playClip(1, shot);
+    playClip(*engine, 1, shot);
     engine->setSpeed(1, 1);
     (void)engine->render(1, 0);
     engine->stop(1);
@@ -2013,9 +2026,9 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(has("\"playing\":false"));
 
     // Set: it plays at once.
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"playlist-404\"}").status == 404);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{}").status == 400);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"" + idle + "\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"playlist-404\"}").status == 404);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{}").status == 400);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"" + idle + "\"}").status == 200);
     CHECK(has("\"idle_playlist\":\"" + idle + "\""));
     CHECK(has("\"idle\":true"));
     CHECK(has("\"playlist\":\"" + idle + "\""));
@@ -2041,7 +2054,7 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(seen[2] == idleA);
 
     // A clip played on the channel: the idle playlist plays again at its end.
-    engine->playClip(1, shot);
+    playClip(*engine, 1, shot);
     CHECK(has("\"idle\":false"));
     for (int i = 0; i < 6; ++i)
     {
@@ -2050,31 +2063,31 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(has("\"idle\":true"));
     CHECK(has("\"shot_id\":\"" + idle + "\""));
     // Stopped: the idle playlist plays.
-    CHECK(engine->shotClick(1, shot) == ShotState::Cued);
+    CHECK(click(*engine, 1, shot) == ShotState::Cued);
     CHECK(has("\"idle\":false"));
-    CHECK(call(*engine, "POST", "/api/v1/control", "{\"action\":\"stop\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"stop\"}").status == 200);
     CHECK(has("\"idle\":true"));
     CHECK(has("\"playing\":true"));
     // Live leaves it, a transport stop starts it again.
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"live\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"live\"}").status == 200);
     CHECK(has("\"idle\":false"));
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/transport", "{\"command\":\"stop\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"stop\"}").status == 200);
     CHECK(has("\"idle\":true"));
     // Kept in the state directory and the export.
     CHECK(engine->exportConfigJson().find("\"CH1_IDLE_PLAYLIST\":\"" + idle + "\"") != std::string::npos);
 
     // Set on a scrubbed channel (marking a clip) it is armed too.
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"\"}").status == 200);
     engine->live(1);
     engine->setPosition(1, frameTime(5));
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"" + idle + "\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"" + idle + "\"}").status == 200);
     CHECK(has("\"idle\":false"));
     // Set on a live channel it is armed: live stays, the end of the next clip starts it.
     engine->live(1);
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"" + idle + "\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"" + idle + "\"}").status == 200);
     CHECK(has("\"idle\":false"));
     CHECK(has("\"live\":true"));
-    engine->playClip(1, shot);
+    playClip(*engine, 1, shot);
     for (int i = 0; i < 6; ++i)
     {
         (void)engine->render(1, 0);
@@ -2083,11 +2096,12 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
 
     // A looped playlist starts again at its first entry; its playlist countdown is the end of the pass.
     auto const looped = engine->createPlaylist("looped", {PlaylistEntry{idleA, 1, EndAction::Next, true, Transition::Cut, 0, 0}, PlaylistEntry{idleB, 1, EndAction::Next, true, Transition::Cut, 0, 0}});
-    auto const body = call(*engine, "PUT", "/api/v1/playlists/" + looped, "{\"loop\":true}");
+    auto const body = call(*engine, "PATCH", "/api/v2/playlists/" + looped, "{\"loop\":true}");
     CHECK(body.status == 200);
-    CHECK(body.body.find("\"loop\":true") != std::string::npos);
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + looped, "{\"loop\":\"yes\"}").status == 400);
-    CHECK(call(*engine, "GET", "/api/v1/playlists").body.find("\"clip_ids\":[\"" + idleA + "\",\"" + idleB + "\"]") != std::string::npos);
+    CHECK(call(*engine, "GET", "/api/v2/state/playlists/" + looped).body.find("\"loop\":true") != std::string::npos);
+    CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + looped, "{\"loop\":\"yes\"}").status == 400);
+    auto const entriesOf = call(*engine, "GET", "/api/v2/state/playlists/" + looped).body;
+    CHECK(entriesOf.find("\"clip_id\":\"" + idleA + "\"") < entriesOf.find("\"clip_id\":\"" + idleB + "\""));
     engine->playPlaylist(1, looped);
     CHECK(has("\"playlist_loop\":true"));
     CHECK(has("\"playlist_remaining_ns\":80000000"));
@@ -2106,13 +2120,13 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(engine->exportConfigJson().find("CH1_IDLE_PLAYLIST") == std::string::npos);
     // Cleared with "": the channel keeps playing what it plays.
     // Set on a playing channel it is armed: the channel plays on, a stop starts it.
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"" + looped + "\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"" + looped + "\"}").status == 200);
     CHECK(has("\"idle_playlist\":\"" + looped + "\""));
     CHECK(has("\"idle\":false"));
     CHECK(has("\"playing\":true"));
     engine->stop(1);
     CHECK(has("\"idle\":true"));
-    CHECK(call(*engine, "POST", "/api/v1/channels/1/idle-playlist", "{\"playlist\":\"\"}").status == 200);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/idle-playlist", "{\"playlist_id\":\"\"}").status == 200);
     CHECK(has("\"idle\":false"));
     CHECK(has("\"playing\":true"));
     engine.reset();
@@ -2137,7 +2151,7 @@ TEST_CASE("a looped playlist wraps at its last entry's freeze or black; return-t
 
     // Last entry ends on freeze, without auto-advance: with loop on, the list wraps and plays on.
     auto const wrapped = engine->createPlaylist("wrapped", {PlaylistEntry{a, 1, EndAction::Next, true, Transition::Cut, 0, 0}, PlaylistEntry{b, 1, EndAction::Freeze, false, Transition::Cut, 0, 0}});
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + wrapped, "{\"loop\":true}").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + wrapped, "{\"loop\":true}").status == 200);
     engine->playPlaylist(1, wrapped);
     for (int i = 0; i < 5; ++i)
     {
@@ -2147,8 +2161,8 @@ TEST_CASE("a looped playlist wraps at its last entry's freeze or black; return-t
     CHECK(has("\"playing\":true"));
 
     // Without loop the same list stops on the freeze (post-roll off; with it on it plays on, the playlist let go).
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + wrapped, "{\"loop\":false}").status == 200);
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + b, "{\"post_roll\":false}").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + wrapped, "{\"loop\":false}").status == 200);
+    REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + b, "{\"post_roll\":false}").status == 200);
     engine->playPlaylist(1, wrapped);
     for (int i = 0; i < 5; ++i)
     {
@@ -2159,7 +2173,7 @@ TEST_CASE("a looped playlist wraps at its last entry's freeze or black; return-t
 
     // An explicit return-to-live on the last entry still goes live with loop on.
     auto const toLive = engine->createPlaylist("to-live", {PlaylistEntry{a, 1, EndAction::Next, true, Transition::Cut, 0, 0}, PlaylistEntry{b, 1, EndAction::ReturnToLive, false, Transition::Cut, 0, 0}});
-    CHECK(call(*engine, "PUT", "/api/v1/playlists/" + toLive, "{\"loop\":true}").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + toLive, "{\"loop\":true}").status == 200);
     engine->playPlaylist(1, toLive);
     for (int i = 0; i < 5; ++i)
     {
@@ -2211,8 +2225,8 @@ TEST_CASE("return to live at the end of an upload follows a camera")
     std::string error;
     auto const id = engine->upload(jpeg.data(), jpeg.size(), "still", error);
     REQUIRE_FALSE(id.empty());
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, "{\"end\":\"return-to-live\"}").status == 200);
-    engine->playClip(1, id);
+    REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + id, "{\"end\":\"return-to-live\"}").status == 200);
+    playClip(*engine, 1, id);
     (void)engine->render(1, frameTime(8));
     CHECK(engine->render(1, frameTime(9)).camera == 1);
     engine.reset();
@@ -2234,7 +2248,7 @@ TEST_CASE("preview decode is scaled down by libjpeg")
     CHECK(small.width == 64);
 }
 
-TEST_CASE("a websocket client that does not read is dropped, not waited for")
+TEST_CASE("an upgrade no one takes is closed after its 101 (the server keeps no WebSocket of its own); the server goes on")
 {
     HttpServer server;
     server.start(0, [](HttpRequest const& request) {
@@ -2257,15 +2271,10 @@ TEST_CASE("a websocket client that does not read is dropped, not waited for")
     auto const n = ::recv(fd, answer, sizeof(answer), 0);
     REQUIRE(n > 0);
     CHECK(std::string(answer, static_cast<std::size_t>(n)).rfind("HTTP/1.1 101", 0) == 0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    // 10 MB to a client that reads nothing: a blocking send would never return.
-    std::string const message(256 * 1024, 'x');
-    auto const started = std::chrono::steady_clock::now();
-    for (int i = 0; i < 40; ++i)
-    {
-        server.broadcast(message);
-    }
-    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+    // Closed by the server: the read ends.
+    timeval timeout{2, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    CHECK(::recv(fd, answer, sizeof(answer), 0) <= 0);
     CHECK(httpGetStatus("127.0.0.1", server.port(), "/", 1000) == 200);
     ::close(fd);
     server.stop();
@@ -2319,26 +2328,26 @@ TEST_CASE("a clip's motion and audio apply while it is on the channel, the chann
 {
     auto const dir = freshDir("mxl-replay-clip-modes");
     auto engine = recordedEngine(dir, 12);
-    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"blend","audio":"stretch"})").status == 200);
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/mode", R"({"motion":"blend","audio":"stretch"})").status == 200);
     engine->setPosition(1, frameTime(2));
     engine->markIn(1);
     engine->setPosition(1, frameTime(6));
     engine->markOut(1);
-    auto const created = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"name":"goal"})");
+    auto const created = call(*engine, "POST", "/api/v2/clips", R"({"channel":1,"name":"goal"})");
     REQUIRE(created.status == 201);
     auto const id = idOf(created.body);
     // A new clip has no modes of its own: it plays with its channel's.
     CHECK(engine->clip(id).motion.empty());
     CHECK(engine->clip(id).audio.empty());
-    engine->playClip(1, id);
+    playClip(*engine, 1, id);
     auto status = engine->statusJson();
     CHECK(status.find(R"("motion":"blend")") != std::string::npos);
     CHECK(status.find(R"("audio":"stretch")") != std::string::npos);
     engine->live(1);
 
     // Its own modes apply while it is on the channel; the channel's stay, and come back when it leaves the clip.
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"interpolate","audio":"mute"})").status == 200);
-    engine->playClip(1, id);
+    REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + id, R"({"motion":"interpolate","audio":"mute"})").status == 200);
+    playClip(*engine, 1, id);
     status = engine->statusJson();
     CHECK(status.find(R"("motion":"interpolate")") != std::string::npos);
     CHECK(status.find(R"("audio":"mute")") != std::string::npos);
@@ -2352,18 +2361,18 @@ TEST_CASE("a clip's motion and audio apply while it is on the channel, the chann
     CHECK(status.find(R"("audio":"stretch")") != std::string::npos);
 
     // A mode set on the channel while the clip is on it applies at once.
-    engine->playClip(1, id);
-    REQUIRE(call(*engine, "POST", "/api/v1/channels/1/mode", R"({"motion":"repeat"})").status == 200);
+    playClip(*engine, 1, id);
+    REQUIRE(call(*engine, "POST", "/api/v2/channels/1/mode", R"({"motion":"repeat"})").status == 200);
     status = engine->statusJson();
     CHECK(status.find(R"("motion":"repeat")") != std::string::npos);
     CHECK(status.find(R"("audio":"mute")") != std::string::npos);
     engine->live(1);
 
     // Empty: back to the channel's.
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"","audio":""})").status == 200);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, R"({"motion":"","audio":""})").status == 200);
     CHECK(engine->clip(id).motion.empty());
     CHECK(engine->clip(id).audio.empty());
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + id, R"({"motion":"warp"})").status == 400);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + id, R"({"motion":"warp"})").status == 400);
     engine.reset();
     std::filesystem::remove_all(dir);
 }
@@ -2402,7 +2411,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
 
     SUBCASE("on: past OUT at the same speed, the clip, IN and OUT let go, still playing")
     {
-        engine->playClip(1, a);
+        playClip(*engine, 1, a);
         auto const positions = render(12);
         // One frame a grain, straight through OUT: no stall.
         for (std::size_t i = 1; i < positions.size(); ++i)
@@ -2417,7 +2426,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
         CHECK(status("playing") == "true");
         CHECK(status("clip_remaining_ns") == "null");
         // At half speed too: it keeps the speed.
-        engine->playClip(1, a);
+        playClip(*engine, 1, a);
         engine->setSpeed(1, 0.5);
         render(30);
         CHECK(status("clip") == "\"\"");
@@ -2430,9 +2439,9 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
     }
     SUBCASE("off: the clip freezes at OUT as before")
     {
-        REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + a, "{\"post_roll\":false}").status == 200);
+        REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + a, "{\"post_roll\":false}").status == 200);
         CHECK_FALSE(engine->clip(a).postRoll);
-        engine->playClip(1, a);
+        playClip(*engine, 1, a);
         CHECK(render(12).back() == frameTime(10));
         CHECK(status("clip") == "\"" + a + "\"");
         CHECK(status("shot") == "\"ended\"");
@@ -2443,8 +2452,8 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
     {
         for (auto const end : {"black", "loop", "return-to-live"})
         {
-            REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + a, std::string("{\"end\":\"") + end + "\"}").status == 200);
-            engine->playClip(1, a);
+            REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + a, std::string("{\"end\":\"") + end + "\"}").status == 200);
+            playClip(*engine, 1, a);
             auto const last = render(9).back();
             if (std::string(end) == "return-to-live")
             {
@@ -2480,7 +2489,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
         CHECK(status("shot") == "\"cued\"");
 
         auto const looped = engine->createPlaylist("looped", {PlaylistEntry{a, 1, EndAction::Next, true}, PlaylistEntry{b, 1, EndAction::Freeze, false}});
-        REQUIRE(call(*engine, "PUT", "/api/v1/playlists/" + looped, "{\"loop\":true}").status == 200);
+        REQUIRE(call(*engine, "PATCH", "/api/v2/playlists/" + looped, "{\"loop\":true}").status == 200);
         engine->playPlaylist(1, looped);
         // Several passes: it never lets go.
         for (int i = 0; i < 30; ++i)
@@ -2493,7 +2502,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
     SUBCASE("the idle playlist plays at a freeze, and its entries play on")
     {
         auto const idle = engine->createPlaylist("idle", {PlaylistEntry{b}});
-        engine->playClip(1, a);
+        playClip(*engine, 1, a);
         std::string error;
         REQUIRE(engine->setIdlePlaylist(1, idle, error));
         render(10);
@@ -2507,7 +2516,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
     {
         auto const newest = clipFrom(55, 59);
         CHECK(engine->clip(newest).postRoll);
-        engine->playClip(1, newest);
+        playClip(*engine, 1, newest);
         CHECK(render(10).back() == frameTime(59));
         CHECK(status("clip") == "\"" + newest + "\"");
         CHECK(status("shot") == "\"ended\"");
@@ -2520,7 +2529,7 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
         auto const upload = engine->upload(jpeg.data(), jpeg.size(), "still", error);
         REQUIRE_FALSE(upload.empty());
         CHECK(engine->clip(upload).postRoll);
-        engine->playClip(1, upload);
+        playClip(*engine, 1, upload);
         render(5);
         CHECK(status("clip") == "\"" + upload + "\"");
         CHECK(status("shot") == "\"ended\"");
@@ -2532,40 +2541,37 @@ TEST_CASE("post-roll: at a freeze a clip plays on through the recording, let go;
 
 TEST_CASE("post_roll in the clip API, the config export and an old catalog; clear-in and clear-out clear one mark")
 {
+    using namespace replay::test;
     auto const dir = freshDir("mxl-replay-post-roll-api");
     auto engine = recordedEngine(dir, 20);
     engine->setPosition(1, frameTime(2));
     engine->markIn(1);
     engine->setPosition(1, frameTime(6));
     engine->markOut(1);
-    auto const on = call(*engine, "POST", "/api/v1/clips", R"({"channel":1})");
+    auto const on = call(*engine, "POST", "/api/v2/clips", R"({"channel":1,"keep_marks":true})");
     REQUIRE(on.status == 201);
-    auto const onId = idOf(on.body);
-    CHECK(call(*engine, "GET", "/api/v1/clips/" + onId).body.find("\"post_roll\":true") != std::string::npos);
-    auto const off = call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"post_roll":false})");
+    auto const onId = member(on);
+    CHECK(text(entity(*engine, Engine::kSyncClips, onId), "post_roll") == "true");
+    auto const off = call(*engine, "POST", "/api/v2/clips", R"({"channel":1,"post_roll":false,"keep_marks":true})");
     REQUIRE(off.status == 201);
-    auto const offId = idOf(off.body);
+    auto const offId = member(off);
     CHECK_FALSE(engine->clip(offId).postRoll);
-    CHECK(call(*engine, "POST", "/api/v1/clips", R"({"channel":1,"post_roll":"yes"})").status == 400);
-    // Every change of the lists counts up the status's lists_version; a refused one does not.
-    auto const lists = engine->listsVersion();
-    CHECK(engine->statusJson().find("\"lists_version\":" + std::to_string(lists)) != std::string::npos);
-    REQUIRE(call(*engine, "PATCH", "/api/v1/clips/" + onId, "{\"post_roll\":false}").status == 200);
-    CHECK(engine->listsVersion() > lists);
-    auto const after = engine->listsVersion();
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + onId, "{\"post_roll\":3}").status == 400);
-    CHECK(call(*engine, "GET", "/api/v1/clips").status == 200);
-    CHECK(engine->listsVersion() == after);
-    CHECK(call(*engine, "PATCH", "/api/v1/clips/" + offId, R"({"post_roll":"no"})").status == 400);
-    CHECK(call(*engine, "GET", "/api/v1/clips/clip-999").status == 404);
-    auto const patched = call(*engine, "PATCH", "/api/v1/clips/" + onId, R"({"post_roll":false})");
-    CHECK(patched.status == 200);
-    CHECK(patched.body.find("\"post_roll\":false") != std::string::npos);
-    CHECK(call(*engine, "GET", "/api/v1/clips").body.find("\"post_roll\":false") != std::string::npos);
+    CHECK(call(*engine, "POST", "/api/v2/clips", R"({"channel":1,"post_roll":"yes"})").status == 400);
+    // A change is a batch; a refused one makes none.
+    auto const before = engine->syncStore().rev();
+    REQUIRE(call(*engine, "PATCH", "/api/v2/clips/" + onId, "{\"post_roll\":false}").status == 200);
+    CHECK(engine->syncStore().rev() > before);
+    auto const after = engine->syncStore().rev();
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + onId, "{\"post_roll\":3}").status == 400);
+    CHECK(engine->syncStore().rev() == after);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + offId, R"({"post_roll":"no"})").status == 400);
+    CHECK(call(*engine, "GET", "/api/v2/state/clips/clip-999").status == 404);
+    CHECK(call(*engine, "PATCH", "/api/v2/clips/" + onId, R"({"post_roll":false})").status == 200);
+    CHECK(text(entity(*engine, Engine::kSyncClips, onId), "post_roll") == "false");
     // A copy keeps the flag.
-    auto const copy = call(*engine, "POST", "/api/v1/clips/" + offId + "/copy", "{}");
+    auto const copy = call(*engine, "POST", "/api/v2/clips/" + offId + "/copy", "{}");
     REQUIRE(copy.status == 201);
-    CHECK(copy.body.find("\"post_roll\":false") != std::string::npos);
+    CHECK_FALSE(engine->clip(member(copy)).postRoll);
 
     // The config export keeps it; an import without the field turns it on.
     auto const exported = engine->exportConfigJson();
@@ -2578,28 +2584,27 @@ TEST_CASE("post_roll in the clip API, the config export and an old catalog; clea
     CHECK(engine->clip("c9").postRoll);
 
     // clear-in and clear-out clear only their mark; the clip on the channel stays.
-    REQUIRE(engine->shotClick(1, onId) == ShotState::Cued);
-    auto const has = [&](std::string const& body, std::string const& text) { return body.find(text) != std::string::npos; };
-    auto cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-in"})");
-    CHECK(cleared.status == 200);
-    CHECK(has(cleared.body, "\"has_in\":false"));
-    CHECK(has(cleared.body, "\"has_out\":true"));
-    CHECK(has(cleared.body, "\"clip\":\"" + onId + "\""));
-    cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-out"})");
-    CHECK(cleared.status == 200);
-    CHECK(has(cleared.body, "\"has_out\":false"));
-    CHECK(has(cleared.body, "\"clip\":\"" + onId + "\""));
-    CHECK(has(cleared.body, "\"shot\":\"cued\""));
-    auto const bad = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear"})");
+    REQUIRE(click(*engine, 1, onId) == ShotState::Cued);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/marks", R"({"which":"clear-in"})").status == 200);
+    auto state = channel(*engine, 1);
+    CHECK(text(state, "has_in") == "false");
+    CHECK(text(state, "has_out") == "true");
+    CHECK(text(state, "clip") == onId);
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/marks", R"({"which":"clear-out"})").status == 200);
+    state = channel(*engine, 1);
+    CHECK(text(state, "has_out") == "false");
+    CHECK(text(state, "clip") == onId);
+    CHECK(text(state, "shot") == "cued");
+    auto const bad = call(*engine, "POST", "/api/v2/channels/1/marks", R"({"which":"clear"})");
     CHECK(bad.status == 400);
-    CHECK(has(bad.body, "clear-in, clear-out"));
+    CHECK(bad.body.find("clear-in, clear-out") != std::string::npos);
     // On a live channel they clear the mark and nothing else.
     engine->live(1);
     engine->markIn(1);
-    cleared = call(*engine, "POST", "/api/v1/channels/1/marks", R"({"which":"clear-in"})");
-    CHECK(cleared.status == 200);
-    CHECK(has(cleared.body, "\"has_in\":false"));
-    CHECK(has(cleared.body, "\"live\":true"));
+    CHECK(call(*engine, "POST", "/api/v2/channels/1/marks", R"({"which":"clear-in"})").status == 200);
+    state = channel(*engine, 1);
+    CHECK(text(state, "has_in") == "false");
+    CHECK(text(state, "live") == "true");
     engine.reset();
 
     // A catalog from before post-roll: its clips get it on.

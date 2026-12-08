@@ -531,7 +531,7 @@ TEST_CASE("the first frames after OUT are decoded ahead: the next entry, a loop 
     }
     SUBCASE("a cued shot")
     {
-        CHECK(engine->shotClick(1, b) == ShotState::Cued);
+        CHECK(engine->cueShot(1, b, {}, {}, false).ok());
         settle();
         auto const luma = render(3);
         CHECK(shows(luma.front(), 40));

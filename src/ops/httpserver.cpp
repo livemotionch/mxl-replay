@@ -233,9 +233,7 @@ struct HttpServer::Impl
     struct Conn
     {
         int fd = -1;
-        bool websocket = false;
         std::string buffer;
-        bool closing = false; // shut down by broadcast; the loop closes it
         std::shared_ptr<BodyFile> body; // set while a body goes to a file
         std::chrono::steady_clock::time_point lastData = std::chrono::steady_clock::now();
     };
@@ -437,7 +435,7 @@ struct HttpServer::Impl
                     timeval timeout{2, 0};
                     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
                     std::lock_guard lock{connMu};
-                    conns.push_back(Conn{fd, false, {}, false});
+                    conns.push_back(Conn{fd, {}});
                 }
             }
             reapWorkers(false);
@@ -502,15 +500,6 @@ struct HttpServer::Impl
                         continue;
                     }
                     conn.buffer.append(buf, buf + n);
-                    if (conn.websocket)
-                    {
-                        if (!conn.buffer.empty() && (static_cast<unsigned char>(conn.buffer[0]) & 0x0f) == 0x8)
-                        {
-                            drop.push_back(conn.fd);
-                        }
-                        conn.buffer.clear();
-                        continue;
-                    }
                     auto const headerEnd = conn.buffer.find("\r\n\r\n");
                     if (headerEnd == std::string::npos)
                     {
@@ -700,7 +689,6 @@ struct HttpServer::Impl
                     }
                 }
             }
-            std::vector<int> upgraded;
             for (auto const& job : jobs)
             {
                 HttpResponse response = job.fixed ? job.response : handle(job.request);
@@ -735,7 +723,8 @@ struct HttpServer::Impl
                     }
                     else
                     {
-                        upgraded.push_back(job.fd);
+                        // No one takes the socket (the server keeps no WebSocket of its own since 1.8.7-lm.15).
+                        drop.push_back(job.fd);
                     }
                     continue;
                 }
@@ -762,13 +751,6 @@ struct HttpServer::Impl
                 }
             }
             std::lock_guard lock{connMu};
-            for (auto& conn : conns)
-            {
-                if (std::find(upgraded.begin(), upgraded.end(), conn.fd) != upgraded.end())
-                {
-                    conn.websocket = true;
-                }
-            }
             // The connections first (a dropped body's file goes with its BodyFile), then the sockets: a client that sees
             // the connection close finds the file gone (a stalled upload's file outlived the close before).
             conns.erase(std::remove_if(conns.begin(), conns.end(),
@@ -925,54 +907,4 @@ int httpGetStatus(std::string const& host, int port, std::string const& path, in
     return std::atoi(response.c_str() + space + 1);
 }
 
-void HttpServer::broadcast(std::string const& text)
-{
-    std::vector<std::uint8_t> frame;
-    frame.push_back(0x81);
-    if (text.size() < 126)
-    {
-        frame.push_back(static_cast<std::uint8_t>(text.size()));
-    }
-    else if (text.size() < 65536)
-    {
-        frame.push_back(126);
-        frame.push_back(static_cast<std::uint8_t>((text.size() >> 8) & 0xff));
-        frame.push_back(static_cast<std::uint8_t>(text.size() & 0xff));
-    }
-    else
-    {
-        frame.push_back(127);
-        for (int shift = 56; shift >= 0; shift -= 8)
-        {
-            frame.push_back(static_cast<std::uint8_t>((static_cast<std::uint64_t>(text.size()) >> shift) & 0xff));
-        }
-    }
-    frame.insert(frame.end(), text.begin(), text.end());
-    std::lock_guard lock{impl_->connMu};
-    for (auto& conn : impl_->conns)
-    {
-        if (!conn.websocket || conn.closing)
-        {
-            continue;
-        }
-        // Never wait for a client: one that cannot take the whole message now (asleep, on a slow
-        // link) is shut down, the loop closes it, and its UI reconnects. A message cut in half
-        // would break the stream anyway.
-        std::size_t sent = 0;
-        while (sent < frame.size())
-        {
-            auto const n = ::send(conn.fd, frame.data() + sent, frame.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (n <= 0)
-            {
-                break;
-            }
-            sent += static_cast<std::size_t>(n);
-        }
-        if (sent < frame.size())
-        {
-            conn.closing = true;
-            ::shutdown(conn.fd, SHUT_RDWR);
-        }
-    }
-}
 } // namespace replay

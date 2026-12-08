@@ -75,35 +75,6 @@ char const* shotStateName(ShotState state)
     return "idle";
 }
 
-ShotState Shotbox::click()
-{
-    if (playOnFirstClick)
-    {
-        if (state == ShotState::Playing)
-        {
-            state = ShotState::Paused;
-        }
-        else
-        {
-            state = ShotState::Playing;
-        }
-        return state;
-    }
-    if (state == ShotState::Idle || state == ShotState::Ended)
-    {
-        state = ShotState::Cued;
-    }
-    else if (state == ShotState::Cued || state == ShotState::Paused)
-    {
-        state = ShotState::Playing;
-    }
-    else if (state == ShotState::Playing)
-    {
-        state = ShotState::Paused;
-    }
-    return state;
-}
-
 ShotState Shotbox::finished()
 {
     if (end == EndAction::Loop)

@@ -1,5 +1,7 @@
 # Concept: speed fader, clip speed and playlist entry editing
 
+> Written before 1.8.7-lm.15: the `/api/v1` paths, the events WebSocket and the built-in web UI described here were removed then (SPECIFICATION.md §14.11). The replay is operated through the Livemotion stack with instance sync and the commands of `/api/v2` (§14.8, §14.9).
+
 Status: agreed in discussion (§7), not specified or built. Prototype:
 [docs/prototypes/lsm-clip-editing.html](../prototypes/lsm-clip-editing.html). Once agreed, it
 becomes part of SPECIFICATION.md §5.2 (the fader), §7 (entries, clip copies) and §8.2a (the

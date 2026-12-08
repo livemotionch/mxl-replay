@@ -163,7 +163,7 @@ while time.monotonic() - began < 1.0:
 check(20 <= ticks <= 28, f"{ticks} ticks in a second")
 
 # 4. A write: its change (the next rev), then ticks carrying that rev; the plain read agrees.
-status, mark = request("/api/v1/marks", "POST", {"channel": 1, "name": "sync"})
+status, mark = request("/api/v2/marks", "POST", {"channel": 1, "name": "sync"})
 check(status in (200, 201), (status, mark))
 change = ws.next_of("change")
 check(change["rev"] == rev + 1, (change["rev"], rev))
@@ -178,7 +178,7 @@ status, one = request("/api/v2/state/channels/1")
 check(status == 200 and one["entity"]["id"] == 1, one)
 
 # 5. A transport command: the change first, then a tick out of turn with that channel's row (paused: rate 0).
-status, _ = request("/api/v1/channels/1/transport", "POST", {"command": "pause"})
+status, _ = request("/api/v2/channels/1/transport", "POST", {"command": "pause"})
 check(status == 200, status)
 change = ws.next_of("change")
 check(change["rev"] == rev + 1 and any(op["c"] == "channels" and op["id"] == 1 for op in change["ops"]), change)
@@ -192,24 +192,28 @@ row = [r for r in tick["s"]["channels"] if r[0] == 1][0]
 check(row[2] == 0, row)
 
 # 6. A clip with a tag and a playlist: tag ids on the clip, entry ids on the playlist.
-request("/api/v1/channels/1/transport", "POST", {"command": "live"})
+request("/api/v2/channels/1/transport", "POST", {"command": "live"})
 time.sleep(0.3)
 for which in ("in",):
-    request("/api/v1/channels/1/marks", "POST", {"which": which})
+    request("/api/v2/channels/1/marks", "POST", {"which": which})
 time.sleep(0.3)
-request("/api/v1/channels/1/marks", "POST", {"which": "out"})
-status, clip = request("/api/v1/clips", "POST", {"channel": 1, "tags": "Goal, Brand new"})
+request("/api/v2/channels/1/marks", "POST", {"which": "out"})
+status, clip = request("/api/v2/clips", "POST", {"channel": 1, "tag_ids": ["tag-1"]})
 check(status == 201, (status, clip))
-status, playlist = request("/api/v1/playlists", "POST", {"name": "p", "clips": [clip["id"], clip["id"]]})
+status, tagged = request(f"/api/v2/clips/{clip['id']}/tags", "POST", {"name": "Brand new"})
+check(status == 200, (status, tagged))
+status, playlist = request("/api/v2/playlists", "POST", {"name": "p", "entries": [{"clip_id": clip["id"]}, {"clip_id": clip["id"]}]})
 check(status == 201, (status, playlist))
 deadline = time.monotonic() + 3
 seen_clip = seen_playlist = None
-while time.monotonic() < deadline and not (seen_clip and seen_playlist):
+while time.monotonic() < deadline and not (seen_clip and len(seen_clip["tags"]) == 2 and seen_playlist):
     message = ws.next_of("change")
     rev = message["rev"]
     for op in message["ops"]:
         if op["c"] == "clips" and op["id"] == clip["id"] and op["op"] == "put":
             seen_clip = op["v"]
+        if op["c"] == "clips" and op["id"] == clip["id"] and op["op"] == "patch" and seen_clip:
+            seen_clip.update(op["set"])
         if op["c"] == "playlists" and op["id"] == playlist["id"] and op["op"] == "put":
             seen_playlist = op["v"]
 check(seen_clip and all(t.startswith("tag-") for t in seen_clip["tags"]) and len(seen_clip["tags"]) == 2, seen_clip)
@@ -218,7 +222,7 @@ check(len({e["id"] for e in seen_playlist["entries"]}) == 2 and all(e["rev"] == 
 
 # 7. Away and back within the ring: the changes since.
 ws.close()
-request("/api/v1/marks", "POST", {"channel": 1, "name": "while away"})
+request("/api/v2/marks", "POST", {"channel": 1, "name": "while away"})
 ws = Socket()
 ws.next_of("hello")
 ws.send({"t": "sub", "proto": 1, "since": {"epoch": epoch, "rev": rev}})

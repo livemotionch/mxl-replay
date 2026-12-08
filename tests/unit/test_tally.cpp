@@ -328,7 +328,7 @@ TEST_CASE("a rising red plays a Cued or a Paused channel, once")
 {
     Bench bench("mxl-replay-tally-edge", 3);
     auto& engine = *bench.engine;
-    engine.shotClick(1, bench.clip);
+    (void)engine.cueShot(1, bench.clip, {}, {}, false);
     CHECK(bench.field(1, "shot") == "cued");
     engine.pause(2);
     CHECK(bench.field(2, "shot") == "paused");
@@ -376,7 +376,7 @@ TEST_CASE("red does not play a live, playing or idle channel, nor with play on t
         engine.applyTally(tally({{display, kLhRed}}));
     };
     // Channel 1 live, channel 2 playing, channel 3 idle off live (positioned, nothing cued).
-    engine.playClip(2, bench.clip);
+    (void)engine.cueShot(2, bench.clip, {}, {}, true);
     engine.setPosition(3, 5 * 20000000ull);
     REQUIRE(bench.field(3, "shot") == "idle");
     REQUIRE(bench.field(3, "live") == "false");
@@ -515,7 +515,7 @@ TEST_CASE("IS-07 tally: rising red plays, reconnect and lost link do not, TSL ig
     Bench bench("mxl-replay-tally-is07", 2);
     auto& engine = *bench.engine;
     auto const tai = static_cast<std::int64_t>(taiNowNs());
-    engine.shotClick(1, bench.clip);
+    (void)engine.cueShot(1, bench.clip, {}, {}, false);
     REQUIRE(bench.field(1, "shot") == "cued");
 
     engine.applyTallyInput(false, 1, TallyKind::Program, false, TallyLink::Pending, 0, 0);

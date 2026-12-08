@@ -22,6 +22,7 @@
 #include <future>
 
 #include <filesystem>
+#include <sstream>
 #include <map>
 #include <set>
 #include <thread>
@@ -100,7 +101,7 @@ Reply v2(Engine& engine, std::string method, std::string const& path, std::strin
     request.path = "/api/v2" + path;
     request.body = std::move(body);
     request.query = std::move(query);
-    auto const response = handleApi(engine, request, "");
+    auto const response = handleApi(engine, request);
     Reply reply;
     reply.status = response.status;
     reply.text = response.body;
@@ -189,6 +190,26 @@ std::string makeClip(Engine& engine, int from, int to, std::string const& name =
     auto const made = v2(engine, "POST", "/clips", "{\"channel\":" + std::to_string(channel) + ",\"name\":\"" + name + "\"}");
     REQUIRE_MESSAGE(made.status == 201, made.text);
     return made.str("id");
+}
+
+// A clip's tag ids ("tag-2,tag-1") as their names ("Save, Goal").
+std::string tagNames(Engine& engine, std::string const& ids)
+{
+    std::string out;
+    std::stringstream list(ids);
+    std::string id;
+    auto const tags = engine.tags();
+    while (std::getline(list, id, ','))
+    {
+        for (auto const& tag : tags)
+        {
+            if (tag.id == id)
+            {
+                out += (out.empty() ? "" : ", ") + tag.name;
+            }
+        }
+    }
+    return out;
 }
 
 std::string channelPath(int channel)
@@ -762,7 +783,7 @@ TEST_CASE("v2 entries: two clients editing two entries at once both keep their e
             request.method = "PATCH";
             request.path = "/api/v2/playlists/" + id + "/entries/" + entries[i].id;
             request.body = "{" + fields + ",\"if_rev\":" + std::to_string(revs[i]) + "}";
-            auto const response = handleApi(*engine, request, "");
+            auto const response = handleApi(*engine, request);
             CHECK_MESSAGE(response.status == 200, response.body);
         }
     };
@@ -903,7 +924,7 @@ TEST_CASE("v2 tags: create (409 exists with current), rename, case-only rename, 
     CHECK(engine->clip(a).tags == homeId + "," + goalId);
     // A case-only rename is a rename.
     REQUIRE(v2(*engine, "PATCH", "/tags/" + goalId, R"({"name":"WINNER"})").status == 200);
-    CHECK(engine->tagNames(goalId) == "WINNER");
+    CHECK(tagNames(*engine, goalId) == "WINNER");
     // Merge: Bench renamed to winner: a gets Winner once, Bench goes; the id left is Winner's; the colour.
     auto const merged = v2(*engine, "PATCH", "/tags/" + homeId, R"({"name":"winner","colour":"#00ff00"})");
     CHECK(merged.str("id") == goalId);
@@ -1066,7 +1087,7 @@ TEST_CASE("v2 config: export version 2 (tag ids, entry ids) and import of versio
     HttpRequest request;
     request.method = "GET";
     request.path = "/api/v2/config/export";
-    auto const exported = handleApi(*engine, request, "");
+    auto const exported = handleApi(*engine, request);
     REQUIRE(exported.status == 200);
     auto const doc = parsed(exported.body);
     CHECK(doc.get("version")->text == "2");
@@ -1098,7 +1119,7 @@ TEST_CASE("v2 config: export version 2 (tag ids, entry ids) and import of versio
     CHECK(imported.str("epoch") != epoch);
     CHECK(imported.rev() == 1);
     CHECK(second->clip(a).tags == tag);
-    CHECK(second->tagNames(tag) == "Goal");
+    CHECK(tagNames(*second, tag) == "Goal");
     CHECK(second->playlist(list).entries.at(0).id == entry);
     auto const fresh = v2(*second, "POST", "/playlists/" + list + "/entries", "{\"clip_id\":\"" + a + "\"}").str("id");
     CHECK(fresh != entry);
@@ -1109,7 +1130,7 @@ TEST_CASE("v2 config: export version 2 (tag ids, entry ids) and import of versio
                     std::to_string(at(9)) + R"(,"tags":"Save, goal"}],"playlists":[{"id":"playlist-78","name":"P","entries":[{"clip_id":"clip-77"}]}],"tags":["Save","Goal"],"tag_colours":{"save":"#0000ff"}})";
     auto const old = v2(*second, "POST", "/config/import", v1);
     REQUIRE_MESSAGE(old.status == 200, old.text);
-    CHECK(second->tagNames(second->clip("clip-77").tags) == "Save, Goal");
+    CHECK(tagNames(*second, second->clip("clip-77").tags) == "Save, Goal");
     CHECK(second->clip("clip-77").tags.find(tag) != std::string::npos); // Goal kept its id
     CHECK(!second->playlist("playlist-78").entries.at(0).id.empty());
     CHECK(v2(*second, "POST", "/config/import", "nope").code() == "bad_request");
@@ -1129,7 +1150,7 @@ TEST_CASE("v2 reads: renders, exports, workers, nmos, the preview map, the multi
         request.method = "GET";
         request.path = "/api/v2" + path;
         request.query = query;
-        return handleApi(*engine, request, "");
+        return handleApi(*engine, request);
     };
     CHECK(get("/renders").body == "[]");
     CHECK(get("/exports").status == 200);
@@ -1514,7 +1535,7 @@ TEST_CASE("review A9: the HTTP server's own refusals of /api/v2 are v2 errors: b
     auto const dir = v2Dir("a9-server");
     auto engine = v2Engine(dir, 2, 30);
     HttpServer server;
-    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request, ""); }, uploadBodyFiles(*engine));
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request); }, uploadBodyFiles(*engine));
     int const port = server.port();
     auto const check = [&](std::string const& response, int status, std::string const& code) {
         CHECK_MESSAGE(response.rfind("HTTP/1.1 " + std::to_string(status), 0) == 0, response);

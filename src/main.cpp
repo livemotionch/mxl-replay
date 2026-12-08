@@ -38,13 +38,6 @@
 #include <thread>
 #include <vector>
 
-#ifdef REPLAY_HAS_UI
-#include "ops/webui_generated.hpp"
-#endif
-#ifdef REPLAY_HAS_OPERATOR_UI
-#include "ops/operator_ui_generated.hpp"
-#endif
-
 extern char** environ;
 
 namespace
@@ -239,26 +232,13 @@ int main(int argc, char** argv)
             return status;
         });
         replay::HttpServer server;
-        std::string indexHtml;
-#ifdef REPLAY_HAS_UI
-        indexHtml = std::string(replay::webui::indexHtml());
-#endif
-        std::string operatorHtml;
-#ifdef REPLAY_HAS_OPERATOR_UI
-        operatorHtml = std::string(replay::webui::operatorHtml());
-#endif
         // HTTP first: /livez answers while the retained segments are indexed (minutes for
         // hours of buffer); /readyz and the API answer 503 until the buffer is open.
         if (engine.config().webEnable)
         {
             // Upload bodies go to a file in the storage directory as they arrive, not into memory (1.8.2).
-            auto uploads = replay::uploadBodyFiles(engine);
-            auto const v2Uploads = uploads.match;
-            uploads.match = [v2Uploads](std::string const& method, std::string const& path) {
-                return v2Uploads(method, path) || (method == "POST" && path == "/api/v1/uploads");
-            };
             server.start(
-                engine.config().webPort, [&](replay::HttpRequest const& request) { return replay::handleApi(engine, request, indexHtml, operatorHtml); }, uploads);
+                engine.config().webPort, [&](replay::HttpRequest const& request) { return replay::handleApi(engine, request); }, replay::uploadBodyFiles(engine));
             replay::logInfo("web_listen", {{"port", std::to_string(server.port())}});
         }
         engine.openBuffer();
@@ -495,7 +475,6 @@ int main(int argc, char** argv)
         auto next = std::chrono::steady_clock::now();
         // The status goes to the UIs ten times a second; every frame was 50 messages a second
         // per browser for a UI that draws at 10 Hz.
-        auto nextPush = next;
         std::uint64_t synthetic = 0;
         std::uint64_t lastSyntheticGrain = 0;
         while (!gStop.load())
@@ -517,11 +496,6 @@ int main(int argc, char** argv)
                     engine.ingestVideo(camera.index, 1, grainTai, std::move(frame));
                 }
                 ++synthetic;
-            }
-            if (engine.config().webEnable && std::chrono::steady_clock::now() >= nextPush)
-            {
-                server.broadcast(engine.statusJson());
-                nextPush = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
             }
             next += period;
             std::this_thread::sleep_until(next);

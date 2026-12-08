@@ -147,7 +147,6 @@ struct Config
     int outputSlackGrains = 2;
     // A connected camera input that records nothing for this long logs recording_stopped.
     double inputStallS = 2;
-    bool playOnFirstClick = false;
     bool allowCpuInterp = false;
     double storageMinMbps = 100;
     // Per camera: frames queued in memory for the ring's writer thread (MiB); 0 writes on the recorder's thread.
@@ -211,8 +210,6 @@ struct Config
     int mediamtxWhepPort = 8689;
     int mediamtxHlsPort = 8688;
     int mediamtxIcePort = 8489;
-    // CSP frame-ancestors of the /widget pages; /widgets answers these origins with CORS.
-    std::string widgetFrameAncestors = "'self'";
     // TSL UMD 5.0 tally (SPECIFICATION.md §8.8). The ports are next to the multiviewer's (8910/8911) and the
     // monitor's (8912/8913), so all three can share a host network.
     bool tslEnable = false;

@@ -1,5 +1,7 @@
 # Stream Deck for clips and playlists (concept)
 
+> Written before 1.8.7-lm.15: the `/api/v1` paths, the events WebSocket and the built-in web UI described here were removed then (SPECIFICATION.md §14.11). The replay is operated through the Livemotion stack with instance sync and the commands of `/api/v2` (§14.8, §14.9).
+
 Status: concept, not built. It builds on the operators of `SPECIFICATION.md` §8.9, the shotbox and
 playlists of §7 and §8.1, and the Behringer X-Touch One over Web MIDI (`web/src/midi.js`, branch
 `feat/operators-multiview`). The EVS LSM remote was the starting point (Multicam LSM operating manual

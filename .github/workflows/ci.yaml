@@ -22,14 +22,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            operator-ui/package-lock.json
-
       - name: Install CUDA toolkit
         run: |
           curl -fsSL -o /tmp/cuda-keyring.deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
@@ -52,14 +44,6 @@ jobs:
             libboost-date-time-dev libboost-regex-dev libboost-random-dev \
             libboost-filesystem-dev libcpprest-dev nlohmann-json3-dev \
             libssl-dev libavahi-compat-libdnssd-dev uuid-dev
-
-      - name: Build the web UI
-        working-directory: web
-        run: npm ci --no-fund --no-audit && npm run build
-
-      - name: Build the operator screen
-        working-directory: operator-ui
-        run: npm ci --no-fund --no-audit && npm run build
 
       - name: Build MXL
         run: |

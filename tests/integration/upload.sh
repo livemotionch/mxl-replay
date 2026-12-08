@@ -70,7 +70,7 @@ done
 
 # Over the limit: 413, before any conversion.
 code=$("$CURL" -s -o "$DIR/big.json" -w '%{http_code}' -X POST -H 'content-type: application/octet-stream' \
-  --data-binary "@$DIR/big.bin" "http://127.0.0.1:${PORT}/api/v1/uploads?name=big")
+  --data-binary "@$DIR/big.bin" "http://127.0.0.1:${PORT}/api/v2/uploads?name=big")
 test "$code" = 413
 grep -q REPLAY_UPLOAD_MAX_MB "$DIR/big.json"
 kill -TERM "$PID"
@@ -91,7 +91,7 @@ for _ in $(seq 1 200); do
   sleep 0.1
 done
 "$CURL" -sf -o "$DIR/clip.json" -X POST -H 'content-type: application/octet-stream' \
-  --data-binary "@$DIR/clip.y4m" "http://127.0.0.1:${PORT}/api/v1/uploads?name=long" &
+  --data-binary "@$DIR/clip.y4m" "http://127.0.0.1:${PORT}/api/v2/uploads?name=long" &
 UPLOAD=$!
 during=0
 for _ in $(seq 1 100); do
@@ -106,20 +106,19 @@ done
 wait "$UPLOAD"
 grep -q '"kind":"clip"' "$DIR/clip.json"
 echo "livez answered $during times during the upload"
-"$CURL" -sf "http://127.0.0.1:${PORT}/api/v1/clips" | python3 -c '
+"$CURL" -sf "http://127.0.0.1:${PORT}/api/v2/state?c=clips" | python3 -c '
 import json, sys
-doc = json.load(sys.stdin)
-clips = doc if isinstance(doc, list) else doc["clips"]
+clips = json.load(sys.stdin)["state"]["clips"]
 long = [c for c in clips if c["name"] == "long"]
 assert long, clips
 frames = (long[0]["out_ns"] - long[0]["in_ns"]) // 20000000 + 1
 assert frames == 1500, frames
 '
 "$CURL" -sf -X POST -H 'content-type: application/octet-stream' --data-binary "@$DIR/tone.wav" \
-  "http://127.0.0.1:${PORT}/api/v1/uploads?name=tone" | grep -q '"kind":"audio"'
+  "http://127.0.0.1:${PORT}/api/v2/uploads?name=tone" | grep -q '"kind":"audio"'
 # A damaged JPEG: 400, and the replay keeps running (libjpeg's default error handler called exit()).
 code=$("$CURL" -s -o "$DIR/damaged.json" -w '%{http_code}' -X POST -H 'content-type: image/jpeg' \
-  --data-binary "@$DIR/damaged.jpg" "http://127.0.0.1:${PORT}/api/v1/uploads?name=damaged")
+  --data-binary "@$DIR/damaged.jpg" "http://127.0.0.1:${PORT}/api/v2/uploads?name=damaged")
 test "$code" = 400
 kill -0 "$PID"
 "$CURL" -sf "http://127.0.0.1:${PORT}/livez" | grep -q ok

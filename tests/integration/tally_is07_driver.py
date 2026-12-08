@@ -26,7 +26,8 @@ def request(url, method="GET", body=None):
 
 
 def status():
-    return request(API + "/api/v1/status")
+    """The channels and cameras of the state (rows by id, as the stack's Tally page reads them)."""
+    return request(API + "/api/v2/state?c=channels,cameras")["state"]
 
 
 def metric(name):
@@ -103,7 +104,7 @@ preview = receivers["LSM A Tally Preview"]["id"]
 camera = receivers["Cam 1 Tally Program"]["id"]
 
 assert channel("tally_state") == {"program": False, "preview": False, "link": "none", "path": "none"}
-request(API + "/api/v1/channels/1/transport", "POST", {"command": "pause"})
+request(API + "/api/v2/channels/1/transport", "POST", {"command": "pause"})
 wait("channel paused", lambda: channel("shot") == "paused" or channel("shot"))
 
 source = start_source(f"{PGM}=false", f"{PVW}=true")
@@ -138,7 +139,7 @@ try:
     wait("health commands", lambda: request(SOURCE + "/log")["health"] >= 1 or request(SOURCE + "/log")["health"], timeout=7)
 
     # The source goes away: lost at once (connection closed), off, nothing plays.
-    request(API + "/api/v1/channels/1/transport", "POST", {"command": "pause"})
+    request(API + "/api/v2/channels/1/transport", "POST", {"command": "pause"})
     wait("channel paused", lambda: channel("shot") == "paused" or channel("shot"))
     source.kill()
     source.wait()

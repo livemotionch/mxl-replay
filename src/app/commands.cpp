@@ -522,7 +522,7 @@ Engine::Answer Engine::saveSpeed(int channel)
             entry.speed = speed;
             if (changed)
             {
-                updatePlaylist(list, false);
+                updatePlaylist(list);
                 recueAfterEdit({}, {entryId}, 0);
             }
             answer.add("playlist_id", jq(list.id)).add("entry_id", jq(entryId)).add("speed", number(speed));
@@ -663,7 +663,6 @@ Engine::Answer Engine::clipTag(std::string const& clipId, std::string const& tag
     clip.tags = joinTagIds(ids);
     catalog_.upsertClip(clip);
     ++catalogVersion_;
-    listsChanged();
     return {};
 }
 
@@ -887,7 +886,7 @@ Engine::Answer Engine::addEntry(std::string const& playlistId, PlaylistEntry ent
     }
     entry.id.clear(); // the catalog gives it a new one
     list.entries.insert(list.entries.begin() + static_cast<std::ptrdiff_t>(at), entry);
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     Answer answer;
     answer.status = 201;
     answer.add("id", jq(catalog_.playlist(playlistId).entries[at].id));
@@ -914,7 +913,7 @@ Engine::Answer Engine::replaceEntry(std::string const& playlistId, PlaylistEntry
     }
     bool const recue = playsDifferently(entry, edited);
     entry = edited;
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     if (recue)
     {
         recueAfterEdit({}, {edited.id}, 0);
@@ -947,7 +946,7 @@ Engine::Answer Engine::moveEntry(std::string const& playlistId, std::string cons
     list.entries.erase(list.entries.begin() + index);
     auto const at = after.empty() ? 0 : entryIndex(list, after) + 1;
     list.entries.insert(list.entries.begin() + at, entry);
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     return {};
 }
 
@@ -965,7 +964,7 @@ Engine::Answer Engine::deleteEntry(std::string const& playlistId, std::string co
         return failed("not_found", "unknown entry " + entryId);
     }
     list.entries.erase(list.entries.begin() + index);
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     return {};
 }
 
@@ -987,7 +986,7 @@ Engine::Answer Engine::editEntries(std::string const& playlistId, std::function<
             changed.insert(entry.id);
         }
     }
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     if (!changed.empty())
     {
         recueAfterEdit({}, changed, 0);
@@ -1004,7 +1003,7 @@ Engine::Answer Engine::clearEntries(std::string const& playlistId)
         return failed("not_found", "unknown playlist " + playlistId);
     }
     list.entries.clear();
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     return {};
 }
 
@@ -1078,7 +1077,7 @@ Engine::Answer Engine::copyForEntry(std::string const& playlistId, std::string c
     }
     // The entry plays the copy from now on; the marks stay.
     list.entries[static_cast<std::size_t>(index)].clipId = copy.id;
-    updatePlaylist(list, false);
+    updatePlaylist(list);
     transaction.commit();
     // Unless the channel plays, it is cued again on the entry (at the copy's IN: the marks).
     if (!runtime.scheduler.playing)

@@ -292,14 +292,14 @@ std::vector<std::string> configKeys()
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_STORAGE_STRIPES", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RIFE_PROVIDER", "REPLAY_GPU", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
-        "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_OUTPUT_SLACK_GRAINS", "REPLAY_PLAY_ON_FIRST_CLICK", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS", "REPLAY_WRITE_QUEUE_MB",
+        "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_OUTPUT_SLACK_GRAINS", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS", "REPLAY_WRITE_QUEUE_MB",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
         "MXL_HISTORY_DURATION", "MXL_CLEANUP_ON_EXIT", "SHUTDOWN_TIMEOUT_S", "NMOS_ENABLE", "NMOS_REGISTRY_ADDRESS", "NMOS_REGISTRY_PORT",
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "WIDGET_FRAME_ANCESTORS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -597,11 +597,14 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     std::map<std::string, std::string> const& state)
 {
     auto const known = configKeys();
+    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.15): ignored where they are still set.
+    static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK"};
+    auto const isRetired = [](std::string const& key) { return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; }); };
     auto rejectUnknown = [&](std::map<std::string, std::string> const& source, char const* origin) {
         for (auto const& [key, value] : source)
         {
             (void)value;
-            if (std::find(known.begin(), known.end(), key) == known.end() && !knownIndexed(key))
+            if (std::find(known.begin(), known.end(), key) == known.end() && !knownIndexed(key) && !isRetired(key))
             {
                 throw ConfigError(std::string("unknown configuration key ") + key + " in " + origin);
             }
@@ -798,11 +801,6 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.outputSlackGrains = parseInt("REPLAY_OUTPUT_SLACK_GRAINS", take(values, "REPLAY_OUTPUT_SLACK_GRAINS", "2"), 1, 25);
     cfg.inputStallS = parseDouble("REPLAY_INPUT_STALL_S", take(values, "REPLAY_INPUT_STALL_S", "2"), 0.1, 3600);
     bool flag = false;
-    if (!parseBool(take(values, "REPLAY_PLAY_ON_FIRST_CLICK", "false"), &flag))
-    {
-        throw ConfigError("REPLAY_PLAY_ON_FIRST_CLICK must be a boolean");
-    }
-    cfg.playOnFirstClick = flag;
     if (!parseBool(take(values, "REPLAY_ALLOW_CPU_INTERP", "false"), &flag))
     {
         throw ConfigError("REPLAY_ALLOW_CPU_INTERP must be a boolean");
@@ -938,19 +936,6 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     if (cfg.previewMultiviewMaxHeight % 2 != 0)
     {
         throw ConfigError("PREVIEW_MULTIVIEW_MAX_HEIGHT must be even");
-    }
-    cfg.widgetFrameAncestors = take(values, "WIDGET_FRAME_ANCESTORS", "");
-    if (cfg.widgetFrameAncestors.find_first_not_of(' ') == std::string::npos)
-    {
-        cfg.widgetFrameAncestors = Config{}.widgetFrameAncestors;
-    }
-    // One CSP directive's source list: a ';' or ',' would start another directive or policy.
-    for (unsigned char const c : cfg.widgetFrameAncestors)
-    {
-        if (c < 0x20 || c == 0x7f || c == ';' || c == ',')
-        {
-            throw ConfigError("WIDGET_FRAME_ANCESTORS must be a CSP source list, e.g. 'self' https://designer.example");
-        }
     }
     if (cfg.previewMode == "webrtc" && cfg.previewPublishUrl.empty())
     {

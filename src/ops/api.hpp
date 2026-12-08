@@ -8,8 +8,10 @@
 
 namespace replay
 {
-// `operatorHtml`: the LSM operator screen at /operator (empty: not embedded).
-HttpResponse handleApi(Engine& engine, HttpRequest const& request, std::string const& indexHtml, std::string const& operatorHtml = {});
+// The HTTP API on WEB_PORT (SPECIFICATION.md §14.10).
+HttpResponse handleApi(Engine& engine, HttpRequest const& request);
+// GET /api/v2/nmos: the node, its receivers and senders.
+[[nodiscard]] std::string nmosJson(Engine& engine);
 // /api/v2 (SPECIFICATION.md §14.8) but /api/v2/sync and /api/v2/state: the commands and the reads that stay. handleApi
 // passes these on.
 HttpResponse handleApiV2(Engine& engine, HttpRequest const& request);

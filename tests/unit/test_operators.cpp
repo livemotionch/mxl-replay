@@ -61,7 +61,7 @@ HttpResponse call(Engine& engine, std::string method, std::string path, std::str
     request.method = std::move(method);
     request.path = std::move(path);
     request.body = std::move(body);
-    return handleApi(engine, request, "");
+    return handleApi(engine, request);
 }
 } // namespace
 
@@ -242,7 +242,7 @@ TEST_CASE("import: control applies at once, operators and ownership need a resta
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("OP3_LABEL") != std::string::npos);
     engine.openBuffer();
-    CHECK(call(engine, "POST", "/api/v1/config/import", R"({"OP3_LABEL":"Three"})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/config/import", R"({"OP3_LABEL":"Three"})").status == 400);
     std::filesystem::remove_all(dir);
 }
 
@@ -312,7 +312,7 @@ TEST_CASE("channel commands do not change control; the status and the API show t
     std::string error;
     auto const clip = engine.createClip(2, "c", false, false, error);
     REQUIRE(!clip.empty());
-    engine.playClip(2, clip);
+    (void)engine.cueShot(2, clip, {}, {}, true);
     (void)engine.render(2, 30 * period);
     CHECK(controlled(engine, 1) == "1");
     CHECK(controlled(engine, 2) == "3");
@@ -337,25 +337,25 @@ TEST_CASE("channel commands do not change control; the status and the API show t
     CHECK(channels.at(0).get("operator")->text == "1");
     CHECK(channels.at(2).get("operator")->text == "2");
 
-    // The API: control answers the status; 400 for a channel not owned or an empty list, 404 for an unknown operator.
-    CHECK(call(engine, "GET", "/api/v1/operators").body.find("\"label\":\"Left\"") != std::string::npos);
-    CHECK(call(engine, "GET", "/api/v1/operators/2").status == 200);
-    CHECK(call(engine, "GET", "/api/v1/operators/3").status == 404);
-    auto response = call(engine, "POST", "/api/v1/operators/1/control", R"({"channels":[2]})");
+    // The API: control answers {epoch, rev}; 400 for a channel not owned or an empty list, 404 for an unknown operator.
+    CHECK(call(engine, "GET", "/api/v2/state/operators/1").body.find("\"label\":\"Left\"") != std::string::npos);
+    CHECK(call(engine, "GET", "/api/v2/state/operators/2").status == 200);
+    CHECK(call(engine, "GET", "/api/v2/state/operators/3").status == 404);
+    auto response = call(engine, "POST", "/api/v2/operators/1/control", R"({"channels":[2]})");
     CHECK(response.status == 200);
-    CHECK(response.body.find("\"operators\":[") != std::string::npos);
+    CHECK(response.body.find("\"rev\":") != std::string::npos);
     CHECK(controlled(engine, 1) == "2");
-    CHECK(call(engine, "POST", "/api/v1/operators/1/control", R"({"channels":[3]})").status == 400);
-    CHECK(call(engine, "POST", "/api/v1/operators/1/control", R"({"channels":[]})").status == 400);
-    CHECK(call(engine, "POST", "/api/v1/operators/1/control", R"({"channels":"2"})").status == 400);
-    CHECK(call(engine, "POST", "/api/v1/operators/1/control", "{}").status == 400);
-    CHECK(call(engine, "POST", "/api/v1/operators/9/control", R"({"channels":[1]})").status == 404);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/control", R"({"channels":[3]})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/control", R"({"channels":[]})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/control", R"({"channels":"2"})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/control", "{}").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/operators/9/control", R"({"channels":[1]})").status == 404);
     // Exact paths only.
-    CHECK(call(engine, "POST", "/api/v1/operators/1/anything/control", R"({"channels":[1]})").status == 404);
-    CHECK(call(engine, "POST", "/api/v1/operators/1/control/", R"({"channels":[1]})").status == 404);
-    CHECK(call(engine, "GET", "/api/v1/operators/1/x/multiview/layout").status == 404);
-    CHECK(call(engine, "GET", "/api/v1/operators/1/layout").status == 404);
-    CHECK(call(engine, "GET", "/api/v1/operators/1/multiview/layout").status == 200);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/anything/control", R"({"channels":[1]})").status == 404);
+    CHECK(call(engine, "POST", "/api/v2/operators/1/control/", R"({"channels":[1]})").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/operators/1/x/multiview/layout").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/operators/1/layout").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/operators/1/multiview/layout").status == 200);
     CHECK(controlled(engine, 1) == "2");
     // The multiview follows the new primary.
     doc = status(engine);

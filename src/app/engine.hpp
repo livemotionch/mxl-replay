@@ -136,8 +136,6 @@ struct MultiviewState
     std::vector<Camera> cameras;
 };
 
-// Tag ids as names with a map from Engine::tagNameMap().
-[[nodiscard]] std::string tagNamesWith(std::map<std::string, std::string> const& names, std::string const& ids);
 
 class Engine
 {
@@ -152,10 +150,6 @@ public:
     // clips again. Call once, before recording, playout or the API use the engine.
     void openBuffer();
     [[nodiscard]] bool bufferReady() const { return bufferReady_; }
-    // The lists (clips, playlists, tags, marks, audio items) changed: the status's lists_version counts up, so every
-    // client reads them again at once instead of at its next poll.
-    void listsChanged() { listsVersion_.fetch_add(1, std::memory_order_relaxed); }
-    [[nodiscard]] std::uint64_t listsVersion() const { return listsVersion_.load(std::memory_order_relaxed); }
 
     [[nodiscard]] Config const& config() const { return config_; }
     [[nodiscard]] Metrics& metrics() { return metrics_; }
@@ -283,42 +277,9 @@ public:
     [[nodiscard]] std::vector<Tag> tags() const;
     // A comma list of names as tag ids (any case finds a tag; a name with none makes one at the list's end).
     std::string tagIdsFor(std::string const& names);
-    // Tag ids as their names ("Goal, Home"; /api/v1 and the export). For many clips: tagNameMap() once and
-    // tagNamesWith().
-    [[nodiscard]] std::string tagNames(std::string const& ids) const;
-    [[nodiscard]] std::map<std::string, std::string> tagNameMap() const;
-    // Empty, or why a comma list of names cannot be written: a name that no tag has must be a tag (1–40
-    // characters, no comma). A tag kept from before 1.8.7-lm.15 may be longer.
-    [[nodiscard]] std::string checkTagNames(std::string const& names) const;
-    // The list as it was (/api/v1: a failed clip write takes back the tags it made).
-    void setTags(std::vector<Tag> const& tags);
-    // The list's names, in order.
-    [[nodiscard]] std::vector<std::string> tagList() const;
-    void setTagList(std::vector<std::string> const& tags);
-    // Adds a tag to the list (nothing when it is there, any case). False with `error` when it is not a tag.
-    bool addTag(std::string const& name, std::string& error);
-    // Every tag of the list or of a clip, with the clips that have it: most used first, then in list order.
-    struct TagUse
-    {
-        std::string name;
-        int clips = 0;
-        // "#rrggbb", or empty: no colour of its own (1.8.7-lm.14).
-        std::string colour;
-    };
-    // A tag's colour ("#rrggbb"; empty removes it). False with `error` for a tag that is not one or a colour that is
-    // not "#rrggbb".
-    bool setTagColour(std::string const& tag, std::string const& colour, std::string& error);
-    [[nodiscard]] std::vector<TagUse> tagUse() const;
-    // Renames a tag on the list and on every clip that has it (into an existing tag: the two become one). False with
-    // `error` when `to` is not a tag or `from` is on neither. `changed`: the clips renamed.
-    bool renameTag(std::string const& from, std::string const& to, std::string& error, int& changed);
     [[nodiscard]] std::vector<ClipRef> clips() const;
     // Empty id when unknown.
     [[nodiscard]] ClipRef clip(std::string const& id) const;
-    // A shotbox button: a clip id or a playlist id. One click cues, the next plays, the next
-    // pauses, the next resumes (REPLAY_PLAY_ON_FIRST_CLICK: play, pause, resume).
-    ShotState shotClick(int channel, std::string const& id);
-    void playClip(int channel, std::string const& clipId);
 
     std::string createPlaylist(std::string const& name, std::vector<PlaylistEntry> const& entries, bool loop = false, AuxTrack const& aux = {});
     // An aux source: "" (none), a clip or an audio item.
@@ -329,11 +290,10 @@ public:
     bool renameAudioItem(std::string const& id, std::string const& name);
     // Removes the item and its file, and the aux of the playlists that use it. False when unknown.
     bool deleteAudioItem(std::string const& id);
-    // False when the id is unknown. A channel playing the playlist stays on its entry (by its id). `matchClips`
-    // (/api/v1, entries written whole): an entry without an id takes the id of an old one with its clip, and a channel
-    // whose entry went stays on an entry with its clip; the v2 commands give every entry its id and pass false. A
-    // channel whose entry goes keeps its clip, position and shot (cued becomes paused; SPECIFICATION.md §14.9).
-    bool updatePlaylist(Catalog::Playlist const& playlist, bool matchClips = true);
+    // False when the id is unknown. Entries keep their ids (one without an id is new: the catalog gives it one). A channel
+    // playing the playlist stays on its entry (by its id); a channel whose entry goes keeps its clip, position and shot
+    // (cued becomes paused; SPECIFICATION.md §14.9).
+    bool updatePlaylist(Catalog::Playlist const& playlist);
     bool deletePlaylist(std::string const& id);
     [[nodiscard]] std::vector<Catalog::Playlist> playlists() const;
     // Empty id when unknown.
@@ -454,9 +414,9 @@ public:
     bool setRouteState(int camera, int phase, bool video, Route const& expected, std::string const& state);
     [[nodiscard]] Route route(int camera, int phase, bool video) const;
 
-    // `version` 2 (/api/v2/config/export, SPECIFICATION.md §14.12): clip tags as tag ids, entries with their ids, the tags
-    // as [{id, name, colour}]; 1: names (/api/v1).
-    [[nodiscard]] std::string exportConfigJson(int version = 1) const;
+    // GET /api/v2/config/export (SPECIFICATION.md §14.12): version 2, clip tags as tag ids, entries with their ids, the
+    // tags as [{id, name, colour}]. The import takes version 2 and version 1 (names).
+    [[nodiscard]] std::string exportConfigJson() const;
     struct ImportResult
     {
         bool ok = false;
@@ -1073,8 +1033,6 @@ private:
     std::uint64_t clipSerial_ = 1;
     // Bumped by every catalog change a channel's cached playlist depends on.
     std::uint64_t catalogVersion_ = 0;
-    // Bumped by every change of the lists a client shows (listsChanged()); in the status as lists_version.
-    std::atomic<std::uint64_t> listsVersion_{0};
     std::string libraryDir_;
     // Instance sync: the committed state and its ring, the hub, the catalog versions last committed, the channels
     // that changed course since the last capture (with mutex_), and the config's slow fields (render engines, read at

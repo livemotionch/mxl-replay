@@ -94,7 +94,6 @@ public:
     void start(int port, HttpHandler handler, HttpBodyFiles bodyFiles = {});
     void stop();
     [[nodiscard]] int port() const;
-    void broadcast(std::string const& text);
 
 private:
     struct Impl;

@@ -4,12 +4,17 @@
 #include "ops/api.hpp"
 
 #include "media/timebase.hpp"
+#include "ops/preview.hpp"
+#include "playout/multiview.hpp"
 #include "playout/transition.hpp"
 #include "library/tags.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
 
+#include <sys/resource.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <limits>
@@ -344,26 +349,128 @@ Answer readEntry(Json const& body, PlaylistEntry& entry, std::string* clip, bool
     return {};
 }
 
-// An /api/v2 read that /api/v1 answers the same way: its answer, errors in the v2 form.
-HttpResponse viaV1(Engine& engine, HttpRequest const& request)
+// A JPEG (`maxAge` seconds of cache: a clip's IN frame does not change); 404 not_found without a picture.
+HttpResponse jpeg(Engine& engine, std::vector<std::uint8_t> const& bytes, int maxAge = 0)
 {
-    auto copy = request;
-    copy.path = "/api/v1" + request.path.substr(std::strlen("/api/v2"));
-    auto response = handleApi(engine, copy, "");
-    if (response.status >= 400)
+    if (bytes.empty())
     {
-        Json body;
-        std::string message = "not found";
-        if (parseJson(response.body, body))
-        {
-            if (auto const* field = body.get("error"); field != nullptr && field->kind == Json::Kind::String)
-            {
-                message = field->text;
-            }
-        }
-        return v2ErrorResponse(engine, response.status, response.status == 404 ? "not_found" : response.status == 400 ? "bad_request" : "internal", message);
+        return v2ErrorResponse(engine, 404, "not_found", "no picture");
     }
+    HttpResponse response;
+    response.contentType = "image/jpeg";
+    response.body.assign(reinterpret_cast<char const*>(bytes.data()), bytes.size());
+    response.cacheControl = maxAge > 0 ? "max-age=" + std::to_string(maxAge) : "no-store";
     return response;
+}
+
+// The reads that stay (§14.10): the previews, the multiview's layout and picture, an export's file, NMOS, the map.
+std::optional<HttpResponse> read(Engine& engine, std::vector<std::string> const& s, HttpRequest const& request)
+{
+    auto const& cfg = engine.config();
+    auto const& c = s[0];
+    if (s.size() == 1 && c == "nmos")
+    {
+        return json(200, nmosJson(engine));
+    }
+    if (s.size() == 2 && c == "preview" && s[1] == "map")
+    {
+        return json(200, previewMapJson(cfg));
+    }
+    bool const preview = s.size() == 3 && s[2] == "preview.jpg";
+    // Never both (SPECIFICATION.md §8.6): with the WebRTC mosaic no live camera or channel JPEG is made. A camera's
+    // stored frame at a position (?tai_ns=, the synced pick) is not in the mosaic and still answers.
+    if (preview && cfg.previewMode == "webrtc" && (c == "channels" || (c == "cameras" && queryValue(request.query, "tai_ns").empty())))
+    {
+        return v2ErrorResponse(engine, 404, "not_found", "the previews are WebRTC (REPLAY_PREVIEW_MODE=webrtc), see /api/v2/preview/map");
+    }
+    if (preview && c == "cameras")
+    {
+        int const camera = indexOf(s[1]);
+        if (camera < 1 || camera > cfg.inputs)
+        {
+            return v2ErrorResponse(engine, 404, "not_found", "unknown camera");
+        }
+        if (auto const at = queryValue(request.query, "tai_ns"); !at.empty())
+        {
+            Json number;
+            number.kind = Json::Kind::Number;
+            number.text = at;
+            auto const ns = jsonUnsigned(number);
+            if (!ns)
+            {
+                return v2ErrorResponse(engine, 400, "bad_request", "tai_ns must be a non-negative integer");
+            }
+            return jpeg(engine, engine.cameraPreviewJpegAt(camera, *ns));
+        }
+        return jpeg(engine, engine.cameraPreviewJpeg(camera));
+    }
+    if (preview && c == "channels")
+    {
+        int const channel = indexOf(s[1]);
+        if (channel < 1 || channel > cfg.channels)
+        {
+            return v2ErrorResponse(engine, 404, "not_found", "unknown channel");
+        }
+        return jpeg(engine, engine.previewJpeg(channel));
+    }
+    if (s.size() == 3 && c == "clips" && s[2] == "thumbnail.jpg")
+    {
+        return jpeg(engine, engine.clipThumbnailJpeg(s[1]), 3600);
+    }
+    if (s.size() == 3 && c == "exports" && s[2] == "file")
+    {
+        std::string filePath;
+        std::string name;
+        if (!engine.exportFile(s[1], filePath, name))
+        {
+            return v2ErrorResponse(engine, 404, "not_found", "unknown or unfinished export");
+        }
+        HttpResponse response;
+        response.contentType = name.size() > 4 && name.compare(name.size() - 4, 4, ".mov") == 0 ? "video/quicktime" : "video/mp4";
+        response.filePath = filePath;
+        response.cacheControl = "no-store";
+        response.headers.emplace_back("Content-Disposition", "attachment; filename=\"" + name + "\"");
+        return response;
+    }
+    if (s.size() == 4 && c == "operators" && s[2] == "multiview")
+    {
+        int const op = indexOf(s[1]);
+        auto const operators = engine.operators();
+        auto const* found = operators.find(op);
+        if (found == nullptr)
+        {
+            return v2ErrorResponse(engine, 404, "not_found", "unknown operator");
+        }
+        if (s[3] == "layout")
+        {
+            std::vector<int> cameras;
+            for (auto const& camera : cfg.cameras)
+            {
+                cameras.push_back(camera.index);
+            }
+            auto const layout = multiviewLayout(cfg.format.width, cfg.format.height, found->channels, cameras);
+            auto const rect = [](MultiviewRect const& r) {
+                return "\"x\":" + std::to_string(r.x) + ",\"y\":" + std::to_string(r.y) + ",\"w\":" + std::to_string(r.w) + ",\"h\":" + std::to_string(r.h);
+            };
+            std::string out = "{\"operator\":" + std::to_string(op) + ",\"enabled\":" + (found->multiview ? "true" : "false") + ",\"width\":" +
+                              std::to_string(layout.width) + ",\"height\":" + std::to_string(layout.height) + ",\"header\":{" + rect(layout.header) + "},\"tiles\":[";
+            for (std::size_t i = 0; i < layout.tiles.size(); ++i)
+            {
+                auto const& tile = layout.tiles[i];
+                out += (i > 0 ? "," : "") + std::string("{\"kind\":\"") + tile.kind + "\",\"index\":" + std::to_string(tile.index) + "," + rect(tile.rect) + "}";
+            }
+            return json(200, out + "]}");
+        }
+        if (s[3] == "preview.jpg")
+        {
+            if (!found->multiview)
+            {
+                return v2ErrorResponse(engine, 404, "not_found", "operator " + std::to_string(op) + " has no multiview (OP" + std::to_string(op) + "_MULTIVIEW)");
+            }
+            return jpeg(engine, engine.multiviewPreviewJpeg(op));
+        }
+    }
+    return std::nullopt;
 }
 
 std::string v2Paths(std::string text)
@@ -767,7 +874,8 @@ Answer clipsCommand(Engine& engine, std::vector<std::string> const& s, std::stri
         {
             return bad(fields.error());
         }
-        if (clip.outNs <= clip.inNs)
+        // A range that is given must be one (a one-frame upload keeps IN = OUT while other fields change).
+        if ((fields.has("in_ns") || fields.has("out_ns")) && clip.outNs <= clip.inNs)
         {
             return bad("out_ns must be after in_ns");
         }
@@ -923,7 +1031,7 @@ Answer playlistsCommand(Engine& engine, std::vector<std::string> const& s, std::
         {
             return answer;
         }
-        engine.updatePlaylist(list, false);
+        engine.updatePlaylist(list);
         return {};
     }
     if (s.size() == 2 && method == "DELETE")
@@ -1313,7 +1421,7 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
             if (auto list = engine.playlist(auxFor); !list.id.empty())
             {
                 list.aux.source = id;
-                engine.updatePlaylist(list, false);
+                engine.updatePlaylist(list);
             }
             else
             {
@@ -1323,6 +1431,7 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
         written = engine.commitSync();
     };
     std::string problem;
+    auto const begun = std::chrono::steady_clock::now();
     auto const id = !request.bodyPath.empty() ? engine.uploadFile(request.bodyPath, name, problem, stored)
                                               : engine.upload(reinterpret_cast<std::uint8_t const*>(request.body.data()), request.body.size(), name, problem, stored);
     if (id.empty())
@@ -1337,8 +1446,31 @@ HttpResponse upload(Engine& engine, HttpRequest const& request)
         }
         return failed(400, "bad_request", problem);
     }
+    auto const convertMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun).count();
+    // An audio-only file is an audio item (1.6.0).
     bool const audio = id.rfind(kAudioItemPrefix, 0) == 0;
-    logInfo("upload_stored", {{"id", id}, {"kind", audio ? "audio" : "clip"}, {"name", name}, {"bytes", std::to_string(bytes)}, {"aux_for", auxFor}});
+    std::uint64_t frames = 0;
+    double seconds = 0;
+    if (audio)
+    {
+        seconds = static_cast<double>(engine.audioItem(id).samples) / 48000.0;
+    }
+    else if (auto const clip = engine.clip(id); !clip.id.empty())
+    {
+        auto const period = static_cast<std::uint64_t>(framePeriodNs(engine.config().format.rateNum, engine.config().format.rateDen));
+        frames = (clip.outNs - clip.inNs) / period + 1;
+        seconds = static_cast<double>(frames * period) / 1e9;
+    }
+    // The process's peak resident memory so far (the 1.8.2 fix keeps it flat while an upload converts).
+    rusage usage{};
+    ::getrusage(RUSAGE_SELF, &usage);
+    std::ostringstream secondsText;
+    secondsText.setf(std::ios::fixed);
+    secondsText.precision(2);
+    secondsText << seconds;
+    logInfo("upload_stored", {{"id", id}, {"kind", audio ? "audio" : "clip"}, {"name", name}, {"bytes", std::to_string(bytes)},
+                                 {"frames", std::to_string(frames)}, {"seconds", secondsText.str()}, {"convert_ms", std::to_string(convertMs)},
+                                 {"peak_rss_mb", std::to_string(usage.ru_maxrss / 1024)}, {"aux_for", auxFor}});
     // The playlist of aux_for was deleted while the file was stored: 404, the upload kept (its id and kind).
     Answer answer = auxGone ? Engine::failed("not_found", "playlist " + auxFor + " was deleted during the upload; the upload is stored") : Answer{};
     answer.status = auxGone ? 404 : 201;
@@ -1385,7 +1517,8 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
 {
     auto const s = segmentsOf(request.path.substr(std::strlen("/api/v2")));
     auto const method = request.method.empty() ? std::string("GET") : request.method;
-    if (s.empty())
+    // Exact paths: no empty segment ("//", a trailing "/").
+    if (s.empty() || request.path.find("//") != std::string::npos || request.path.back() == '/')
     {
         return v2ErrorResponse(engine, 404, "not_found", "no such command");
     }
@@ -1403,16 +1536,11 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
         }
         if (s.size() == 2 && c == "config" && s[1] == "export")
         {
-            return json(200, engine.exportConfigJson(2));
+            return json(200, engine.exportConfigJson());
         }
-        bool const delegated = (s.size() == 1 && c == "nmos") || (s.size() == 2 && c == "preview" && s[1] == "map") ||
-                               (s.size() == 3 && c == "exports" && s[2] == "file") ||
-                               (s.size() == 3 && (c == "cameras" || c == "channels") && s[2] == "preview.jpg") ||
-                               (s.size() == 3 && c == "clips" && s[2] == "thumbnail.jpg") ||
-                               (s.size() == 4 && c == "operators" && s[2] == "multiview" && (s[3] == "layout" || s[3] == "preview.jpg"));
-        if (delegated)
+        if (auto response = read(engine, s, request))
         {
-            return viaV1(engine, request);
+            return std::move(*response);
         }
         return v2ErrorResponse(engine, 404, "not_found", "no such read (the state: GET /api/v2/state)");
     }

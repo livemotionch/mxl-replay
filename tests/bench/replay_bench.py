@@ -118,10 +118,10 @@ def main():
                     raise SystemExit(f"the replay exited with {proc.returncode}: see {work}/replay.log")
                 time.sleep(0.1)
         time.sleep(15)
-        status = request(a.port, "GET", "/api/v1/status")
-        back = int(status["tai_ns"]) - 10_000_000_000
+        state = request(a.port, "GET", "/api/v2/state?c=config&motion=channels")
+        back = int(state["tai_ns"]) - 10_000_000_000
         for c in range(1, a.channels + 1):
-            base = f"/api/v1/channels/{c}"
+            base = f"/api/v2/channels/{c}"
             request(a.port, "POST", f"{base}/angle", {"camera": (c - 1) % a.inputs + 1})
             request(a.port, "POST", f"{base}/mode", {"motion": a.motion})
             request(a.port, "POST", f"{base}/position", {"tai_ns": back})
@@ -139,7 +139,7 @@ def main():
         (s0, n0), (s1, n1) = render_seconds(m0), render_seconds(m1)
         render_ms = (s1 - s0) / max(1.0, n1 - n0) * 1000
         outputs = (n1 - n0) / elapsed / max(1, a.channels)
-        status = request(a.port, "GET", "/api/v1/status")
+        status = request(a.port, "GET", "/api/v2/state/config/replay")["entity"]
         result = {
             "codec": a.codec + (" " + " ".join(a.env) if a.env else ""), "inputs": a.inputs, "channels": a.channels,
             "speed": a.speed, "motion": a.motion, "seconds": round(elapsed, 1),

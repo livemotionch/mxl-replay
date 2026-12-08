@@ -245,7 +245,7 @@ TEST_CASE("a 25p upload plays at 50p with each source frame decoded once, not on
         std::string error;
         auto const id = engine.upload(file.data(), file.size(), "repeat", error);
         REQUIRE(error.empty());
-        engine.playClip(1, id);
+        (void)engine.cueShot(1, id, {}, {}, true);
         bool pictures = true;
         for (std::uint64_t grain = 0; grain < 30; ++grain)
         {

@@ -97,7 +97,7 @@ HttpResponse call(Engine& engine, std::string method, std::string path, std::str
     request.path = std::move(path);
     request.body = std::move(body);
     request.query = std::move(query);
-    return handleApi(engine, request, "");
+    return handleApi(engine, request);
 }
 } // namespace
 
@@ -286,9 +286,9 @@ TEST_CASE("camera preview at a position: answers with the WebRTC mosaic, the liv
         bench.record(1, static_cast<std::uint64_t>(i) * kHouse);
     }
     auto& engine = *bench.engine;
-    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(5 * kHouse)).status == 200);
-    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg").status == 404);
-    CHECK(call(engine, "GET", "/api/v1/channels/1/preview.jpg").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(5 * kHouse)).status == 200);
+    CHECK(call(engine, "GET", "/api/v2/cameras/1/preview.jpg").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/channels/1/preview.jpg").status == 404);
 }
 
 TEST_CASE("camera preview at a position: the synced frame or 404")
@@ -303,10 +303,10 @@ TEST_CASE("camera preview at a position: the synced frame or 404")
     // Cached by the frame: a position near it gives the same picture.
     CHECK(engine.cameraPreviewJpegAt(1, 5 * kHouse + 3) == engine.cameraPreviewJpegAt(1, 5 * kHouse));
     CHECK(engine.cameraPreviewJpegAt(1, 9 * kHouse + kHouse / 2 + 1).empty());
-    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(5 * kHouse)).status == 200);
-    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(50 * kHouse)).status == 404);
-    CHECK(call(engine, "GET", "/api/v1/cameras/1/preview.jpg", {}, "tai_ns=abc").status == 400);
-    CHECK(call(engine, "GET", "/api/v1/cameras/2/preview.jpg", {}, "tai_ns=0").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(5 * kHouse)).status == 200);
+    CHECK(call(engine, "GET", "/api/v2/cameras/1/preview.jpg", {}, "tai_ns=" + std::to_string(50 * kHouse)).status == 404);
+    CHECK(call(engine, "GET", "/api/v2/cameras/1/preview.jpg", {}, "tai_ns=abc").status == 400);
+    CHECK(call(engine, "GET", "/api/v2/cameras/2/preview.jpg", {}, "tai_ns=0").status == 404);
     // The synced previews have a cache of their own: they do not fill (and clear) the thumbnails' cache.
     auto const before = engine.previewCacheSize();
     for (int i = 1; i < 10; ++i)
@@ -331,10 +331,10 @@ TEST_CASE("clips of chosen angles: one clip per camera in one group")
     engine.markIn(1);
     engine.setPosition(1, 20 * kHouse);
     engine.markOut(1);
-    CHECK(call(engine, "POST", "/api/v1/clips", R"({"angles":[5]})").status == 400);
-    CHECK(call(engine, "POST", "/api/v1/clips", R"({"angles":"1"})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/clips", R"({"channel":1,"angles":[5]})").status == 400);
+    CHECK(call(engine, "POST", "/api/v2/clips", R"({"channel":1,"angles":"1"})").status == 400);
     CHECK(engine.clips().empty());
-    auto const response = call(engine, "POST", "/api/v1/clips", R"({"name":"goal","angles":[3,1,3]})");
+    auto const response = call(engine, "POST", "/api/v2/clips", R"({"channel":1,"name":"goal","angles":[3,1,3],"keep_marks":true})");
     REQUIRE(response.status == 201);
     auto const clips = engine.clips();
     REQUIRE(clips.size() == 2);
@@ -349,7 +349,7 @@ TEST_CASE("clips of chosen angles: one clip per camera in one group")
     }
     CHECK(cameras == std::set<int>{1, 3});
     // Without angles: the channel's camera, no group.
-    REQUIRE(call(engine, "POST", "/api/v1/clips", R"({"name":"single"})").status == 201);
+    REQUIRE(call(engine, "POST", "/api/v2/clips", R"({"channel":1,"name":"single"})").status == 201);
     auto const single = engine.clips();
     REQUIRE(single.size() == 3);
     CHECK(std::count_if(single.begin(), single.end(), [](ClipRef const& clip) { return clip.groupId.empty(); }) == 1);

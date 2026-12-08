@@ -66,7 +66,7 @@ HttpResponse call(Engine& engine, std::string method, std::string path)
     HttpRequest request;
     request.method = std::move(method);
     request.path = std::move(path);
-    return handleApi(engine, request, "");
+    return handleApi(engine, request);
 }
 
 // The luma at the centre of `rect` of a packed picture.
@@ -532,10 +532,10 @@ TEST_CASE("the composer shows each camera's synced frame and decodes nothing whi
     CHECK(one.counts().overlays >= 2);
 
     // Its preview: from the last composed picture.
-    auto const response = call(engine, "GET", "/api/v1/operators/1/multiview/preview.jpg");
+    auto const response = call(engine, "GET", "/api/v2/operators/1/multiview/preview.jpg");
     CHECK(response.status == 200);
     CHECK(response.contentType == "image/jpeg");
-    auto const layoutResponse = call(engine, "GET", "/api/v1/operators/1/multiview/layout");
+    auto const layoutResponse = call(engine, "GET", "/api/v2/operators/1/multiview/layout");
     REQUIRE(layoutResponse.status == 200);
     Json doc;
     REQUIRE(parseJson(layoutResponse.body, doc));
@@ -592,14 +592,14 @@ TEST_CASE("multiview preview: 404 without OP<n>_MULTIVIEW or a picture")
 {
     Bench bench("mxl-replay-composer-off", "64x32p50", 1, 1);
     auto& engine = *bench.engine;
-    CHECK(call(engine, "GET", "/api/v1/operators/1/multiview/preview.jpg").status == 404);
-    CHECK(call(engine, "GET", "/api/v1/operators/9/multiview/preview.jpg").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/operators/1/multiview/preview.jpg").status == 404);
+    CHECK(call(engine, "GET", "/api/v2/operators/9/multiview/preview.jpg").status == 404);
     // The layout is there either way (the UI maps clicks before the sender is turned on).
-    CHECK(call(engine, "GET", "/api/v1/operators/1/multiview/layout").status == 200);
+    CHECK(call(engine, "GET", "/api/v2/operators/1/multiview/layout").status == 200);
 
     Bench on("mxl-replay-composer-on", "64x32p50", 1, 1, {{"OP1_MULTIVIEW", "true"}});
     // Nothing composed yet.
-    CHECK(call(*on.engine, "GET", "/api/v1/operators/1/multiview/preview.jpg").status == 404);
+    CHECK(call(*on.engine, "GET", "/api/v2/operators/1/multiview/preview.jpg").status == 404);
 }
 
 TEST_CASE("compose time at 1080p50: two channels, four cameras")
