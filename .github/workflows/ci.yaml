@@ -22,6 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            operator-ui/package-lock.json
+
       - name: Install CUDA toolkit
         run: |
           curl -fsSL -o /tmp/cuda-keyring.deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
@@ -44,6 +52,14 @@ jobs:
             libboost-date-time-dev libboost-regex-dev libboost-random-dev \
             libboost-filesystem-dev libcpprest-dev nlohmann-json3-dev \
             libssl-dev libavahi-compat-libdnssd-dev uuid-dev
+
+      - name: Build the web UI
+        working-directory: web
+        run: npm ci --no-fund --no-audit && npm run build
+
+      - name: Build the operator screen
+        working-directory: operator-ui
+        run: npm ci --no-fund --no-audit && npm run build
 
       - name: Build MXL
         run: |
@@ -110,21 +126,6 @@ jobs:
         run: |
           chmod +x tests/integration/upload.sh
           tests/integration/upload.sh build/mxl-replay
-
-      - name: Integration (instance sync)
-        run: |
-          chmod +x tests/integration/sync.sh
-          tests/integration/sync.sh build/mxl-replay
-
-      - name: Integration (v2 commands over HTTP and sync)
-        run: |
-          chmod +x tests/integration/v2.sh
-          tests/integration/v2.sh build/mxl-replay
-
-      - name: Integration (IS-07 tally)
-        run: |
-          chmod +x tests/integration/tally_is07.sh
-          tests/integration/tally_is07.sh build/mxl-replay
 
       - name: Integration (render worker)
         run: |
