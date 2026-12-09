@@ -1439,7 +1439,9 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
 - `GET /api/v2/sync`: the WebSocket of instance sync on `WEB_PORT`. A
   plain GET (no upgrade) answers `426` `{"proto":[1]}`. Before the buffer
   is indexed it answers `503` like the rest of the API.
-- `hello`: `server` is `mxl-replay <version>`, `ring_ms` 10000, `idle_ms`
+- `hello`: `server` is `mxl-replay <version>`, the fork's full release
+  (`mxl-replay 1.8.7-lm.17`; up to 1.8.7-lm.16 only `1.8.7`), so clients
+  can tell releases apart (they show it; none parses it), `ring_ms` 10000, `idle_ms`
   500, `collections` in the order of §14.4, `motion` the streams of §14.5.
 - At most 32 sync connections; the next is closed with 4005. A WebSocket
   ping goes out every 5 s; a connection that has not answered a ping when
@@ -1513,7 +1515,7 @@ the field of `GET /api/v1/status` or the list it comes from.
 
 | Field | Type | What | Was |
 | --- | --- | --- | --- |
-| `version` | str | `REPLAY_VERSION` | `version` |
+| `version` | str | `REPLAY_VERSION`, the full release (`1.8.7-lm.17`; `1.8.7` up to lm.16) | `version` |
 | `mxl`, `nmos_cpp` | str | pinned revisions | same |
 | `label` | str | the device label | `label` |
 | `format` | str | `1920x1080p50` | `format` |

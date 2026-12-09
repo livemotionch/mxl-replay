@@ -16,6 +16,7 @@
 #include "util/json.hpp"
 #include "util/logging.hpp"
 #include "v2_test.hpp"
+#include "version.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -2170,11 +2171,17 @@ TEST_CASE("api: /api/v2/sync answers a plain GET 426 and hands an upgrade to the
     client.fd = fd;
     auto const hello = client.next();
     REQUIRE(hello);
-    CHECK(hello->get("server")->text == "mxl-replay 1.8.7");
+    // The fork's full release, so a client can tell releases apart.
+    CHECK(hello->get("server")->text == std::string("mxl-replay ") + REPLAY_VERSION);
+    CHECK(hello->get("server")->text.rfind("mxl-replay 1.8.7-lm.", 0) == 0);
     CHECK(canon(*hello->get("collections")) == "[\"config\",\"channels\",\"cameras\",\"operators\",\"clips\",\"playlists\",\"tags\",\"marks\",\"audio\"]");
     client.send(sub(",\"motion\":{\"channels\":{}}"));
     auto const snapshot = client.nextOf("snapshot");
     REQUIRE(snapshot);
+    auto const* config = snapshot->get("state")->get("config");
+    REQUIRE(config != nullptr);
+    REQUIRE(config->items.size() == 1);
+    CHECK(config->items[0].get("version")->text == REPLAY_VERSION);
     auto const rev = snapshot->get("rev")->text;
     // A write: its change comes, then ticks carry its rev; the play's own tick out of turn.
     CHECK(api(*engine, "POST", "/api/v2/channels/1/transport", R"({"command":"pause"})").status == 200);

@@ -195,7 +195,9 @@ with **v2 commands** (SPECIFICATION.md §14; the stack's `docs/ui-and-widgets.md
 - `GET /api/v2/sync`: a WebSocket. After `hello` and a `sub`, a snapshot of the collections (`config`, `channels`,
   `cameras`, `operators`, `clips`, `playlists`, `tags`, `marks`, `audio`) or the changes since a rev (a ring of 10 s),
   then every batch as a `change` in rev order and ticks of the motion streams (`channels`, `cameras`, `meters`, `picks`
-  at 25/s, `stats`, `storage` at 1/s), out of turn when a channel changes course. A plain GET answers 426.
+  at 25/s, `stats`, `storage` at 1/s), out of turn when a channel changes course. A plain GET answers 426. `hello`'s
+  `server` and the config's `version` name the release (`mxl-replay 1.8.7-lm.17`). A client that stops reading gets
+  no backlog of ticks when it reads again (one pending tick, the newest), and pings go ahead of what is queued.
 - `GET /api/v2/state[?c=…][&motion=…]`, `GET /api/v2/state/<collection>/<id>`: the same state as a plain read.
 - Commands, one per user action, each answered `{epoch, rev[, id …]}` once its batch is committed:
 

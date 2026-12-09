@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
+# Upstream's version (CMake takes numbers only); the fork's release, 1.8.7-lm.<N>, is REPLAY_VERSION in src/version.hpp.
 project(mxl-replay VERSION 1.8.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
