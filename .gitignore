@@ -5,3 +5,6 @@ build-*/
 *.sqlite-shm
 *.sqlite-wal
 footage/
+auto.crt
+auto.key
+*.log
