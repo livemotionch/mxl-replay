@@ -118,6 +118,8 @@ public:
 
     [[nodiscard]] std::size_t connections() const { return count_.load(); }
     [[nodiscard]] std::uint64_t ticks() const { return ticks_.load(); }
+    // Rounds of the socket thread (each one poll): a test sees it does not spin.
+    [[nodiscard]] std::uint64_t rounds() const { return rounds_.load(); }
     [[nodiscard]] std::vector<Stream> const& streams() const { return streams_; }
     [[nodiscard]] std::string helloJson() const;
 
@@ -173,6 +175,7 @@ private:
     std::chrono::steady_clock::time_point lastTaiAt_ = std::chrono::steady_clock::now();
     std::atomic<std::size_t> count_{0};
     std::atomic<std::uint64_t> ticks_{0};
+    std::atomic<std::uint64_t> rounds_{0};
     std::mutex attachMu_;
     std::vector<std::pair<int, std::string>> attaching_;
     std::vector<std::unique_ptr<Conn>> conns_;

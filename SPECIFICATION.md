@@ -1455,7 +1455,11 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   or change being written). A ping counts from when it went to the socket,
   not from when it was queued: its pong is due 5 s later, when the next
   ping is; while a ping waits in the queue no other is due (the stall rule
-  covers a socket that takes nothing). On TCP the socket keeps at most
+  covers a socket that takes nothing). A ping carries a sequence number
+  (`"1"`, `"2"`, …) and only a pong that echoes it answers it (RFC 6455
+  §5.5.3; browsers and WebSocket libraries do): a pong a client sends of its
+  own keeps no connection alive. On TCP the socket sends every message at
+  once (`TCP_NODELAY`) and keeps at most
   16 KiB not yet sent (`TCP_NOTSENT_LOWAT`): what waits beyond that stays
   in the connection's queue, where pings and pongs overtake it, not behind
   what the kernel buffered. So a client with a small receive window that

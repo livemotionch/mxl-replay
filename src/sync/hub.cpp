@@ -126,6 +126,10 @@ struct Hub::Conn
     Clock::time_point nextPing = Clock::now();
     bool pingQueued = false; // queued, not yet written
     bool pingOut = false;    // written, no pong yet
+    // The payload of the last ping ("<n>"): only a pong that echoes it answers it (RFC 6455 §5.5.3), not one a client
+    // sends of its own (a client that reads nothing cannot keep its place with those).
+    std::uint64_t pings = 0;
+    std::string pingPayload;
     // A tick at the head of the queue waits while the socket holds bytes it has not sent (and is replaced by the
     // next one meanwhile).
     bool tickHeld = false;
@@ -948,6 +952,10 @@ void Hub::loop()
                 {
                     (void)::setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &options_.notSentLowat, sizeof(options_.notSentLowat));
                 }
+                // Every message goes at once: Nagle would keep a tick's tail until the client's delayed ACK (up to
+                // 200 ms), so the next tick would wait for the socket and be replaced.
+                int const one = 1;
+                (void)::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                 auto conn = std::make_unique<Conn>();
                 conn->fd = fd;
                 conn->epochSeen = store_.generation();
@@ -986,7 +994,9 @@ void Hub::loop()
             {
                 wakeAt = std::min(wakeAt, conn->nextPing);
             }
-            if (conn->answered && !conn->closing)
+            // The idle tick's moment, only when that rule can add one (not while a tick waits to be written, or one
+            // is pending: lastQueued does not move then, and a moment in the past would make poll spin).
+            if (conn->answered && !conn->closing && !conn->pending && conn->epochSeen == store_.generation() && conn->unwrittenTick() == conn->out.size())
             {
                 wakeAt = std::min(wakeAt, conn->lastQueued + options_.idle - options_.tick);
             }
@@ -1009,6 +1019,7 @@ void Hub::loop()
             fds.push_back(pollfd{conn->fd, static_cast<short>(POLLIN | (conn->out.empty() || held ? 0 : POLLOUT)), 0});
         }
         ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::clamp<long long>(wait + 1, 0, 100)));
+        rounds_.fetch_add(1);
         if ((fds[0].revents & POLLIN) != 0)
         {
             std::uint64_t value = 0;
@@ -1055,7 +1066,10 @@ void Hub::loop()
                     queueControl(conn, ws::frame(ws::Pong, m.payload), Control::Pong);
                     break;
                 case ws::Pong:
-                    conn.pingOut = false; // the next ping a ping interval after this one went out
+                    if (conn.pingOut && m.payload == conn.pingPayload)
+                    {
+                        conn.pingOut = false; // the next ping a ping interval after this one went out
+                    }
                     break;
                 case ws::Close:
                     dropUnsent(conn);
@@ -1134,15 +1148,16 @@ void Hub::loop()
                     }
                     else
                     {
-                        queueControl(conn, ws::frame(ws::Ping, {}), Control::Ping);
+                        conn.pingPayload = std::to_string(++conn.pings);
+                        queueControl(conn, ws::frame(ws::Ping, conn.pingPayload), Control::Ping);
                         conn.pingQueued = true;
                     }
                 }
                 // Liveness: a message at least every idle_ms; an empty tick when nothing else went. It needs nothing of
                 // the function, so it goes also while a capture waits for the function's lock.
                 // A tick queued and not yet written is that message (it goes when the socket has sent what it holds).
-                if (!conn.closing && conn.answered && !conn.pending && conn.unwrittenTick() == conn.out.size() && conn.epochSeen == g &&
-                    now - conn.lastQueued >= options_.idle - options_.tick)
+                if (!conn.closing && conn.answered && !conn.pending && conn.epochSeen == g && now - conn.lastQueued >= options_.idle - options_.tick &&
+                    conn.unwrittenTick() == conn.out.size())
                 {
                     conn.pending = Conn::Pending{{}, false, store_.rev(),
                         lastTai_ + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastTaiAt_).count())};

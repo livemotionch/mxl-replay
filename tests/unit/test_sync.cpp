@@ -20,6 +20,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
@@ -1404,6 +1405,7 @@ struct Client
     int closeCode = 0;
     bool answerPings = true;
     bool hadSubSent = false;
+    int serverFd = -1; // connectTcp: the hub's end (the hub owns and closes it)
 
     ~Client()
     {
@@ -1533,7 +1535,10 @@ std::unique_ptr<Client> connectTcp(sync::Hub& hub, int clientBuffer)
     socklen_t length = sizeof(addr);
     REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &length) == 0);
     int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &clientBuffer, sizeof(clientBuffer));
+    if (clientBuffer > 0)
+    {
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &clientBuffer, sizeof(clientBuffer));
+    }
     REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
     int const server = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
     ::close(listener);
@@ -1541,6 +1546,7 @@ std::unique_ptr<Client> connectTcp(sync::Hub& hub, int clientBuffer)
     hub.attach(server);
     auto client = std::make_unique<Client>();
     client->fd = fd;
+    client->serverFd = server;
     return client;
 }
 
@@ -2010,6 +2016,82 @@ TEST_CASE("hub: a client that reads nothing while only ticks wait (held for its 
     };
     SUBCASE("socket pair") { run(false); }
     SUBCASE("tcp") { run(true); }
+}
+
+TEST_CASE("hub: a TCP sync socket sends every message at once (TCP_NODELAY) and keeps at most 16 KiB unsent (TCP_NOTSENT_LOWAT)")
+{
+    HubStore store;
+    FakeSource source(store);
+    TestHub hub(store, source);
+    auto client = connectTcp(hub, 0);
+    REQUIRE(client->nextOf("hello")); // attached: the hub has set its options
+    int value = 0;
+    socklen_t size = sizeof(value);
+    REQUIRE(::getsockopt(client->serverFd, IPPROTO_TCP, TCP_NODELAY, &value, &size) == 0);
+    CHECK(value != 0);
+    size = sizeof(value);
+    REQUIRE(::getsockopt(client->serverFd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &value, &size) == 0);
+    CHECK(value == 16 << 10);
+}
+
+TEST_CASE("hub: the socket thread does not spin while a tick waits for a client that stopped reading and then asks for no motion")
+{
+    // Review of 1.8.7-lm.17: the idle tick's wake-up stayed in the past while a tick waited (lastQueued no longer
+    // moved): poll with timeout 0, a core at 100 %.
+    HubStore store;
+    FakeSource source(store);
+    {
+        std::lock_guard lock{source.mu};
+        source.rows[0].clear();
+        for (int i = 1; i <= 24; ++i)
+        {
+            source.rows[0].push_back({std::to_string(i), "[" + std::to_string(i) + ",\"" + std::string(120, 'x') + "\"]"});
+        }
+    }
+    TestHub hub(store, source);
+    auto client = connectTcp(hub, 4096);
+    client->send(sub(",\"motion\":{\"channels\":{}}"));
+    REQUIRE(client->nextOf("snapshot"));
+    std::this_thread::sleep_for(1500ms); // not reading: a tick waits
+    client->send("{\"t\":\"motion\",\"motion\":{}}");
+    std::this_thread::sleep_for(200ms);
+    auto const before = hub.rounds();
+    std::this_thread::sleep_for(1000ms);
+    auto const rounds = hub.rounds() - before;
+    MESSAGE("rounds in 1 s: " << rounds);
+    // Captures (25/s), a held tick looked at every 10 ms, at least every 100 ms: a few hundred at most.
+    CHECK(rounds < 400);
+    CHECK(hub.connections() == 1);
+}
+
+TEST_CASE("hub: a client that reads nothing and sends pongs of its own is still closed (4003): a pong counts only for the ping sent")
+{
+    HubStore store;
+    FakeSource source(store);
+    {
+        std::lock_guard lock{source.mu};
+        source.rows[0].clear();
+        for (int i = 1; i <= 24; ++i)
+        {
+            source.rows[0].push_back({std::to_string(i), "[" + std::to_string(i) + ",\"" + std::string(120, 'x') + "\"]"});
+        }
+    }
+    sync::HubOptions options;
+    options.ping = 300ms;
+    options.stall = 300ms;
+    TestHub hub(store, source, options);
+    auto client = connectTcp(hub, 4096);
+    client->send(sub(",\"motion\":{\"channels\":{}}"));
+    REQUIRE(client->nextOf("snapshot"));
+    auto const pong = ws::frame(ws::Pong, {}, true);
+    auto const began = std::chrono::steady_clock::now();
+    while (hub.connections() == 1 && std::chrono::steady_clock::now() - began < 3s)
+    {
+        (void)::send(client->fd, pong.data(), pong.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(hub.connections() == 0);
+    CHECK(std::chrono::steady_clock::now() - began < 1500ms);
 }
 
 TEST_CASE("hub: a ping waits behind a message half written without counting against the client, then goes before the queued changes; its pong is due a ping interval after it went out")
