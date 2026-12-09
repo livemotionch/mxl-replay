@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace replay
@@ -97,8 +98,9 @@ bool gpuRenderFromJpeg(std::uint8_t const* jpegA, std::size_t sizeA, std::string
 // One upload of a packed v210 grain, nvJPEG 4:2:2 encode, one download of the bitstream.
 // Every GPU function here works on the calling thread's own stream and nvJPEG state,
 // so recorder inputs and playout channels run in parallel. An MXL grain passed here is
-// page-locked on first use (direct DMA).
-[[nodiscard]] std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality);
+// page-locked on first use (direct DMA); with `lockHost` false it is not (a recorder input's grains are locked when
+// its reader opens, gpuPinHost, never on its media thread: cudaHostRegister took 4–12 ms a grain there).
+[[nodiscard]] std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality, bool lockHost = true);
 
 // JPEG of the picture the calling thread last rendered or decoded on the device (gpuRenderFromJpeg), without
 // a copy to the host and back (clip renders). Empty when there is none or the encode fails.
@@ -136,9 +138,36 @@ bool gpuDeviceUuid(std::uint8_t uuid[16]);
 // and returns when it is there: the picture `serial` names when the calling thread still holds it packed on the
 // device (a device-to-device copy), else `host` uploaded. 0: failed, 1: copied on the device, 2: uploaded.
 int gpuWriteDeviceGrain(std::uint64_t device, std::uint8_t const* host, std::size_t bytes, std::uint64_t serial);
-// gpuEncodeV210 from a packed v210 grain that is already in device memory (a slot of an input's GPU copy): no
-// upload. Returns when the encode, and so every read of `device`, is done. Empty on failure.
-[[nodiscard]] std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t device, int width, int height, int rowBytes, int quality);
+// Unpacks a packed v210 grain that is already in device memory (a slot of an input's GPU copy) into the calling thread's
+// picture on its stream and returns when that is done: the slot's only read. The recorder then checks that the slot
+// still held the grain, and only then encodes the picture (gpuEncodeLast): an overwritten slot costs no encode.
+// False on failure.
+bool gpuUnpackV210Device(std::uint64_t device, int width, int height, int rowBytes);
+// The picture the calling thread last unpacked, decoded or rendered, packed and downloaded as v210 (empty without one):
+// a preview tile sampled on the CPU for a grain recorded from a GPU copy.
+[[nodiscard]] std::vector<std::uint8_t> gpuDownloadLast();
+
+// Page-locks host memory (an MXL reader's grains) on a thread of its own, so the uploads from it are direct DMA and
+// no media thread pays for cudaHostRegister. Opaque; gpuUnpinHost stops it (waiting for a registration under way) and
+// unlocks what it locked. Call that after the last copy from the memory completed (gpuReleaseHostMemory on the
+// thread that copied) and before the memory is unmapped.
+struct GpuHostPins;
+[[nodiscard]] std::shared_ptr<GpuHostPins> gpuPinHost(std::vector<std::pair<void const*, std::size_t>> ranges);
+void gpuUnpinHost(std::shared_ptr<GpuHostPins>& pins);
+// Ranges locked so far (for the logs).
+[[nodiscard]] std::size_t gpuPinnedCount(GpuHostPins const& pins);
+
+// The recording budget (IMPLEMENTATION_PLAN.md 83): `perThread` grains of a synthetic width × height v210 picture
+// (gradients and noise, about as costly as a camera's) unpacked and encoded at `quality`, first on one thread alone
+// (msPerGrain), then on `threads` threads at once (grainsPerSecond). Takes about a quarter of a second; zeros without a
+// device.
+struct EncodeBenchmark
+{
+    double msPerGrain = 0;
+    double grainsPerSecond = 0;
+    int threads = 0;
+};
+[[nodiscard]] EncodeBenchmark gpuEncodeBenchmark(int width, int height, int quality, int threads, int perThread);
 
 // The CUDA context this process works in (the runtime's primary context), made current on the
 // calling thread: NVENC encodes the canvas there. Null without a device.

@@ -55,7 +55,7 @@ RUN cmake -S /tmp/mxl -B /tmp/mxl/build -G Ninja \
 
 # GPU flows (REPLAY_GPU_FLOWS): Livemotion's mxl-gpu add-on. libmxl-gpu has no link dependencies (it loads libmxl and
 # libcuda at run time) and the replay loads it at run time too; its header comes from here.
-ARG MXL_GPU_REF=v0.1.0
+ARG MXL_GPU_REF=v0.2.0
 RUN git clone --depth 1 --branch "${MXL_GPU_REF}" https://github.com/livemotionch/mxl-gpu.git /tmp/mxl-gpu \
     && cmake -S /tmp/mxl-gpu -B /tmp/mxl-gpu/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DMXL_GPU_BUILD_AGENT=OFF -DMXL_GPU_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/opt/mxl-gpu \

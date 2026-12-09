@@ -790,7 +790,54 @@ bool Engine::recordsOnGpu() const
     return gpuPictures(config_);
 }
 
-void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, DeviceGrain* device)
+bool Engine::stageDeviceGrain(std::uint64_t address)
+{
+    if (!gpuPictures(config_))
+    {
+        return false;
+    }
+    return gpuUnpackV210Device(address, config_.format.width, config_.format.height, static_cast<int>(v210RowBytes(config_.format.width)));
+}
+
+bool Engine::ingestStaged(int camera, int phase, std::uint64_t taiNs)
+{
+    auto jpeg = gpuEncodeLast(config_.jpegQuality);
+    if (jpeg.empty())
+    {
+        return false;
+    }
+    // The camera's preview tile (phase 1) from the picture on the GPU; without a device canvas (the mosaics as MXL
+    // senders) sampled on the CPU from it, downloaded (there is no host grain).
+    if (mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs) && !mosaic_->drawGpuPicture(config_.channels + camera - 1))
+    {
+        auto const v210 = gpuDownloadLast();
+        if (!v210.empty())
+        {
+            mosaic_->drawV210(config_.channels + camera - 1, v210.data(), config_.format.width, config_.format.height);
+        }
+    }
+    std::vector<StoredFrame> pending(1);
+    pending[0].taiNs = taiNs;
+    pending[0].jpeg = std::move(jpeg);
+    CameraRuntime* runtime = nullptr;
+    {
+        std::lock_guard lock{mutex_};
+        if (camera < 1 || camera > static_cast<int>(cameras_.size()) || !config_.cameras[static_cast<std::size_t>(camera - 1)].record)
+        {
+            return true;
+        }
+        runtime = &cameras_[static_cast<std::size_t>(camera - 1)];
+        if (phase <= 1)
+        {
+            pending[0].audio = std::move(runtime->audio);
+            runtime->audio.clear();
+        }
+    }
+    pushFrames(*runtime, std::move(pending));
+    return true;
+}
+
+void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, bool lockHost)
 {
     if (packed == nullptr || bytes < v210Size(config_.format.width, config_.format.height))
     {
@@ -800,20 +847,7 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
     std::vector<std::uint8_t> jpeg;
     if (gpuPictures(config_))
     {
-        if (device != nullptr && device->address != 0)
-        {
-            // From the input's GPU copy (no upload), kept only when the slot still held the grain after the encode.
-            jpeg = gpuEncodeV210Device(device->address, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality);
-            device->used = !jpeg.empty() && device->valid && device->valid();
-            if (!device->used)
-            {
-                jpeg.clear();
-            }
-        }
-        if (jpeg.empty())
-        {
-            jpeg = gpuEncodeV210(packed, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality);
-        }
+        jpeg = gpuEncodeV210(packed, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality, lockHost);
     }
     // The camera's preview tile (phase 1): from the grain on the GPU, or sampled on the CPU below.
     bool const drawTile = mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs);

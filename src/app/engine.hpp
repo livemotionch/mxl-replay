@@ -66,16 +66,6 @@ struct RenderedFrame
     std::uint64_t deviceSerial = 0;
 };
 
-// A grain's copy in device memory (the slot of an input's GPU copy, REPLAY_GPU_FLOWS): ingestV210 encodes from there
-// instead of uploading the host grain, and keeps that picture only when `valid()`, asked after the encode, says the slot
-// still held the grain; otherwise it encodes the host grain as before. `used` tells which one was stored.
-struct DeviceGrain
-{
-    std::uint64_t address = 0;
-    std::function<bool()> valid;
-    bool used = false;
-};
-
 struct Route
 {
     bool active = false;
@@ -181,8 +171,14 @@ public:
     [[nodiscard]] std::string remoteJobKey(std::string const& jobId) const { return ids_.node + "." + bootNonce_ + "." + jobId; }
 
     void ingestVideo(int camera, int phase, std::uint64_t taiNs, Frame10 frame);
-    // Packed v210 from an MXL grain. One device upload when nvJPEG is active; none with `device` (its GPU copy).
-    void ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, DeviceGrain* device = nullptr);
+    // Packed v210 from an MXL grain. One device upload when nvJPEG is active. `lockHost` false: the grain's memory is
+    // not page-locked here (a recorder input's grains are locked when its reader opens, gpuPinHost).
+    void ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, bool lockHost = true);
+    // A grain in a GPU copy's slot (REPLAY_GPU_FLOWS, IMPLEMENTATION_PLAN.md 83), in two steps so that the slot is
+    // checked between them: stageDeviceGrain unpacks it into the calling thread's picture (the slot's only read, done
+    // when it returns), ingestStaged encodes that picture and stores it. False when either fails (nothing stored).
+    bool stageDeviceGrain(std::uint64_t address);
+    bool ingestStaged(int camera, int phase, std::uint64_t taiNs);
     // Whether recording encodes with nvJPEG (REPLAY_CODEC=jpeg and a GPU this process uses).
     [[nodiscard]] bool recordsOnGpu() const;
     // Grains the recorder could not read in time (they left the input ring).

@@ -4,6 +4,7 @@
 #include "ops/api.hpp"
 
 #include "media/timebase.hpp"
+#include "mxl/gpu_flows.hpp"
 #include "ops/preview.hpp"
 #include "playout/multiview.hpp"
 #include "playout/transition.hpp"
@@ -371,6 +372,13 @@ std::optional<HttpResponse> read(Engine& engine, std::vector<std::string> const&
     if (s.size() == 1 && c == "nmos")
     {
         return json(200, nmosJson(engine));
+    }
+    // GPU flows with their counters and the recording budget (IMPLEMENTATION_PLAN.md 83; the states are in the config).
+    if (s.size() == 1 && c == "gpu-flows")
+    {
+        auto body = gpuFlowsStatus().json();
+        body.insert(body.size() - 1, ",\"record_capacity\":" + recordCapacityJson(recordCapacity()));
+        return json(200, body);
     }
     if (s.size() == 2 && c == "preview" && s[1] == "map")
     {

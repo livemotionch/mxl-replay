@@ -1,6 +1,7 @@
 // Instance sync in the engine (SPECIFICATION.md §14): the collections as the store sees them, the motion streams'
 // rows, and the batches the engine commits on its own once per sync tick.
 #include "app/engine.hpp"
+#include "mxl/gpu_flows.hpp"
 
 #include "flow/cuda_flow.hpp"
 #include "media/jpeg.hpp"
@@ -323,6 +324,9 @@ sync::Entity Engine::syncConfig()
     f.add("audio_channels", integer(config_.audioChannels));
     f.add("local_jobs", str(localJobsName(config_.localJobs)));
     f.add("preview", previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{}, false));
+    // GPU flows and the recording budget (IMPLEMENTATION_PLAN.md 83): states only; the counters are at /api/v2/gpu-flows.
+    f.add("gpu_flows", gpuFlowsStatus().stateJson());
+    f.add("record_capacity", recordCapacityJson(recordCapacity()));
     return entity("replay", false, std::move(f));
 }
 

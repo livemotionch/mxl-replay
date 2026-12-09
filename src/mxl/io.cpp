@@ -362,6 +362,40 @@ void MxlBridge::start()
         impl_->mosaics[op] = writer;
         logInfo("mxl_mosaic_sender", {{"mosaic", std::to_string(op)}, {"label", label}, {"format", preview.mxlFormat.token()}});
     }
+    // The recording budget (IMPLEMENTATION_PLAN.md 83): what the GPU sustains, measured before the inputs start, against
+    // what the recorded cameras need. Logged, in the status (config.record_capacity) and the metrics; a configuration
+    // over it starts anyway (warned): a replay that refuses to start helps nobody on air.
+    if (engine_.recordsOnGpu())
+    {
+        double const fps = static_cast<double>(cfg.format.rateNum) / static_cast<double>(cfg.format.rateDen);
+        int streams = 0;
+        for (auto const& camera : cfg.cameras)
+        {
+            streams += camera.record ? camera.phases : 0;
+        }
+        if (streams > 0)
+        {
+            auto const bench = gpuEncodeBenchmark(cfg.format.width, cfg.format.height, cfg.jpegQuality, std::clamp(streams, 1, 8), 12);
+            RecordCapacity capacity;
+            capacity.msPerGrain = bench.msPerGrain;
+            capacity.grainsPerSecond = bench.grainsPerSecond;
+            capacity.threads = bench.threads;
+            capacity.fps = fps;
+            capacity.cameras = fps > 0 ? bench.grainsPerSecond / fps : 0;
+            capacity.needed = fps * streams;
+            capacity.state = recordCapacityState(capacity.needed, capacity.grainsPerSecond);
+            setRecordCapacity(capacity);
+            engine_.metrics().set("record_capacity_grains_per_second", {}, capacity.grainsPerSecond);
+            engine_.metrics().set("record_needed_grains_per_second", {}, capacity.needed);
+            engine_.metrics().set("record_encode_ms_per_grain", {}, capacity.msPerGrain);
+            LogFields fields{{"state", capacity.state},
+                {"ms_per_grain", std::to_string(capacity.msPerGrain)},
+                {"grains_per_s", std::to_string(static_cast<int>(capacity.grainsPerSecond))},
+                {"cameras_at_rate", std::to_string(static_cast<int>(capacity.cameras))},
+                {"needed_grains_per_s", std::to_string(static_cast<int>(capacity.needed))}};
+            (capacity.state == "ok" ? logInfo : logWarn)("record_capacity", fields);
+        }
+    }
     active_ = true;
     run_ = true;
     for (auto const& camera : cfg.cameras)
@@ -587,8 +621,15 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
 void MxlBridge::readInput(int camera, int phase)
 {
 #if defined(REPLAY_WITH_MXL)
-    // How long a recorder waits for a grain in its GPU copy (REPLAY_GPU_FLOWS) before it takes the host grain.
+    // How long a recorder waits for the newest grain due in its GPU copy (REPLAY_GPU_FLOWS) before it looks at the host
+    // grain. Only the newest: a recorder that is behind takes what the ring holds without waiting (IMPLEMENTATION_PLAN.md
+    // 83).
     constexpr std::uint64_t kGpuWaitNs = 2'000'000;
+    // A reader that has not imported its copy yet may still be connecting: while it is younger than this, a grain that
+    // only an invalid host grain has is waited for instead of counted as a gap.
+    constexpr std::uint64_t kGpuConnectNs = 1'000'000'000;
+    // Behind by at least this many grains: a stall (logged when it is over, with how long and how far).
+    constexpr std::uint64_t kBehindGrains = 3;
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const rowBytes = v210RowBytes(cfg.format.width);
@@ -615,8 +656,26 @@ void MxlBridge::readInput(int camera, int phase)
         std::unique_ptr<GpuFlowReader> gpu;
         // The generation logged last (a new filler is logged once).
         std::uint64_t gpuGeneration = 0;
+        // When the reader of the copy was made (mxlGetTime).
+        std::uint64_t gpuCreatedNs = 0;
+        // Asks the writer for host grains while the copy does not serve (mxlGpuReaderWantHost).
+        HostDemandHysteresis hostDemand{50};
+        // Grains recorded from neither, logged per run.
+        GapRun gaps;
+        // The flow's grains page-locked on a thread of their own (recorded on the GPU), and whether that is still to
+        // be done (the writer had written nothing when the reader opened).
+        std::shared_ptr<GpuHostPins> pins;
+        bool pinWanted = false;
+        std::uint64_t pinRetryNs = 0;
     };
     Input input;
+    // A stall: since when (mxlGetTime) the input is at least kBehindGrains behind, and the most it was.
+    std::uint64_t behindSinceNs = 0;
+    std::uint64_t behindMax = 0;
+    // The recorder's encode time in the current second (record_busy_ratio), and that second's start.
+    std::uint64_t encodeNs = 0;
+    std::uint64_t busySinceNs = 0;
+    auto const cameraLabel = std::to_string(camera);
     // GPU flows: the camera's state in the status (phase 1 only), logged when it changes.
     auto const& cameraCfg = cfg.cameras[static_cast<std::size_t>(std::clamp(camera, 1, static_cast<int>(cfg.cameras.size())) - 1)];
     auto gpuState = [&](std::string const& state, std::string const& reason, std::string const& flow, std::uint64_t generation, std::uint64_t imports,
@@ -640,15 +699,30 @@ void MxlBridge::readInput(int camera, int phase)
             (state == "fallback" ? logWarn : logInfo)("gpu_flow_input", fields);
         }
     };
+    // A run of gaps that ended: logged once with its grain range.
+    auto logGaps = [&](std::optional<GapRun::Run> const& run) {
+        if (!run)
+        {
+            return;
+        }
+        logWarn("recording_gap", {{"camera", cameraLabel}, {"phase", std::to_string(phase)}, {"from", std::to_string(run->first)},
+                                     {"to", std::to_string(run->last)}, {"grains", std::to_string(run->grains)}, {"reason", run->reason}});
+    };
     auto close = [&](Input& open, bool pinned) {
         if (open.reader != nullptr)
         {
             if (pinned)
             {
-                // The encoder page-locked this reader's grains; unlock before they are unmapped.
+                // The encoder page-locked this reader's grains; unlock before they are unmapped (after the last copy
+                // from them completed: gpuReleaseHostMemory synchronises this thread's stream).
                 gpuReleaseHostMemory();
+                gpuUnpinHost(open.pins);
             }
             mxlReleaseFlowReader(open.instance, open.reader);
+        }
+        if (pinned)
+        {
+            logGaps(open.gaps.flush());
         }
         if (open.instance != nullptr)
         {
@@ -873,17 +947,58 @@ void MxlBridge::readInput(int camera, int phase)
                 std::string error;
                 if (why == nullptr)
                 {
-                    input.gpu = GpuFlowReader::create(input.domainPath, route.flowId, error);
+                    // A ring of 300 ms: a stall of the GPU that long costs no grain (IMPLEMENTATION_PLAN.md 83).
+                    input.gpu = GpuFlowReader::create(input.domainPath, route.flowId, recorderRingSlots(cfg.format.rateNum, cfg.format.rateDen), error);
+                    input.gpuCreatedNs = mxlGetTime();
                     why = input.gpu ? nullptr : "reader_failed";
                 }
                 if (input.gpu)
                 {
                     gpuState("waiting", {}, route.flowId, 0, 0);
+                    gpuFlowsStatus().setInputRing(camera, 0, recorderRingSlots(cfg.format.rateNum, cfg.format.rateDen), false, 0);
                 }
                 else
                 {
                     gpuState("host", error.empty() ? why : std::string(why) + ": " + error, route.flowId, 0, 0);
                 }
+            }
+            // Recorded on the GPU from the host grains (or falling back to them): every grain slot of the flow is
+            // page-locked now, on a thread of its own, not on first use on this thread (IMPLEMENTATION_PLAN.md 83).
+            input.pinWanted = engine_.recordsOnGpu() && cameraCfg.record && !input.interlaced;
+            input.pinRetryNs = 0;
+        }
+        if (input.pinWanted && !input.pins && mxlGetTime() >= input.pinRetryNs)
+        {
+            // The grains' memory, found by reading each grain of the history once (each is its own mapping that lives
+            // as long as the reader). For a writer with host grains on demand this read asks it for them for its
+            // window, once.
+            mxlFlowConfigInfo config{};
+            mxlFlowRuntimeInfo runtime{};
+            std::vector<std::pair<void const*, std::size_t>> ranges;
+            if (mxlFlowReaderGetConfigInfo(input.reader, &config) == MXL_STATUS_OK && mxlFlowReaderGetRuntimeInfo(input.reader, &runtime) == MXL_STATUS_OK &&
+                config.discrete.grainCount > 0 && runtime.headIndex != MXL_UNDEFINED_INDEX && runtime.headIndex >= config.discrete.grainCount)
+            {
+                std::map<void const*, std::size_t> found;
+                // One grain past the head too: the slot the writer fills next held the oldest.
+                for (std::uint64_t i = runtime.headIndex + 2 - config.discrete.grainCount; i <= runtime.headIndex + 1; ++i)
+                {
+                    mxlGrainInfo info{};
+                    std::uint8_t* payload = nullptr;
+                    if (mxlFlowReaderGetGrainNonBlocking(input.reader, i, &info, &payload) == MXL_STATUS_OK && payload != nullptr && info.grainSize > 0)
+                    {
+                        found[payload] = info.grainSize;
+                    }
+                }
+                ranges.assign(found.begin(), found.end());
+            }
+            if (!ranges.empty())
+            {
+                input.pins = gpuPinHost(std::move(ranges));
+                input.pinWanted = false;
+            }
+            else
+            {
+                input.pinRetryNs = mxlGetTime() + 1'000'000'000ull;
             }
         }
         if (input.historyNs == 0)
@@ -903,9 +1018,213 @@ void MxlBridge::readInput(int camera, int phase)
         {
             input.next = last;
         }
+        // How far behind the newest grain due the input is (a GPU stall holds every encode up): logged once it caught up.
+        {
+            auto const behind = input.next <= last ? last + 1 - input.next : 0;
+            behindMax = std::max(behindMax, behind);
+            if (behind >= kBehindGrains && behindSinceNs == 0)
+            {
+                behindSinceNs = mxlGetTime();
+            }
+            else if (behind <= 1 && behindSinceNs != 0)
+            {
+                auto fields = where;
+                fields.emplace_back("grains_max", std::to_string(behindMax));
+                fields.emplace_back("ms", std::to_string((mxlGetTime() - behindSinceNs) / 1000000));
+                logInfo("recording_caught_up", fields);
+                behindSinceNs = 0;
+            }
+            if (behind <= 1 && behindSinceNs == 0)
+            {
+                if (input.gpu)
+                {
+                    gpuFlowsStatus().setInputRing(camera, input.gpu->slots(), recorderRingSlots(cfg.format.rateNum, cfg.format.rateDen),
+                        input.gpu->wantsHost(), behindMax);
+                }
+                behindMax = 0;
+            }
+        }
+        // The share of the last second this thread spent encoding (record_busy_ratio): near 1 it cannot keep up.
+        if (auto const t = mxlGetTime(); busySinceNs == 0 || t >= busySinceNs + 1'000'000'000ull)
+        {
+            if (busySinceNs != 0)
+            {
+                engine_.metrics().set("record_busy_ratio", {{"camera", cameraLabel}, {"phase", std::to_string(phase)}},
+                    static_cast<double>(encodeNs) / static_cast<double>(t - busySinceNs));
+            }
+            busySinceNs = t;
+            encodeNs = 0;
+        }
         bool read = false;
+        // A grain was recorded: the bookkeeping every path shares.
+        auto recorded = [&] {
+            input.wait.read();
+            logGaps(input.gaps.flush());
+            engine_.setRouteState(camera, phase, true, route, "running");
+            read = true;
+            if (auto const gap = watch.recorded(mxlGetTime()); gap != 0)
+            {
+                auto fields = where;
+                fields.emplace_back("gap_ms", std::to_string(gap / 1000000));
+                logInfo("recording_resumed", fields);
+            }
+        };
+        auto timed = [&](auto&& encode) {
+            auto const start = std::chrono::steady_clock::now();
+            auto const ok = encode();
+            auto const ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            encodeNs += static_cast<std::uint64_t>(ns);
+            engine_.metrics().observe("jpeg_encode_seconds", {{"camera", cameraLabel}}, static_cast<double>(ns) / 1e9);
+            return ok;
+        };
+        auto countGpu = [&](GpuFlowsStatus::Source source, char const* label) {
+            gpuFlowsStatus().countInput(camera, source);
+            engine_.metrics().inc("gpu_flow_record_grains_total", {{"camera", cameraLabel}, {"source", label}});
+        };
+        // A grain of an input recorded from its GPU copy (IMPLEMENTATION_PLAN.md 83): the slot first; the host grain
+        // only when the copy cannot serve it and RAM holds it valid. Never waits when behind, never queues work.
+        enum class Took
+        {
+            Recorded, // stored (from the copy or the host grain)
+            Passed,   // not recordable (a gap, counted; or never written): on to the next grain
+            Wait,     // not there yet in either: look again later
+            Closed,   // the reader failed and was closed
+        };
+        auto copyGrain = [&]() -> Took {
+            auto const grain = input.next;
+            auto const tai = mxlIndexToTimestamp(&rate, grain);
+            auto const got = input.gpu->wait(grain, grain == last ? kGpuWaitNs : 0);
+            if (got.waitedNs > 100'000)
+            {
+                gpuFlowsStatus().countWait(camera, static_cast<double>(got.waitedNs) / 1e6);
+                engine_.metrics().inc("gpu_flow_record_waits_total", {{"camera", cameraLabel}});
+            }
+            bool overwritten = false;
+            bool reencode = false;
+            if (got.got == GpuFlowReader::Got::Ok && input.gpu->grainSize() >= v210Size(cfg.format.width, cfg.format.height))
+            {
+                // Copied out of the slot (the unpack), checked, and only then encoded: an overwritten slot costs no encode.
+                bool const staged = timed([&] { return engine_.stageDeviceGrain(got.address); });
+                if (staged && input.gpu->check(grain))
+                {
+                    if (withAudio)
+                    {
+                        auto pcm = readAudio(grain);
+                        watchAudio(!pcm.empty());
+                        engine_.ingestAudio(camera, tai, std::move(pcm), cfg.audioChannels);
+                    }
+                    if (timed([&] { return engine_.ingestStaged(camera, phase, tai); }))
+                    {
+                        countGpu(GpuFlowsStatus::Source::Copy, "gpu");
+                        if (input.hostDemand.served())
+                        {
+                            input.gpu->wantHost(false);
+                        }
+                        // A new filler (agent restart, takeover) is logged as a change.
+                        bool const filler = input.gpu->generation() != input.gpuGeneration;
+                        input.gpuGeneration = input.gpu->generation();
+                        gpuState("on", {}, input.flowId, input.gpu->generation(), input.gpu->imports(), filler);
+                        recorded();
+                        return Took::Recorded;
+                    }
+                    reencode = true;
+                }
+                else if (staged)
+                {
+                    overwritten = true;
+                    gpuFlowsStatus().countInput(camera, GpuFlowsStatus::Source::Overwritten);
+                }
+            }
+            // The copy does not serve this grain: gone from the ring (or overwritten while copied), not there yet, or
+            // no copy. RAM may: ask its writer for host grains (one that writes them on demand), then look.
+            bool const gone = got.got == GpuFlowReader::Got::TooLate || overwritten;
+            auto const head = got.got == GpuFlowReader::Got::NotYet ? input.gpu->head() : UINT64_MAX;
+            bool const passed = head != UINT64_MAX && head > grain;
+            if (input.hostDemand.fellBack())
+            {
+                input.gpu->wantHost(true);
+            }
+            mxlGrainInfo info{};
+            std::uint8_t* payload = nullptr;
+            auto const status = mxlFlowReaderGetGrainNonBlocking(input.reader, grain, &info, &payload);
+            bool const valid = status == MXL_STATUS_OK && payload != nullptr && (info.flags & MXL_GRAIN_FLAG_INVALID) == 0 &&
+                               info.grainSize >= v210Size(cfg.format.width, cfg.format.height);
+            if (valid)
+            {
+                if (withAudio)
+                {
+                    auto pcm = readAudio(grain);
+                    watchAudio(!pcm.empty());
+                    engine_.ingestAudio(camera, tai, std::move(pcm), cfg.audioChannels);
+                }
+                timed([&] {
+                    engine_.ingestV210(camera, phase, tai, payload, info.grainSize, !input.pins);
+                    return true;
+                });
+                countGpu(GpuFlowsStatus::Source::Host, "host");
+                if (reencode)
+                {
+                    gpuFlowsStatus().countInput(camera, GpuFlowsStatus::Source::Reencode);
+                }
+                gpuState(input.gpu->attached() || input.gpuGeneration != 0 ? "fallback" : "waiting", input.gpu->lastStatus(), input.flowId,
+                    input.gpu->generation(), input.gpu->imports());
+                recorded();
+                return Took::Recorded;
+            }
+            if (status != MXL_STATUS_OK && status != MXL_ERR_OUT_OF_RANGE_TOO_LATE && status != MXL_ERR_OUT_OF_RANGE_TOO_EARLY)
+            {
+                close(input, true);
+                engine_.setRouteState(camera, phase, true, route, "waiting");
+                return Took::Closed;
+            }
+            if (status == MXL_STATUS_OK)
+            {
+                input.wait.read();
+            }
+            bool const young = !input.gpu->attached() && mxlGetTime() < input.gpuCreatedNs + kGpuConnectNs;
+            if (status == MXL_ERR_OUT_OF_RANGE_TOO_EARLY)
+            {
+                // Not committed on the host yet. A writer that started or resumed after it never writes it (its head
+                // is past it): not a drop, as on the host path. Otherwise it comes (in the copy or in RAM).
+                mxlFlowRuntimeInfo runtime{};
+                if (mxlFlowReaderGetRuntimeInfo(input.reader, &runtime) == MXL_STATUS_OK && runtime.headIndex != MXL_UNDEFINED_INDEX &&
+                    runtime.headIndex > grain && mxlFlowReaderGetGrainNonBlocking(input.reader, grain, &info, &payload) == MXL_ERR_OUT_OF_RANGE_TOO_EARLY)
+                {
+                    ++watch.skipped;
+                    return Took::Passed;
+                }
+                input.wait.wait(mxlGetTime());
+                return Took::Wait;
+            }
+            if (status == MXL_STATUS_OK && !gone && !passed && (got.got == GpuFlowReader::Got::NotYet || young))
+            {
+                // Committed invalid on the host (a GPU-only writer) and not yet in the copy: it comes there.
+                return Took::Wait;
+            }
+            if (status == MXL_ERR_OUT_OF_RANGE_TOO_LATE && !input.wait.lateIsDrop(mxlGetTime(), input.historyNs) && !gone)
+            {
+                // Before the writer started: never written (as on the host path).
+                return Took::Passed;
+            }
+            // Neither has it: a gap, counted (record_dropped_total), never waited for.
+            char const* reason = gone ? "ring" : status == MXL_STATUS_OK ? "invalid" : "missing";
+            engine_.countDropped(camera, 1);
+            countGpu(GpuFlowsStatus::Source::Gap, "gap");
+            logGaps(input.gaps.add(grain, 1, reason));
+            ++watch.skipped;
+            return Took::Passed;
+        };
         for (; input.next <= last; ++input.next)
         {
+            if (input.gpu)
+            {
+                auto const took = copyGrain();
+                if (took == Took::Recorded || took == Took::Passed)
+                {
+                    continue;
+                }
+                break;
+            }
             mxlGrainInfo info{};
             std::uint8_t* payload = nullptr;
             // Progressive: grain `next` is the frame. Interlaced: grains 2·next (the first, top field) and
@@ -975,53 +1294,14 @@ void MxlBridge::readInput(int camera, int phase)
                 {
                     engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), input.frame.data(), input.frame.size());
                 }
-                else if (input.gpu)
-                {
-                    // The grain from the GPU copy: wait (briefly: the host grain is complete, the agent uploads it
-                    // within a millisecond) before, check after the encode; otherwise the host grain as before.
-                    DeviceGrain device;
-                    auto const grain = input.next;
-                    device.address = input.gpu->wait(grain, kGpuWaitNs);
-                    if (device.address != 0 && input.gpu->grainSize() != info.grainSize)
-                    {
-                        device.address = 0;
-                    }
-                    if (device.address != 0)
-                    {
-                        device.valid = [&input, grain] { return input.gpu->check(grain); };
-                    }
-                    engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, grain), payload, info.grainSize, &device);
-                    auto const source = device.used ? GpuFlowsStatus::Source::Gpu : device.address != 0 ? GpuFlowsStatus::Source::Fallback
-                                                                                                   : GpuFlowsStatus::Source::Host;
-                    gpuFlowsStatus().countInput(camera, source);
-                    engine_.metrics().inc("gpu_flow_record_grains_total",
-                        {{"camera", std::to_string(camera)},
-                            {"source", source == GpuFlowsStatus::Source::Gpu ? "gpu" : source == GpuFlowsStatus::Source::Host ? "host" : "fallback"}});
-                    if (device.used)
-                    {
-                        // A new filler (agent restart, takeover) is logged as a change.
-                        bool const filler = input.gpu->generation() != input.gpuGeneration;
-                        input.gpuGeneration = input.gpu->generation();
-                        gpuState("on", {}, input.flowId, input.gpu->generation(), input.gpu->imports(), filler);
-                    }
-                    else
-                    {
-                        gpuState(input.gpu->attached() || input.gpuGeneration != 0 ? "fallback" : "waiting", input.gpu->lastStatus(), input.flowId,
-                            input.gpu->generation(), input.gpu->imports());
-                    }
-                }
                 else
                 {
-                    engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), payload, info.grainSize);
+                    timed([&] {
+                        engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), payload, info.grainSize, !input.pins);
+                        return true;
+                    });
                 }
-                engine_.setRouteState(camera, phase, true, route, "running");
-                read = true;
-                if (auto const gap = watch.recorded(mxlGetTime()); gap != 0)
-                {
-                    auto fields = where;
-                    fields.emplace_back("gap_ms", std::to_string(gap / 1000000));
-                    logInfo("recording_resumed", fields);
-                }
+                recorded();
             }
             else
             {

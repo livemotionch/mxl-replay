@@ -120,9 +120,9 @@ add_library(replay-core STATIC
 )
 target_include_directories(replay-core PUBLIC src third_party)
 # GPU flows (REPLAY_GPU_FLOWS): libmxl-gpu (https://github.com/livemotionch/mxl-gpu) is loaded at run time, never
-# linked. Its C API header comes from an installed mxl-gpu (the image builds 0.1.0 into /opt/mxl-gpu) or, without
-# one, from third_party/mxl-gpu (the same 0.1.0 header, MIT).
-find_package(mxl-gpu 0.1 CONFIG QUIET)
+# linked. Its C API header comes from an installed mxl-gpu (the image builds 0.2.0 into /opt/mxl-gpu) or, without
+# one, from third_party/mxl-gpu (the same 0.2.0 header, MIT).
+find_package(mxl-gpu 0.2 CONFIG QUIET)
 if(TARGET mxl-gpu::mxl-gpu)
     get_target_property(MXL_GPU_INCLUDE_DIRS mxl-gpu::mxl-gpu INTERFACE_INCLUDE_DIRECTORIES)
     message(STATUS "mxl-replay: mxl-gpu ${mxl-gpu_VERSION} headers from ${MXL_GPU_INCLUDE_DIRS} (the library is loaded at run time)")

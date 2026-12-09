@@ -25,7 +25,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -2094,7 +2097,7 @@ std::vector<std::uint8_t> gpuEncodeLast(int quality)
     return jpeg;
 }
 
-std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality)
+std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, int height, int rowBytes, int quality, bool lockHost)
 {
     if (packed == nullptr || width < 2 || height < 1)
     {
@@ -2118,8 +2121,12 @@ std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const* packed, int width, i
         return {};
     }
     // The MXL grain is page-locked on first use, so the copy is a direct DMA; when it
-    // cannot be locked the driver stages the pageable copy as before.
-    hostMemory().ensure(packed, bytes);
+    // cannot be locked the driver stages the pageable copy as before. A recorder input's grains were locked when its
+    // reader opened (gpuPinHost): the driver finds them locked without a call here.
+    if (lockHost)
+    {
+        hostMemory().ensure(packed, bytes);
+    }
     cudaMemcpyAsync(device, packed, bytes, cudaMemcpyHostToDevice, state.stream);
     unpackV210Kernel<<<v210Grid(width, height), 128, 0, state.stream>>>(device, rowBytes, width, height, state.slots[0].y, state.slots[0].cb, state.slots[0].cr,
         state.slots[0].pitchY, state.slots[0].pitchC);
@@ -2358,35 +2365,227 @@ int gpuWriteDeviceGrain(std::uint64_t device, std::uint8_t const* host, std::siz
     return how;
 }
 
-std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t device, int width, int height, int rowBytes, int quality)
+bool gpuUnpackV210Device(std::uint64_t device, int width, int height, int rowBytes)
 {
     if (device == 0 || width < 2 || height < 1)
     {
-        return {};
+        return false;
     }
     auto& state = nv();
     state.slotKey[0].clear();
+    state.last = nullptr;
     if (!prepareNv() || !ensureSlot(state.slots[0], width, height))
     {
-        return {};
+        return false;
     }
     if (rowBytes <= 0)
     {
         rowBytes = static_cast<int>(v210RowBytes(width));
     }
+    // The unpack is the copy out of the slot (about 0.05 ms for 1080p): the picture is the thread's own after it.
     unpackV210Kernel<<<v210Grid(width, height), 128, 0, state.stream>>>(reinterpret_cast<std::uint8_t const*>(static_cast<std::uintptr_t>(device)), rowBytes,
         width, height, state.slots[0].y, state.slots[0].cb, state.slots[0].cr, state.slots[0].pitchY, state.slots[0].pitchC);
-    state.last = &state.slots[0];
-    std::vector<std::uint8_t> jpeg;
-    // The encode retrieves its bitstream after a synchronize of the stream, so the unpack, the only read of the slot,
-    // is done when it returns.
-    if (!encodePlanes(state.slots[0], quality, jpeg) || cudaStreamSynchronize(state.stream) != cudaSuccess || cudaGetLastError() != cudaSuccess)
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(state.stream) != cudaSuccess)
     {
         cudaGetLastError();
-        state.last = nullptr;
+        return false;
+    }
+    state.last = &state.slots[0];
+    return true;
+}
+
+std::vector<std::uint8_t> gpuDownloadLast()
+{
+    auto& state = nv();
+    if (!state.ready || state.last == nullptr)
+    {
         return {};
     }
-    return jpeg;
+    auto v210 = downloadV210(*state.last);
+    cudaGetLastError();
+    return v210;
+}
+
+struct GpuHostPins
+{
+    std::vector<std::pair<void const*, std::size_t>> ranges;
+    // Locked by this set (not by someone else before).
+    std::vector<void const*> owned;
+    std::atomic<std::size_t> done{0};
+    std::atomic<bool> stop{false};
+    std::mutex mutex;
+    std::thread thread;
+};
+
+std::shared_ptr<GpuHostPins> gpuPinHost(std::vector<std::pair<void const*, std::size_t>> ranges)
+{
+    if (ranges.empty() || !primeDevice())
+    {
+        return nullptr;
+    }
+    auto pins = std::make_shared<GpuHostPins>();
+    pins->ranges = std::move(ranges);
+    pins->thread = std::thread([raw = pins.get()] {
+        static int const readOnly = [] {
+            int value = 0;
+            if (cudaDeviceGetAttribute(&value, cudaDevAttrHostRegisterReadOnlySupported, 0) != cudaSuccess)
+            {
+                cudaGetLastError();
+                return 0;
+            }
+            return value;
+        }();
+        unsigned const flags = cudaHostRegisterPortable | (readOnly != 0 ? cudaHostRegisterReadOnly : 0u);
+        for (auto const& [ptr, bytes] : raw->ranges)
+        {
+            if (raw->stop.load())
+            {
+                break;
+            }
+            cudaError_t const err = cudaHostRegister(const_cast<void*>(ptr), bytes, flags);
+            if (err == cudaSuccess)
+            {
+                std::lock_guard lock{raw->mutex};
+                raw->owned.push_back(ptr);
+            }
+            else
+            {
+                cudaGetLastError();
+            }
+            raw->done.fetch_add(1);
+        }
+    });
+    return pins;
+}
+
+void gpuUnpinHost(std::shared_ptr<GpuHostPins>& pins)
+{
+    if (!pins)
+    {
+        return;
+    }
+    pins->stop.store(true);
+    if (pins->thread.joinable())
+    {
+        pins->thread.join();
+    }
+    for (auto const* ptr : pins->owned)
+    {
+        cudaHostUnregister(const_cast<void*>(ptr));
+    }
+    cudaGetLastError();
+    pins.reset();
+}
+
+std::size_t gpuPinnedCount(GpuHostPins const& pins)
+{
+    return pins.done.load();
+}
+
+namespace
+{
+// A v210 picture about as costly to code as a camera's: gradients with a little noise in the low bits.
+std::vector<std::uint8_t> benchmarkPicture(int width, int height, int rowBytes)
+{
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(rowBytes) * static_cast<std::size_t>(height), 0);
+    std::uint32_t seed = 0x12345678u;
+    auto noise = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 24) & 0x1fu;
+    };
+    for (int y = 0; y < height; ++y)
+    {
+        auto* row = reinterpret_cast<std::uint32_t*>(out.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rowBytes));
+        int const words = (width + 5) / 6 * 4;
+        for (int w = 0; w < words; ++w)
+        {
+            std::uint32_t const base = static_cast<std::uint32_t>(64 + (w * 3 + y) % 800);
+            std::uint32_t const a = std::min<std::uint32_t>(1019, base + noise());
+            std::uint32_t const b = std::min<std::uint32_t>(1019, 512 + ((y / 8) % 64) + noise());
+            std::uint32_t const c = std::min<std::uint32_t>(1019, base / 2 + 200 + noise());
+            row[w] = a | (b << 10) | (c << 20);
+        }
+    }
+    return out;
+}
+} // namespace
+
+EncodeBenchmark gpuEncodeBenchmark(int width, int height, int quality, int threads, int perThread)
+{
+    EncodeBenchmark out;
+    if (width < 2 || height < 2 || threads < 1 || perThread < 1 || !primeDevice())
+    {
+        return out;
+    }
+    int const rowBytes = static_cast<int>(v210RowBytes(width));
+    auto const picture = benchmarkPicture(width, height, rowBytes);
+    // Each run's threads: own GPU state (as a recorder input's), the picture uploaded once, then unpacked from device
+    // memory and encoded as from a GPU copy's slot.
+    auto run = [&](int count, int grains) -> double {
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<int> failed{0};
+        std::vector<std::thread> pool;
+        std::vector<double> took(static_cast<std::size_t>(count), 0.0);
+        for (int t = 0; t < count; ++t)
+        {
+            pool.emplace_back([&, t] {
+                void* device = nullptr;
+                bool ok = gpuPrepareThread(GpuPriority::Record) && cudaMalloc(&device, picture.size()) == cudaSuccess &&
+                          cudaMemcpy(device, picture.data(), picture.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+                auto const address = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(device));
+                // Two to warm up (nvJPEG's buffers).
+                for (int i = 0; ok && i < 2; ++i)
+                {
+                    ok = gpuUnpackV210Device(address, width, height, rowBytes) && !gpuEncodeLast(quality).empty();
+                }
+                ready.fetch_add(1);
+                while (!go.load())
+                {
+                    std::this_thread::yield();
+                }
+                auto const start = std::chrono::steady_clock::now();
+                for (int i = 0; ok && i < grains; ++i)
+                {
+                    ok = gpuUnpackV210Device(address, width, height, rowBytes) && !gpuEncodeLast(quality).empty();
+                }
+                took[static_cast<std::size_t>(t)] = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                if (!ok)
+                {
+                    failed.fetch_add(1);
+                }
+                if (device != nullptr)
+                {
+                    cudaFree(device);
+                }
+                cudaGetLastError();
+            });
+        }
+        while (ready.load() < count)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        go.store(true);
+        for (auto& thread : pool)
+        {
+            thread.join();
+        }
+        return failed.load() == 0 ? *std::max_element(took.begin(), took.end()) : 0.0;
+    };
+    double const alone = run(1, perThread);
+    if (alone <= 0)
+    {
+        return out;
+    }
+    out.msPerGrain = 1000.0 * alone / perThread;
+    double const together = run(threads, perThread);
+    if (together <= 0)
+    {
+        return out;
+    }
+    out.threads = threads;
+    out.grainsPerSecond = static_cast<double>(threads) * perThread / together;
+    return out;
 }
 
 void* gpuContext()

@@ -76,7 +76,7 @@ bool gpuRenderFromJpeg(std::uint8_t const*, std::size_t, std::string const&, std
     return false;
 }
 
-std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const*, int, int, int, int)
+std::vector<std::uint8_t> gpuEncodeV210(std::uint8_t const*, int, int, int, int, bool)
 {
     return {};
 }
@@ -139,7 +139,36 @@ int gpuWriteDeviceGrain(std::uint64_t, std::uint8_t const*, std::size_t, std::ui
     return 0;
 }
 
-std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t, int, int, int, int)
+bool gpuUnpackV210Device(std::uint64_t, int, int, int)
+{
+    return false;
+}
+
+std::vector<std::uint8_t> gpuDownloadLast()
+{
+    return {};
+}
+
+struct GpuHostPins
+{
+};
+
+std::shared_ptr<GpuHostPins> gpuPinHost(std::vector<std::pair<void const*, std::size_t>>)
+{
+    return nullptr;
+}
+
+void gpuUnpinHost(std::shared_ptr<GpuHostPins>& pins)
+{
+    pins.reset();
+}
+
+std::size_t gpuPinnedCount(GpuHostPins const&)
+{
+    return 0;
+}
+
+EncodeBenchmark gpuEncodeBenchmark(int, int, int, int, int)
 {
     return {};
 }

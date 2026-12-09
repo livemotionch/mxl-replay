@@ -9,6 +9,9 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <chrono>
+#include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 #include <type_traits>
@@ -17,7 +20,8 @@ namespace replay
 {
 namespace
 {
-// libmxl-gpu's functions the replay uses (the 0.1 C API, include/mxl-gpu/gpu.h).
+// libmxl-gpu's functions the replay uses (the C API, include/mxl-gpu/gpu.h): those of 0.1 are required, those of 0.2
+// (mxlGpuReaderWantHost) optional, so a 0.1 library still runs (without host demand).
 struct Api
 {
 #define REPLAY_MXL_GPU_FN(name) decltype(&::name) name = nullptr;
@@ -26,6 +30,8 @@ struct Api
     REPLAY_MXL_GPU_FN(mxlGpuReaderGetMemory)
     REPLAY_MXL_GPU_FN(mxlGpuReaderWaitGrain)
     REPLAY_MXL_GPU_FN(mxlGpuReaderCheckGrain)
+    REPLAY_MXL_GPU_FN(mxlGpuReaderGetHead)
+    REPLAY_MXL_GPU_FN(mxlGpuReaderWantHost)
     REPLAY_MXL_GPU_FN(mxlGpuReleaseReader)
     REPLAY_MXL_GPU_FN(mxlGpuCreateWriter)
     REPLAY_MXL_GPU_FN(mxlGpuWriterBeginGrain)
@@ -62,6 +68,7 @@ Api const& api()
         REPLAY_MXL_GPU_BIND(mxlGpuReaderGetMemory)
         REPLAY_MXL_GPU_BIND(mxlGpuReaderWaitGrain)
         REPLAY_MXL_GPU_BIND(mxlGpuReaderCheckGrain)
+        REPLAY_MXL_GPU_BIND(mxlGpuReaderGetHead)
         REPLAY_MXL_GPU_BIND(mxlGpuReleaseReader)
         REPLAY_MXL_GPU_BIND(mxlGpuCreateWriter)
         REPLAY_MXL_GPU_BIND(mxlGpuWriterBeginGrain)
@@ -76,6 +83,8 @@ Api const& api()
         REPLAY_MXL_GPU_BIND(mxlGpuCudaFree)
 #undef REPLAY_MXL_GPU_BIND
         a.loaded = ok;
+        // 0.2: optional.
+        a.mxlGpuReaderWantHost = reinterpret_cast<decltype(a.mxlGpuReaderWantHost)>(dlsym(lib, "mxlGpuReaderWantHost"));
         return a;
     }();
     return value;
@@ -246,14 +255,17 @@ std::uint64_t GpuFlowWriter::generation() const
 
 // ---- reader ----------------------------------------------------------------------------------------------------
 
-std::unique_ptr<GpuFlowReader> GpuFlowReader::create(std::string const& domainDir, std::string const& flowId, std::string& why)
+std::unique_ptr<GpuFlowReader> GpuFlowReader::create(std::string const& domainDir, std::string const& flowId, std::uint32_t slots, std::string& why)
 {
     if (!gpuFlowsAvailable(&why))
     {
         return nullptr;
     }
     mxlGpuReader handle = nullptr;
-    auto const status = api().mxlGpuCreateReader(domainDir.c_str(), flowId.c_str(), device().uuid, nullptr, &handle);
+    // A 0.1 library ignores the request (its fillers keep their ring).
+    auto const options = slots > 0 ? "{\"slots\": " + std::to_string(slots) + "}" : std::string{};
+    auto const status =
+        api().mxlGpuCreateReader(domainDir.c_str(), flowId.c_str(), device().uuid, options.empty() ? nullptr : options.c_str(), &handle);
     if (status != MXL_GPU_OK)
     {
         why = statusName(status);
@@ -316,35 +328,76 @@ bool GpuFlowReader::attach()
     base_ = base;
     generation_ = memory.generation;
     grainSize_ = memory.grainSize;
+    slots_ = memory.slotCount;
     ++imports_;
     return true;
 }
 
-std::uint64_t GpuFlowReader::wait(std::uint64_t index, std::uint64_t timeoutNs)
+GpuFlowReader::Wait GpuFlowReader::wait(std::uint64_t index, std::uint64_t timeoutNs)
 {
     auto const& a = api();
     auto* handle = static_cast<mxlGpuReader>(reader_);
+    Wait out;
+    auto const start = std::chrono::steady_clock::now();
     // Twice at most: a new filler (STALE) is imported once and asked again.
     for (int attempt = 0; attempt < 2; ++attempt)
     {
         if (imported_ == nullptr && !attach())
         {
-            return 0;
+            break;
         }
         std::uint64_t offset = 0;
         auto const status = a.mxlGpuReaderWaitGrain(handle, generation_, index, timeoutNs, &offset, nullptr);
         if (status == MXL_GPU_OK)
         {
-            return base_ + offset;
+            out.got = Got::Ok;
+            out.address = base_ + offset;
+            break;
         }
         lastStatus_ = statusName(status);
+        if (status == MXL_GPU_ERR_TOO_LATE)
+        {
+            out.got = Got::TooLate;
+            break;
+        }
+        if (status == MXL_GPU_ERR_TIMEOUT)
+        {
+            out.got = Got::NotYet;
+            break;
+        }
         if (status != MXL_GPU_ERR_STALE)
         {
-            return 0;
+            break;
         }
         detach();
     }
-    return 0;
+    out.waitedNs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+    return out;
+}
+
+std::uint64_t GpuFlowReader::head() const
+{
+    std::uint64_t value = UINT64_MAX;
+    if (reader_ == nullptr || api().mxlGpuReaderGetHead(static_cast<mxlGpuReader>(reader_), &value) != MXL_GPU_OK)
+    {
+        return UINT64_MAX;
+    }
+    return value;
+}
+
+bool GpuFlowReader::wantHost(bool want)
+{
+    auto const& a = api();
+    if (want == wantHost_)
+    {
+        return true;
+    }
+    if (a.mxlGpuReaderWantHost == nullptr || a.mxlGpuReaderWantHost(static_cast<mxlGpuReader>(reader_), want) != MXL_GPU_OK)
+    {
+        return false;
+    }
+    wantHost_ = want;
+    return true;
 }
 
 bool GpuFlowReader::check(std::uint64_t index)
@@ -421,6 +474,13 @@ std::string GpuFlowsStatus::setInput(int camera, std::string const& state, std::
     std::lock_guard lock{mutex_};
     auto& in = inputs_[camera];
     auto previous = in.state;
+    if (in.flow != flow)
+    {
+        // Another flow on this camera: its counters start again.
+        auto const keep = in.state;
+        in = Input{};
+        in.state = keep;
+    }
     in.state = state;
     in.reason = reason;
     in.flow = flow;
@@ -429,11 +489,46 @@ std::string GpuFlowsStatus::setInput(int camera, std::string const& state, std::
     return previous;
 }
 
-void GpuFlowsStatus::countInput(int camera, Source source)
+void GpuFlowsStatus::countInput(int camera, Source source, std::uint64_t grains)
 {
     std::lock_guard lock{mutex_};
     auto& in = inputs_[camera];
-    (source == Source::Gpu ? in.gpu : source == Source::Host ? in.host : in.fallback) += 1;
+    switch (source)
+    {
+    case Source::Copy:
+        in.copy += grains;
+        break;
+    case Source::Host:
+        in.host += grains;
+        break;
+    case Source::Gap:
+        in.gaps += grains;
+        break;
+    case Source::Overwritten:
+        in.overwritten += grains;
+        break;
+    case Source::Reencode:
+        in.reencodes += grains;
+        break;
+    }
+}
+
+void GpuFlowsStatus::countWait(int camera, double ms)
+{
+    std::lock_guard lock{mutex_};
+    auto& in = inputs_[camera];
+    ++in.waits;
+    in.waitMs += ms;
+}
+
+void GpuFlowsStatus::setInputRing(int camera, std::uint32_t slots, std::uint32_t wanted, bool wantHost, std::uint64_t behind)
+{
+    std::lock_guard lock{mutex_};
+    auto& in = inputs_[camera];
+    in.slots = slots;
+    in.wanted = wanted;
+    in.wantHost = wantHost;
+    in.behindMax = std::max(in.behindMax, behind);
 }
 
 GpuFlowsStatus::Output GpuFlowsStatus::output(int channel) const
@@ -450,7 +545,31 @@ GpuFlowsStatus::Input GpuFlowsStatus::input(int camera) const
     return it != inputs_.end() ? it->second : Input{};
 }
 
+namespace
+{
+std::string fixed(double value, int decimals)
+{
+    if (!std::isfinite(value))
+    {
+        value = 0;
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), "%.*f", decimals, value);
+    return text;
+}
+} // namespace
+
 std::string GpuFlowsStatus::json() const
+{
+    return render(true);
+}
+
+std::string GpuFlowsStatus::stateJson() const
+{
+    return render(false);
+}
+
+std::string GpuFlowsStatus::render(bool counters) const
 {
     std::lock_guard lock{mutex_};
     std::ostringstream out;
@@ -459,8 +578,12 @@ std::string GpuFlowsStatus::json() const
     for (auto const& [channel, o] : outputs_)
     {
         out << (first ? "" : ",") << "{\"channel\":" << channel << ",\"state\":" << quoted(o.state) << ",\"reason\":" << quoted(o.reason)
-            << ",\"flow\":" << quoted(o.flow) << ",\"generation\":" << o.generation << ",\"device\":" << o.device << ",\"upload\":" << o.upload
-            << ",\"skipped\":" << o.skipped << ",\"failed\":" << o.failed << '}';
+            << ",\"flow\":" << quoted(o.flow) << ",\"generation\":" << o.generation;
+        if (counters)
+        {
+            out << ",\"device\":" << o.device << ",\"upload\":" << o.upload << ",\"skipped\":" << o.skipped << ",\"failed\":" << o.failed;
+        }
+        out << '}';
         first = false;
     }
     out << "],\"inputs\":[";
@@ -468,8 +591,15 @@ std::string GpuFlowsStatus::json() const
     for (auto const& [camera, i] : inputs_)
     {
         out << (first ? "" : ",") << "{\"camera\":" << camera << ",\"state\":" << quoted(i.state) << ",\"reason\":" << quoted(i.reason)
-            << ",\"flow\":" << quoted(i.flow) << ",\"generation\":" << i.generation << ",\"imports\":" << i.imports << ",\"gpu\":" << i.gpu
-            << ",\"host\":" << i.host << ",\"fallback\":" << i.fallback << '}';
+            << ",\"flow\":" << quoted(i.flow) << ",\"generation\":" << i.generation << ",\"slots\":" << i.slots << ",\"wanted_slots\":" << i.wanted
+            << ",\"want_host\":" << (i.wantHost ? "true" : "false");
+        if (counters)
+        {
+            out << ",\"imports\":" << i.imports << ",\"copy\":" << i.copy << ",\"host\":" << i.host << ",\"gaps\":" << i.gaps
+                << ",\"overwritten\":" << i.overwritten << ",\"waits\":" << i.waits << ",\"wait_ms\":" << fixed(i.waitMs, 3)
+                << ",\"reencodes\":" << i.reencodes << ",\"behind_max\":" << i.behindMax;
+        }
+        out << '}';
         first = false;
     }
     out << "]}";
@@ -484,5 +614,55 @@ void GpuFlowsStatus::reset()
     device_.clear();
     outputs_.clear();
     inputs_.clear();
+}
+
+// ---- recording ---------------------------------------------------------------------------------------------------
+
+std::uint32_t recorderRingSlots(int rateNum, int rateDen)
+{
+    if (rateNum <= 0 || rateDen <= 0)
+    {
+        return 15;
+    }
+    auto const grains = static_cast<std::uint32_t>(std::ceil(0.3 * static_cast<double>(rateNum) / static_cast<double>(rateDen) - 1e-9));
+    return std::clamp<std::uint32_t>(grains, 8, 64);
+}
+
+namespace
+{
+std::mutex capacityMutex;
+RecordCapacity capacityValue;
+} // namespace
+
+std::string recordCapacityState(double needed, double grainsPerSecond)
+{
+    if (grainsPerSecond <= 0)
+    {
+        return "unknown";
+    }
+    if (needed <= 0.7 * grainsPerSecond)
+    {
+        return "ok";
+    }
+    return needed <= grainsPerSecond ? "tight" : "over";
+}
+
+void setRecordCapacity(RecordCapacity const& capacity)
+{
+    std::lock_guard lock{capacityMutex};
+    capacityValue = capacity;
+}
+
+RecordCapacity recordCapacity()
+{
+    std::lock_guard lock{capacityMutex};
+    return capacityValue;
+}
+
+std::string recordCapacityJson(RecordCapacity const& c)
+{
+    return "{\"state\":" + quoted(c.state) + ",\"ms_per_grain\":" + fixed(c.msPerGrain, 3) + ",\"grains_per_s\":" + fixed(c.grainsPerSecond, 1) +
+           ",\"threads\":" + std::to_string(c.threads) + ",\"cameras\":" + fixed(c.cameras, 1) + ",\"needed_grains_per_s\":" + fixed(c.needed, 1) +
+           ",\"fps\":" + fixed(c.fps, 3) + "}";
 }
 } // namespace replay

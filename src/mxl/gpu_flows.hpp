@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace replay
@@ -57,21 +58,42 @@ private:
 class GpuFlowReader
 {
 public:
-    static std::unique_ptr<GpuFlowReader> create(std::string const& domainDir, std::string const& flowId, std::string& why);
+    // `slots`: the ring this reader needs (mxl-gpu 0.2 `{"slots": N}`; 0: the filler's own).
+    static std::unique_ptr<GpuFlowReader> create(std::string const& domainDir, std::string const& flowId, std::uint32_t slots, std::string& why);
     ~GpuFlowReader();
     GpuFlowReader(GpuFlowReader const&) = delete;
     GpuFlowReader& operator=(GpuFlowReader const&) = delete;
 
-    // The device address of grain `index` in the copy, waiting up to `timeoutNs` for it; 0 when it is not there (no
-    // filler, not imported yet, too late, timeout): read the host grain then. Imports the memory again when a new
+    enum class Got
+    {
+        Ok,       // in its slot: `address`
+        TooLate,  // its slot holds a newer grain: it left the ring
+        NotYet,   // not published (yet): the timeout passed
+        NotReady, // no filler, a stale heartbeat, not imported yet
+    };
+    struct Wait
+    {
+        Got got = Got::NotReady;
+        std::uint64_t address = 0;
+        std::uint64_t waitedNs = 0;
+    };
+    // Grain `index` in the copy, waiting up to `timeoutNs` for it (0: only look). Imports the memory again when a new
     // filler took over.
-    std::uint64_t wait(std::uint64_t index, std::uint64_t timeoutNs);
+    Wait wait(std::uint64_t index, std::uint64_t timeoutNs);
     // After the GPU work that read the slot completed: whether it still held grain `index` (else what was read is
     // not valid).
     bool check(std::uint64_t index);
+    // The newest grain the filler published, UINT64_MAX when none or not ready.
+    [[nodiscard]] std::uint64_t head() const;
+    // Ask the flow's writer for its host grains (mxl-gpu 0.2, mxlGpuReaderWantHost) or let go; false when the library
+    // cannot (0.1) or the lock failed.
+    bool wantHost(bool want);
+    [[nodiscard]] bool wantsHost() const { return wantHost_; }
     [[nodiscard]] bool attached() const { return imported_ != nullptr; }
     [[nodiscard]] std::uint64_t generation() const { return generation_; }
     [[nodiscard]] std::uint64_t grainSize() const { return grainSize_; }
+    // The imported ring's slots (0 before the first import).
+    [[nodiscard]] std::uint32_t slots() const { return slots_; }
     // The last status that was not OK ("" none), for the logs.
     [[nodiscard]] std::string const& lastStatus() const { return lastStatus_; }
     // Imports done (the first one and one per new filler).
@@ -87,7 +109,96 @@ private:
     std::uint64_t generation_ = 0;
     std::uint64_t grainSize_ = 0;
     std::uint64_t imports_ = 0;
+    std::uint32_t slots_ = 0;
+    bool wantHost_ = false;
     std::string lastStatus_;
+};
+
+// The ring a recorder asks for (IMPLEMENTATION_PLAN.md 83): 300 ms of grains, at least 8 (15 at 50 Hz, 18 at 59.94,
+// 8 at 25), at most 64 (the protocol's limit).
+[[nodiscard]] std::uint32_t recorderRingSlots(int rateNum, int rateDen);
+
+// When a recorder asks the writer of a GPU copy for host grains (mxlGpuReaderWantHost): on the first grain it takes
+// from the host, off again after `releaseAfter` grains in a row from the copy (about a second).
+class HostDemandHysteresis
+{
+public:
+    explicit HostDemandHysteresis(std::uint64_t releaseAfter) : releaseAfter_(releaseAfter) {}
+    // A grain the copy could not serve: true when the demand goes on now.
+    bool fellBack()
+    {
+        streak_ = 0;
+        bool const change = !on_;
+        on_ = true;
+        return change;
+    }
+    // A grain from the copy: true when the demand goes off now.
+    bool served()
+    {
+        if (!on_)
+        {
+            return false;
+        }
+        if (++streak_ < releaseAfter_)
+        {
+            return false;
+        }
+        on_ = false;
+        streak_ = 0;
+        return true;
+    }
+    [[nodiscard]] bool on() const { return on_; }
+
+private:
+    std::uint64_t releaseAfter_;
+    std::uint64_t streak_ = 0;
+    bool on_ = false;
+};
+
+// Consecutive grains a recorder could not record (gaps), logged once per run of them: `add` per gap, `flush` when a
+// grain is recorded again (or the input closes). Pure; the caller logs what `flush` returns.
+class GapRun
+{
+public:
+    struct Run
+    {
+        std::uint64_t first = 0;
+        std::uint64_t last = 0;
+        std::uint64_t grains = 0;
+        std::string reason;
+    };
+    // Grains [first, first + count) not recorded for `reason` ("ring": gone from the copy and from RAM, "invalid":
+    // the host grain marked invalid and no copy of it). A run of another reason, or not contiguous, is handed back.
+    std::optional<Run> add(std::uint64_t first, std::uint64_t count, std::string const& reason)
+    {
+        std::optional<Run> done;
+        if (run_.grains != 0 && (run_.reason != reason || run_.last + 1 != first))
+        {
+            done = run_;
+            run_ = {};
+        }
+        if (run_.grains == 0)
+        {
+            run_.first = first;
+            run_.reason = reason;
+        }
+        run_.last = first + count - 1;
+        run_.grains += count;
+        return done;
+    }
+    std::optional<Run> flush()
+    {
+        if (run_.grains == 0)
+        {
+            return std::nullopt;
+        }
+        auto done = run_;
+        run_ = {};
+        return done;
+    }
+
+private:
+    Run run_;
 };
 
 // What the status JSON shows as "gpu_flows" (SPECIFICATION.md §10): the process's state, and per channel output and
@@ -108,14 +219,22 @@ public:
     };
     struct Input
     {
-        std::string state = "off"; // off, host (not eligible: reason), waiting (no copy yet), on (imported)
+        std::string state = "off"; // off, host (not eligible: reason), waiting (no copy yet), on (imported), fallback
         std::string reason;
         std::string flow;
         std::uint64_t generation = 0;
-        std::uint64_t gpu = 0;      // grains encoded from the GPU copy
-        std::uint64_t host = 0;     // grains encoded from the host grain (no copy of that grain)
-        std::uint64_t fallback = 0; // encoded from the copy, found overwritten after, encoded again from the host
+        std::uint32_t slots = 0;     // the imported ring's slots
+        std::uint32_t wanted = 0;    // the ring asked for
+        bool wantHost = false;       // asks the writer for host grains (mxlGpuReaderWantHost)
+        std::uint64_t copy = 0;      // grains recorded from the GPU copy
+        std::uint64_t host = 0;      // grains recorded from the host grain (the copy could not serve them)
+        std::uint64_t gaps = 0;      // grains recorded from neither (left the ring and RAM, or invalid in RAM without a copy)
+        std::uint64_t overwritten = 0; // copied out of the slot, found overwritten after (then host or gap; no encode lost)
+        std::uint64_t waits = 0;     // waits for the copy of the newest grain that took over 0.1 ms
+        double waitMs = 0;           // their time
+        std::uint64_t reencodes = 0; // encodes thrown away (an encode failed and the grain was encoded again)
         std::uint64_t imports = 0;
+        std::uint64_t behindMax = 0; // the most grains the input was behind the newest due
     };
     void setProcess(std::string state, std::string reason, std::string device);
     // Sets the state (and reason, flow, generation) and returns the previous state, so callers log changes once.
@@ -125,17 +244,24 @@ public:
         std::uint64_t imports);
     enum class Source
     {
-        Gpu,
+        Copy,
         Host,
-        Fallback
+        Gap,
+        Overwritten,
+        Reencode,
     };
-    void countInput(int camera, Source source);
+    void countInput(int camera, Source source, std::uint64_t grains = 1);
+    void countWait(int camera, double ms);
+    void setInputRing(int camera, std::uint32_t slots, std::uint32_t wanted, bool wantHost, std::uint64_t behind);
     [[nodiscard]] Output output(int channel) const;
     [[nodiscard]] Input input(int camera) const;
     [[nodiscard]] std::string json() const;
+    // The same without the counters (states, rings, host demand): what instance sync shows, changing only with a state.
+    [[nodiscard]] std::string stateJson() const;
     void reset();
 
 private:
+    [[nodiscard]] std::string render(bool counters) const;
     mutable std::mutex mutex_;
     std::string state_ = "off";
     std::string reason_;
@@ -144,4 +270,23 @@ private:
     std::map<int, Input> inputs_;
 };
 GpuFlowsStatus& gpuFlowsStatus();
+
+// The GPU's recording budget (IMPLEMENTATION_PLAN.md 83), measured at start (gpuEncodeBenchmark) when cameras record
+// on the GPU, with REPLAY_GPU_FLOWS on or off.
+struct RecordCapacity
+{
+    std::string state = "unknown"; // unknown (not measured), ok, tight (over 70 % of it), over (more than it)
+    double msPerGrain = 0;         // one grain's unpack and encode, alone on the GPU
+    double grainsPerSecond = 0;    // what `threads` threads encoding at once sustain
+    int threads = 0;
+    double cameras = 0;    // grainsPerSecond at the house rate: cameras at one phase the GPU records
+    double needed = 0;     // grains per second the recorded cameras (and their phases) need
+    double fps = 0;        // the house rate
+};
+// The state for a measured figure: ok up to 70 % of it (playout, interpolation and previews share the GPU), tight
+// up to it, over above.
+[[nodiscard]] std::string recordCapacityState(double needed, double grainsPerSecond);
+void setRecordCapacity(RecordCapacity const& capacity);
+[[nodiscard]] RecordCapacity recordCapacity();
+[[nodiscard]] std::string recordCapacityJson(RecordCapacity const& capacity);
 } // namespace replay
