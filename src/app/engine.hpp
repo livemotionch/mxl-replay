@@ -897,6 +897,10 @@ private:
     static void clearMarks(ChannelRuntime& runtime);
     // Lets go of the channel's clip or playlist, its IN and OUT too (uncue, post-roll; lock held).
     static void letGo(ChannelRuntime& runtime);
+    // A channel off live stands no further ahead than live (its grain's TAI minus REPLAY_LIVE_DELAY_FRAMES, or the camera's newest stored frame when later): a scrub,
+    // a seek or a play faster than 100 % stops there instead of showing frames not recorded yet. `grainNs` is the
+    // grain about to show (0: the next after the last rendered). Not on the library's timeline. True when it moved it.
+    bool clampToLive(ChannelRuntime& runtime, std::uint64_t grainNs = 0) const;
     // A cued shot that moves (a scrub, a seek, goto-in/out, an angle) is paused (SPECIFICATION.md §14.9; lock held).
     static void leaveCued(ChannelRuntime& runtime);
     // An ended shot with its clip (or entry) loaded is loaded again at IN, so a play plays it from there instead of

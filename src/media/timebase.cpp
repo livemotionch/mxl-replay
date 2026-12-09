@@ -1,7 +1,10 @@
 #include "media/timebase.hpp"
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <filesystem>
 
 namespace replay
 {
@@ -87,6 +90,62 @@ bool parseRateToken(std::string const& text, int& numerator, int& denominator)
     return numerator > 0 && denominator > 0;
 }
 
+namespace
+{
+std::string& zoneName()
+{
+    static std::string zone = "TAI";
+    return zone;
+}
+bool tcLocal = false;
+} // namespace
+
+bool setTimecodeZone(std::string const& zone)
+{
+    if (zone.empty() || zone == "TAI")
+    {
+        zoneName() = "TAI";
+        tcLocal = false;
+        return true;
+    }
+    // An IANA name needs its tzdata file (glibc falls back to UTC without a word otherwise); a POSIX TZ string
+    // ("CET-1CEST,M3.5.0,M10.5.0/3") does not.
+    // A POSIX TZ string: a name of three or more letters (or <…>), then the offset ("CET-1CEST,M3.5.0,M10.5.0/3").
+    auto const nameEnd = zone[0] == '<' ? zone.find('>') : zone.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+    bool const posix = nameEnd != std::string::npos && nameEnd >= 3 && nameEnd + 1 < zone.size() &&
+                       std::string("+-0123456789").find(zone[zone[0] == '<' ? nameEnd + 1 : nameEnd]) != std::string::npos;
+    bool const known = zone == "UTC" || posix || std::filesystem::exists(std::filesystem::path("/usr/share/zoneinfo") / zone);
+    std::string const use = known ? zone : "UTC";
+    ::setenv("TZ", use.c_str(), 1);
+    ::tzset();
+    zoneName() = use;
+    tcLocal = true;
+    return known;
+}
+
+std::string const& timecodeZone()
+{
+    return zoneName();
+}
+
+std::int64_t timecodeTaiMinusUtcSeconds()
+{
+    if (!tcLocal)
+    {
+        return 0;
+    }
+#if defined(CLOCK_TAI)
+    timespec tai{};
+    timespec utc{};
+    if (clock_gettime(CLOCK_TAI, &tai) == 0 && clock_gettime(CLOCK_REALTIME, &utc) == 0)
+    {
+        double const d = static_cast<double>(tai.tv_sec - utc.tv_sec) + static_cast<double>(tai.tv_nsec - utc.tv_nsec) / 1e9;
+        return static_cast<std::int64_t>(std::llround(d));
+    }
+#endif
+    return 0;
+}
+
 std::string formatTimecode(std::uint64_t timestampNs, int numerator, int denominator, bool dropFrame)
 {
     if (numerator <= 0 || denominator <= 0)
@@ -103,9 +162,18 @@ std::string formatTimecode(std::uint64_t timestampNs, int numerator, int denomin
     {
         frame %= nominal;
     }
-    std::time_t const seconds = static_cast<std::time_t>(sec);
     std::tm tm{};
-    gmtime_r(&seconds, &tm);
+    if (tcLocal)
+    {
+        // Whole seconds: the frame within the second stays the TAI grain's.
+        std::time_t const seconds = static_cast<std::time_t>(static_cast<std::int64_t>(sec) - timecodeTaiMinusUtcSeconds());
+        localtime_r(&seconds, &tm);
+    }
+    else
+    {
+        std::time_t const seconds = static_cast<std::time_t>(sec);
+        gmtime_r(&seconds, &tm);
+    }
     char buf[40];
     std::snprintf(buf, sizeof(buf), dropFrame ? "%02d:%02d:%02d;%02d" : "%02d:%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec, frame);
     return buf;

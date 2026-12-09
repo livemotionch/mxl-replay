@@ -892,6 +892,59 @@ TEST_CASE("optical flow recovers a translation and the midpoint matches")
     CHECK(psnrLuma(interpolateFrames(a, b, pair.forward, pair.backward, 0.f, op), a) > 40.0);
 }
 
+TEST_CASE("engine: a scrub, a seek or a fast play stops at live, never ahead of it")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-live-edge";
+    std::filesystem::remove_all(dir);
+    std::map<std::string, std::string> env{
+        {"REPLAY_FORMAT", "64x32p50"},
+        {"REPLAY_INPUTS", "1"},
+        {"REPLAY_CHANNELS", "1"},
+        {"REPLAY_BUFFER_HOURS", "0.01"},
+        {"REPLAY_STORAGE_DIR", dir.string()},
+        {"REPLAY_STATE_DIR", (dir / "state").string()},
+        {"NMOS_HOST_ADDRESS", "10.1.2.3"},
+        {"REPLAY_STORAGE_MIN_MBPS", "0"},
+        {"HOST_ID", "test-host"},
+    };
+    Engine engine(loadConfig(env, {}).config);
+    engine.openBuffer();
+    constexpr std::uint64_t kPeriod = 20000000ull;
+    // Recorded up to frame 100; the output's grain is frame 102 (live shows 100 with REPLAY_LIVE_DELAY_FRAMES 2).
+    for (std::uint64_t i = 90; i <= 100; ++i)
+    {
+        Frame10 frame;
+        frame.allocate(64, 32);
+        frame.fill(static_cast<std::uint16_t>(100 + i), 400, 600);
+        engine.ingestVideo(1, 1, i * kPeriod, std::move(frame));
+    }
+    std::uint64_t grain = 101 * kPeriod;
+    CHECK(engine.render(1, grain).positionNs == 99 * kPeriod);
+    grain += kPeriod;
+    engine.scrubFrames(1, 50);
+    CHECK(engine.render(1, grain).positionNs == 100 * kPeriod);
+    engine.scrubFrames(1, -5);
+    CHECK(engine.render(1, grain).positionNs == 95 * kPeriod);
+    engine.scrubSeconds(1, 10);
+    CHECK(engine.render(1, grain).positionNs == 100 * kPeriod);
+    engine.setPosition(1, 500 * kPeriod);
+    CHECK(engine.render(1, grain).positionNs == 100 * kPeriod);
+    // At 200 % from 4 frames behind: catches up, then follows live at 100 %.
+    engine.setPosition(1, 98 * kPeriod);
+    engine.setSpeed(1, 2.0);
+    engine.play(1);
+    for (int i = 0; i < 6; ++i)
+    {
+        grain += kPeriod;
+        auto const rendered = engine.render(1, grain);
+        CHECK(rendered.positionNs <= grain - 2 * kPeriod);
+    }
+    grain += kPeriod;
+    auto const following = engine.render(1, grain);
+    CHECK(following.positionNs == grain - 2 * kPeriod);
+    CHECK(following.speed == doctest::Approx(1.0));
+}
+
 TEST_CASE("engine records two angles, plays at half speed and creates a clip")
 {
     auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-engine";

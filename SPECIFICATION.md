@@ -238,7 +238,11 @@ of sequences beyond playlists, compressed outputs, HDR.
 
 - **Live / E2E**: channel follows a camera live (minimal delay).
 - **Scrub**: move the play position back in the buffer by frames, seconds or with a
-  jog control; the picture follows frame-accurately (paused). In an interlaced house a
+  jog control; the picture follows frame-accurately (paused). A scrub or a seek never goes
+  ahead of live (1.8.7-lm.18): it stops at the channel's live position (the grain minus
+  `REPLAY_LIVE_DELAY_FRAMES`, or the camera's newest stored frame when later), and a play
+  faster than 100 % that catches up with live follows it at 100 %. Not on the library's
+  timeline (uploads, rendered clips). In an interlaced house a
   step is one frame (two fields); field-accurate jog and slow motion are out of scope: a
   paused or repeated woven frame shows both its fields, so fast motion combs, and `blend`
   and `interpolate` work on woven frames.
@@ -1525,6 +1529,8 @@ the field of `GET /api/v1/status` or the list it comes from.
 | `format` | str | `1920x1080p50` | `format` |
 | `frame_ns` | int | one frame | `frame_ns` |
 | `rate_num`, `rate_den` | int | the frame rate (50/1, 30000/1001): clients format timecodes from TAI with it | new |
+| `tc_zone` | str | the timecodes' clock (`REPLAY_TIMEZONE`: `TAI`, `UTC`, an IANA zone or a POSIX TZ string; 1.8.7-lm.18) | new |
+| `tai_utc_s` | int | TAI − UTC in whole seconds as the timecodes use it (the host's CLOCK_TAI − CLOCK_REALTIME; 0 with `TAI`) | new |
 | `gpu` | bool | GPU interpolation | `gpu` |
 | `flow`, `preset`, `interp_method` | str | interpolation | same |
 | `flow_modules`, `render_engines` | str[] | what is offered | same |
@@ -1672,15 +1678,19 @@ stack shows them yet.
 **Timecodes.** Every `…_tc` field, and what clients show for a position
 (`pos_ns`, a pick's `frame_ns`), is formatted from TAI nanoseconds the way
 `formatTimecode` (`src/media/timebase.cpp`) does, non-drop-frame, with the
-config's `rate_num`/`rate_den`. There is no TAI → UTC offset: the replay
-shows the TAI clock's time of day.
+config's `rate_num`/`rate_den`, in the config's `tc_zone` (`REPLAY_TIMEZONE`,
+1.8.7-lm.18). With `TAI` (the default) there is no TAI → UTC offset: the
+replay shows the TAI clock's time of day. With any other zone (`UTC`,
+`Europe/Zurich`, a POSIX TZ string) `hh:mm:ss` is the wall clock there at
+`sec − tai_utc_s` (whole seconds, so `ff` stays the TAI grain's): a client
+takes `tai_utc_s` from the config and the zone's offset at that instant.
 
 ```text
 idx(t)   = floor((t · num + 500000000 · den) / (1000000000 · den))    (the grain of t, rounded)
 sec      = floor(t / 1e9)
 frame    = idx(t) − idx(sec · 1e9);  nominal = floor((num + floor(den/2)) / den)
            if frame ≥ nominal: frame = frame mod nominal
-hh:mm:ss = gmtime(sec);  text = "hh:mm:ss:ff" (ff = frame, two digits)
+hh:mm:ss = gmtime(sec) with TAI, else localtime(sec − tai_utc_s) in tc_zone;  text = "hh:mm:ss:ff" (ff = frame, two digits)
 ```
 
 The second stays `sec` even when the frame wraps to 0 near its end (a

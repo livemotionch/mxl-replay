@@ -131,6 +131,10 @@ int main(int argc, char** argv)
         {
             throw replay::StartupError(78, "REPLAY_CODEC=vmx needs an x86-64 CPU with AVX2 and BMI2 (and a build with VMX)");
         }
+        if (!replay::setTimecodeZone(loaded.config.timezone))
+        {
+            replay::logWarn("timezone_unknown", {{"zone", loaded.config.timezone}, {"using", "UTC"}});
+        }
         replay::Engine engine(std::move(loaded.config), flat, loaded.state);
         // The camera tiles' decoded stored frames, shared by the multiview composers and the operators' mosaics; made
         // before them, so it outlives both.

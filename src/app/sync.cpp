@@ -309,6 +309,9 @@ sync::Entity Engine::syncConfig()
     f.add("frame_ns", integer(framePeriodNs(config_.format.rateNum, config_.format.rateDen)));
     f.add("rate_num", integer(config_.format.rateNum));
     f.add("rate_den", integer(config_.format.rateDen));
+    // The timecodes' clock (REPLAY_TIMEZONE): a client formats positions as the replay does.
+    f.add("tc_zone", str(timecodeZone()));
+    f.add("tai_utc_s", integer(timecodeTaiMinusUtcSeconds()));
     f.add("gpu", boolean(gpuInterpolate()));
     f.add("flow", str(flowModuleName(config_.flowModule)));
     f.add("preset", str(presetName(config_.preset)));

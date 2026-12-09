@@ -131,7 +131,8 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_RAMP_FRAMES` | 3 |
 | `REPLAY_HFR_SNAP` | 0.1 |
 | `REPLAY_SEGMENT_SECONDS` | 10 |
-| `REPLAY_LIVE_DELAY_FRAMES` | 2 |
+| `REPLAY_LIVE_DELAY_FRAMES` | 2. Also where a channel's scrub, seek and play stop: no further ahead than live |
+| `REPLAY_TIMEZONE` | `TAI` (default): timecodes are the TAI time of day. `UTC`, an IANA zone (`Europe/Zurich`, from the image's tzdata) or a POSIX TZ string: timecodes are the wall clock there (TAI minus the host's TAI−UTC, whole seconds; the frame stays the grain's). Every timecode follows it: the sync state's, the API's, the output's ANC timecode, the multiviews'. An unknown zone logs `timezone_unknown` and uses UTC |
 | `REPLAY_OUTPUT_SLACK_GRAINS` | 2. How many grains a channel's output may fall behind its clock and still write every grain, back to back, until it has caught up; one more and it jumps to the current grain (`output_resync`). 1–25. Raise it together with a read offset on the consumer (the Livemotion stack's DeckLink output latency), so a short stall of the host is a late write the consumer does not see instead of a jump in the picture and a hole in the audio |
 | `REPLAY_INPUT_STALL_S` | 2. A connected camera input that records nothing for this many seconds logs `recording_stopped` (0.1–3600) |
 | `REPLAY_ALLOW_CPU_INTERP` | false |
