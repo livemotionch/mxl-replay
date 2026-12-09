@@ -5,6 +5,7 @@
 #include "media/audio.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
+#include "mxl/gpu_flows.hpp"
 #include "ops/preview.hpp"
 #include "util/json.hpp"
 #include "util/logging.hpp"
@@ -108,9 +109,39 @@ std::string videoFlowDef(std::string const& id, std::string const& label, std::s
            std::to_string(format.height) + ",\"bit_depth\":10}]}";
 }
 
-// Opens grain `grain`, lets `fill(payload, grainSize)` write it, and commits it whole.
+// A channel output's GPU copy (REPLAY_GPU_FLOWS): every grain committed on the host is also written into it.
+struct GpuOut
+{
+    GpuFlowWriter* writer = nullptr;
+    int channel = 0;
+    // The rendered picture still on the device (RenderedFrame::deviceSerial): progressive grains are copied from it.
+    std::uint64_t serial = 0;
+    Metrics* metrics = nullptr;
+};
+
+// Writes grain `grain` (the host payload as committed) into the GPU copy and counts how.
+void writeGpuGrain(GpuOut const* gpu, std::uint64_t grain, std::uint8_t const* payload, std::size_t size, bool whole)
+{
+    if (gpu == nullptr || gpu->writer == nullptr)
+    {
+        return;
+    }
+    auto const wrote = gpu->writer->write(grain, payload, size, whole ? gpu->serial : 0);
+    gpuFlowsStatus().countOutput(gpu->channel, wrote);
+    if (gpu->metrics != nullptr)
+    {
+        gpu->metrics->inc("gpu_flow_output_grains_total", {{"channel", std::to_string(gpu->channel)},
+                                                              {"result", wrote == GpuFlowWriter::Wrote::Device   ? "device"
+                                                                         : wrote == GpuFlowWriter::Wrote::Upload ? "upload"
+                                                                         : wrote == GpuFlowWriter::Wrote::Skipped ? "skipped"
+                                                                                                                  : "failed"}});
+    }
+}
+
+// Opens grain `grain`, lets `fill(payload, grainSize)` write it, and commits it whole; then the GPU copy's grain, from
+// the device picture when `whole` (the grain is the rendered picture) or from the committed payload.
 template <typename Fill>
-void writeGrain(mxlFlowWriter handle, std::uint64_t grain, Fill&& fill)
+void writeGrain(mxlFlowWriter handle, std::uint64_t grain, Fill&& fill, GpuOut const* gpu = nullptr, bool whole = false)
 {
     mxlGrainInfo info{};
     std::uint8_t* payload = nullptr;
@@ -120,12 +151,13 @@ void writeGrain(mxlFlowWriter handle, std::uint64_t grain, Fill&& fill)
         info.flags = 0;
         info.validSlices = info.totalSlices;
         mxlFlowWriterCommitGrain(handle, &info);
+        writeGpuGrain(gpu, grain, payload, static_cast<std::size_t>(info.grainSize), whole);
     }
 }
 
 // Writes the picture of frame `index`: one grain, or in an interlaced house (shared MXL interlaced convention) two
-// fields, grain 2k the first (top) field, grain 2k+1 the second.
-void writePicture(mxlFlowWriter handle, std::uint64_t index, std::vector<std::uint8_t> const& v210, VideoFormat const& format)
+// fields, grain 2k the first (top) field, grain 2k+1 the second. With `gpu`, each grain also into the GPU copy.
+void writePicture(mxlFlowWriter handle, std::uint64_t index, std::vector<std::uint8_t> const& v210, VideoFormat const& format, GpuOut const* gpu = nullptr)
 {
     if (handle == nullptr || v210.empty())
     {
@@ -133,7 +165,9 @@ void writePicture(mxlFlowWriter handle, std::uint64_t index, std::vector<std::ui
     }
     if (!format.interlaced)
     {
-        writeGrain(handle, index, [&v210](std::uint8_t* payload, std::size_t size) { std::memcpy(payload, v210.data(), std::min(v210.size(), size)); });
+        writeGrain(
+            handle, index, [&v210](std::uint8_t* payload, std::size_t size) { std::memcpy(payload, v210.data(), std::min(v210.size(), size)); }, gpu,
+            v210.size() >= v210RowBytes(format.width) * static_cast<std::size_t>(format.height));
         return;
     }
     auto const rowBytes = v210RowBytes(format.width);
@@ -144,12 +178,16 @@ void writePicture(mxlFlowWriter handle, std::uint64_t index, std::vector<std::ui
     }
     for (std::uint64_t grain = 2 * index; grain <= 2 * index + 1; ++grain)
     {
-        writeGrain(handle, grain, [&](std::uint8_t* payload, std::size_t size) {
-            if (size >= fieldBytes)
-            {
-                extractField(v210.data(), rowBytes, format.height, fieldParity(grain, false), payload);
-            }
-        });
+        // A field is uploaded from its committed payload (the device holds the frame, not the field).
+        writeGrain(
+            handle, grain,
+            [&](std::uint8_t* payload, std::size_t size) {
+                if (size >= fieldBytes)
+                {
+                    extractField(v210.data(), rowBytes, format.height, fieldParity(grain, false), payload);
+                }
+            },
+            gpu, false);
     }
 }
 } // namespace
@@ -164,6 +202,8 @@ struct MxlBridge::Impl
         mxlFlowWriter video = nullptr;
         mxlFlowWriter audio = nullptr;
         mxlFlowWriter anc = nullptr;
+        // The video's GPU copy (REPLAY_GPU_FLOWS), null when off.
+        std::unique_ptr<GpuFlowWriter> gpu;
     };
     std::vector<Writer> writers;
     // Each operator's multiview (OP<n>_MULTIVIEW), by operator index.
@@ -217,6 +257,48 @@ void MxlBridge::start()
     auto const& ids = engine_.ids();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     (void)rate;
+    // GPU flows (REPLAY_GPU_FLOWS, IMPLEMENTATION_PLAN.md 81).
+    gpuFlowsStatus().reset();
+    std::string gpuWhy = "off";
+    bool const gpuFlows = cfg.gpuFlows && gpuFlowsAvailable(&gpuWhy);
+    if (!cfg.gpuFlows)
+    {
+        gpuWhy = "off";
+    }
+    gpuFlowsStatus().setProcess(gpuFlows ? "on" : cfg.gpuFlows ? "unavailable" : "off", gpuFlows ? std::string{} : gpuWhy,
+        gpuFlows ? gpuFlowsDevice() : std::string{});
+    gpuFlows_ = gpuFlows;
+    if (gpuFlows)
+    {
+        logInfo("gpu_flows", {{"state", "on"}, {"device", gpuFlowsDevice()}, {"record", engine_.recordsOnGpu() ? "gpu" : "host"}});
+    }
+    else if (cfg.gpuFlows)
+    {
+        logInfo("gpu_flows", {{"state", "unavailable"}, {"reason", gpuWhy}});
+    }
+    // A writer per channel output, created on this thread (libmxl-gpu's CUDA helpers use its current context).
+    auto startGpuOutput = [&](Impl::Writer& writer, int channel, std::string const& flowId) {
+        auto const rowBytes = v210RowBytes(cfg.format.width);
+        auto const grainSize = rowBytes * static_cast<std::size_t>(cfg.format.interlaced ? cfg.format.height / 2 : cfg.format.height);
+        std::string why;
+        writer.gpu = GpuFlowWriter::create(cfg.outputDomainDir, flowId, grainSize, why);
+        LogFields fields{{"channel", std::to_string(channel)}, {"flow", flowId}};
+        if (writer.gpu)
+        {
+            gpuFlowsStatus().setOutput(channel, "on", {}, flowId, writer.gpu->generation());
+            fields.emplace_back("state", "on");
+            fields.emplace_back("generation", std::to_string(writer.gpu->generation()));
+            fields.emplace_back("fields", cfg.format.interlaced ? "true" : "false");
+            logInfo("gpu_flow_output", fields);
+        }
+        else
+        {
+            gpuFlowsStatus().setOutput(channel, "failed", why, flowId, 0);
+            fields.emplace_back("state", "failed");
+            fields.emplace_back("reason", why);
+            logWarn("gpu_flow_output", fields);
+        }
+    };
     for (auto const& channel : cfg.channelList)
     {
         Impl::Writer writer;
@@ -238,7 +320,11 @@ void MxlBridge::start()
                       ":Data\"]},\"media_type\":\"video/smpte291\",\"grain_rate\":{\"numerator\":" +
                       std::to_string(cfg.format.rateNum * (cfg.format.interlaced ? 2 : 1)) + ",\"denominator\":" + std::to_string(cfg.format.rateDen) + "}}";
         mxlCreateFlowWriter(impl_->instance, ancDef.c_str(), "{}", &writer.anc, nullptr, &created);
-        impl_->writers.push_back(writer);
+        if (gpuFlows && writer.video != nullptr)
+        {
+            startGpuOutput(writer, channel.index, ids.videoFlow(channel.index, cfg.format.token()));
+        }
+        impl_->writers.push_back(std::move(writer));
     }
     // The operators' multiviews (docs/plans/multiview.md §3): video only, in the same output domain.
     for (auto const& op : cfg.operators.list())
@@ -305,6 +391,8 @@ void MxlBridge::stop()
     {
         for (auto& writer : impl_->writers)
         {
+            // Readers of the GPU copy see it stop (and fall back) before the host flow goes.
+            writer.gpu.reset();
             if (writer.video != nullptr)
             {
                 mxlReleaseFlowWriter(impl_->instance, writer.video);
@@ -359,7 +447,8 @@ void MxlBridge::publish(int channel, RenderedFrame const& frame, std::uint64_t t
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const index = mxlTimestampToIndex(&rate, taiNs);
     auto& writer = impl_->writers[static_cast<std::size_t>(channel - 1)];
-    writePicture(writer.video, index, frame.v210, cfg.format);
+    GpuOut const gpu{writer.gpu.get(), channel, frame.deviceSerial, &engine_.metrics()};
+    writePicture(writer.video, index, frame.v210, cfg.format, writer.gpu ? &gpu : nullptr);
     // An interlaced house's ANC runs at the field rate: grain 2k the first field's, 2k+1 the second's.
     if (writer.anc != nullptr)
     {
@@ -498,6 +587,8 @@ void MxlBridge::publishAudio(int channel, std::vector<float> const& audio, std::
 void MxlBridge::readInput(int camera, int phase)
 {
 #if defined(REPLAY_WITH_MXL)
+    // How long a recorder waits for a grain in its GPU copy (REPLAY_GPU_FLOWS) before it takes the host grain.
+    constexpr std::uint64_t kGpuWaitNs = 2'000'000;
     auto const& cfg = engine_.config();
     mxlRational const rate{cfg.format.rateNum, cfg.format.rateDen};
     auto const rowBytes = v210RowBytes(cfg.format.width);
@@ -517,9 +608,39 @@ void MxlBridge::readInput(int camera, int phase)
         // An interlaced flow (VideoInputMode): its fields are woven into `frame`.
         bool interlaced = false;
         std::vector<std::uint8_t> frame;
+        // The domain's directory, and whether it is a fabrics mirror.
+        std::string domainPath;
+        bool mirror = false;
+        // The flow's GPU copy on this GPU (REPLAY_GPU_FLOWS), while this input is recorded from it; holds its demand.
+        std::unique_ptr<GpuFlowReader> gpu;
+        // The generation logged last (a new filler is logged once).
+        std::uint64_t gpuGeneration = 0;
     };
     Input input;
-    auto close = [](Input& open, bool pinned) {
+    // GPU flows: the camera's state in the status (phase 1 only), logged when it changes.
+    auto const& cameraCfg = cfg.cameras[static_cast<std::size_t>(std::clamp(camera, 1, static_cast<int>(cfg.cameras.size())) - 1)];
+    auto gpuState = [&](std::string const& state, std::string const& reason, std::string const& flow, std::uint64_t generation, std::uint64_t imports,
+                        bool changed = false) {
+        if (!gpuFlows_ || phase != 1)
+        {
+            return;
+        }
+        auto const previous = gpuFlowsStatus().setInput(camera, state, reason, flow, generation, imports);
+        if (previous != state || changed)
+        {
+            LogFields fields{{"camera", std::to_string(camera)}, {"flow", flow}, {"state", state}};
+            if (!reason.empty())
+            {
+                fields.emplace_back("reason", reason);
+            }
+            if (generation != 0)
+            {
+                fields.emplace_back("generation", std::to_string(generation));
+            }
+            (state == "fallback" ? logWarn : logInfo)("gpu_flow_input", fields);
+        }
+    };
+    auto close = [&](Input& open, bool pinned) {
         if (open.reader != nullptr)
         {
             if (pinned)
@@ -532,6 +653,11 @@ void MxlBridge::readInput(int camera, int phase)
         if (open.instance != nullptr)
         {
             mxlDestroyInstance(open.instance);
+        }
+        if (pinned && open.gpu)
+        {
+            // Its demand goes with it: an agent stops uploading a flow nobody reads.
+            gpuState("off", "closed", open.flowId, 0, open.gpu->imports());
         }
         open = Input{};
     };
@@ -546,6 +672,8 @@ void MxlBridge::readInput(int camera, int phase)
         if (domain)
         {
             open.instance = mxlCreateInstance(domain->path.c_str(), nullptr);
+            open.domainPath = domain->path;
+            open.mirror = domain->mirror;
         }
         if (open.instance == nullptr || mxlCreateFlowReader(open.instance, route.flowId.c_str(), nullptr, &open.reader) != MXL_STATUS_OK)
         {
@@ -732,6 +860,31 @@ void MxlBridge::readInput(int camera, int phase)
                 return false;
             }
             unsupportedFlow.clear();
+            // GPU flows: a recorded progressive camera with one phase, coded with nvJPEG, is encoded from its GPU copy
+            // on this GPU when there is one. Never in a fabrics mirror (nothing of ours is written into one).
+            if (gpuFlows_ && phase == 1)
+            {
+                char const* why = cameraCfg.phases > 1         ? "hfr"
+                                  : !cameraCfg.record          ? "not_recorded"
+                                  : !engine_.recordsOnGpu()    ? "cpu"
+                                  : input.interlaced           ? "interlaced"
+                                  : input.mirror               ? "mirror"
+                                                               : nullptr;
+                std::string error;
+                if (why == nullptr)
+                {
+                    input.gpu = GpuFlowReader::create(input.domainPath, route.flowId, error);
+                    why = input.gpu ? nullptr : "reader_failed";
+                }
+                if (input.gpu)
+                {
+                    gpuState("waiting", {}, route.flowId, 0, 0);
+                }
+                else
+                {
+                    gpuState("host", error.empty() ? why : std::string(why) + ": " + error, route.flowId, 0, 0);
+                }
+            }
         }
         if (input.historyNs == 0)
         {
@@ -821,6 +974,41 @@ void MxlBridge::readInput(int camera, int phase)
                 if (input.interlaced)
                 {
                     engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), input.frame.data(), input.frame.size());
+                }
+                else if (input.gpu)
+                {
+                    // The grain from the GPU copy: wait (briefly: the host grain is complete, the agent uploads it
+                    // within a millisecond) before, check after the encode; otherwise the host grain as before.
+                    DeviceGrain device;
+                    auto const grain = input.next;
+                    device.address = input.gpu->wait(grain, kGpuWaitNs);
+                    if (device.address != 0 && input.gpu->grainSize() != info.grainSize)
+                    {
+                        device.address = 0;
+                    }
+                    if (device.address != 0)
+                    {
+                        device.valid = [&input, grain] { return input.gpu->check(grain); };
+                    }
+                    engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, grain), payload, info.grainSize, &device);
+                    auto const source = device.used ? GpuFlowsStatus::Source::Gpu : device.address != 0 ? GpuFlowsStatus::Source::Fallback
+                                                                                                   : GpuFlowsStatus::Source::Host;
+                    gpuFlowsStatus().countInput(camera, source);
+                    engine_.metrics().inc("gpu_flow_record_grains_total",
+                        {{"camera", std::to_string(camera)},
+                            {"source", source == GpuFlowsStatus::Source::Gpu ? "gpu" : source == GpuFlowsStatus::Source::Host ? "host" : "fallback"}});
+                    if (device.used)
+                    {
+                        // A new filler (agent restart, takeover) is logged as a change.
+                        bool const filler = input.gpu->generation() != input.gpuGeneration;
+                        input.gpuGeneration = input.gpu->generation();
+                        gpuState("on", {}, input.flowId, input.gpu->generation(), input.gpu->imports(), filler);
+                    }
+                    else
+                    {
+                        gpuState(input.gpu->attached() || input.gpuGeneration != 0 ? "fallback" : "waiting", input.gpu->lastStatus(), input.flowId,
+                            input.gpu->generation(), input.gpu->imports());
+                    }
                 }
                 else
                 {

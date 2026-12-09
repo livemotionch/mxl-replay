@@ -53,6 +53,16 @@ RUN cmake -S /tmp/mxl -B /tmp/mxl/build -G Ninja \
     && cmake --build /tmp/mxl/build -j"$(nproc)" \
     && cmake --install /tmp/mxl/build
 
+# GPU flows (REPLAY_GPU_FLOWS): Livemotion's mxl-gpu add-on. libmxl-gpu has no link dependencies (it loads libmxl and
+# libcuda at run time) and the replay loads it at run time too; its header comes from here.
+ARG MXL_GPU_REF=v0.1.0
+RUN git clone --depth 1 --branch "${MXL_GPU_REF}" https://github.com/livemotionch/mxl-gpu.git /tmp/mxl-gpu \
+    && cmake -S /tmp/mxl-gpu -B /tmp/mxl-gpu/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DMXL_GPU_BUILD_AGENT=OFF -DMXL_GPU_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=/opt/mxl-gpu \
+    && cmake --build /tmp/mxl-gpu/build \
+    && cmake --install /tmp/mxl-gpu/build \
+    && rm -rf /tmp/mxl-gpu
+
 RUN git init /opt/nmos-cpp \
     && git -C /opt/nmos-cpp remote add origin https://github.com/sony/nmos-cpp.git \
     && git -C /opt/nmos-cpp fetch --depth 1 origin "${NMOS_CPP_REF}" \
@@ -79,7 +89,7 @@ COPY . /src
 # UNIT_TESTS=0 skips the unit tests (Livemotion's image builds: build and a smoke test only).
 ARG UNIT_TESTS=1
 RUN cmake -S /src -B /src/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH="/opt/mxl;/tmp/mxl/build/vcpkg_installed/x64-linux" \
+        -DCMAKE_PREFIX_PATH="/opt/mxl;/opt/mxl-gpu;/tmp/mxl/build/vcpkg_installed/x64-linux" \
         -DREPLAY_WITH_NMOS=ON -DNMOS_CPP_DIR=/opt/nmos-cpp/Development \
         -DONNXRUNTIME_ROOT=/opt/ort \
     && cmake --build /src/build -j"$(nproc)" \
@@ -108,6 +118,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY --from=build /usr/local/cuda/targets/x86_64-linux/lib/libcudart.so* /usr/local/lib/
 COPY --from=build /usr/local/cuda/targets/x86_64-linux/lib/libnvjpeg.so* /usr/local/lib/
 COPY --from=build /opt/mxl/lib/ /usr/local/lib/
+# libmxl-gpu (REPLAY_GPU_FLOWS), loaded at run time; without it GPU flows are off.
+COPY --from=build /opt/mxl-gpu/lib/libmxl-gpu.so* /usr/local/lib/
 COPY --from=build /tmp/mxl/build/vcpkg_installed/x64-linux/lib/ /usr/local/lib/
 COPY --from=build /src/build/mxl-replay /usr/local/bin/mxl-replay
 COPY --from=build /src/build/mxl-replay-worker /usr/local/bin/mxl-replay-worker

@@ -36,6 +36,9 @@ void setReplayGpuOff(bool off);
 struct GpuPicture
 {
     std::vector<std::uint8_t> v210;
+    // Names the packed picture the rendering thread keeps in device memory until its next GPU picture (0: none):
+    // gpuWriteDeviceGrain copies it from there instead of uploading `v210` (REPLAY_GPU_FLOWS).
+    std::uint64_t serial = 0;
 };
 
 // The priority of a thread's GPU stream: playout above the recording (every other thread) above flows
@@ -126,6 +129,17 @@ bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* lum
     int height);
 // `rows` rows of `bytes` from `src` to `dst`, each in host or device memory. Returns when copied.
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
+// GPU flows (REPLAY_GPU_FLOWS, IMPLEMENTATION_PLAN.md 81): the UUID of the device this process works on (the
+// runtime's device 0), with its primary context made current on the calling thread. False without a device.
+bool gpuDeviceUuid(std::uint8_t uuid[16]);
+// Writes one grain of `bytes` into device memory at `device` (a slot of a GPU copy) on the calling thread's stream
+// and returns when it is there: the picture `serial` names when the calling thread still holds it packed on the
+// device (a device-to-device copy), else `host` uploaded. 0: failed, 1: copied on the device, 2: uploaded.
+int gpuWriteDeviceGrain(std::uint64_t device, std::uint8_t const* host, std::size_t bytes, std::uint64_t serial);
+// gpuEncodeV210 from a packed v210 grain that is already in device memory (a slot of an input's GPU copy): no
+// upload. Returns when the encode, and so every read of `device`, is done. Empty on failure.
+[[nodiscard]] std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t device, int width, int height, int rowBytes, int quality);
+
 // The CUDA context this process works in (the runtime's primary context), made current on the
 // calling thread: NVENC encodes the canvas there. Null without a device.
 [[nodiscard]] void* gpuContext();

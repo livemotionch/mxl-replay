@@ -129,6 +129,21 @@ void* gpuContext()
     return nullptr;
 }
 
+bool gpuDeviceUuid(std::uint8_t*)
+{
+    return false;
+}
+
+int gpuWriteDeviceGrain(std::uint64_t, std::uint8_t const*, std::size_t, std::uint64_t)
+{
+    return 0;
+}
+
+std::vector<std::uint8_t> gpuEncodeV210Device(std::uint64_t, int, int, int, int)
+{
+    return {};
+}
+
 bool nvofAvailable()
 {
     return false;

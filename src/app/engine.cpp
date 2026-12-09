@@ -13,6 +13,7 @@
 #include "media/scale.hpp"
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
+#include "mxl/gpu_flows.hpp"
 #include "ops/exporter.hpp"
 #include "playout/multiview.hpp"
 #include "record/hfr.hpp"
@@ -784,15 +785,36 @@ void Engine::flushHouse(CameraRuntime& camera, CameraConfig const& cfg, std::vec
     camera.houseOpen = false;
 }
 
-void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes)
+bool Engine::recordsOnGpu() const
+{
+    return gpuPictures(config_);
+}
+
+void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t const* packed, std::size_t bytes, DeviceGrain* device)
 {
     if (packed == nullptr || bytes < v210Size(config_.format.width, config_.format.height))
     {
         return;
     }
     auto const rowBytes = static_cast<int>(v210RowBytes(config_.format.width));
-    auto jpeg = gpuPictures(config_) ? gpuEncodeV210(packed, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality)
-                                     : std::vector<std::uint8_t>{};
+    std::vector<std::uint8_t> jpeg;
+    if (gpuPictures(config_))
+    {
+        if (device != nullptr && device->address != 0)
+        {
+            // From the input's GPU copy (no upload), kept only when the slot still held the grain after the encode.
+            jpeg = gpuEncodeV210Device(device->address, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality);
+            device->used = !jpeg.empty() && device->valid && device->valid();
+            if (!device->used)
+            {
+                jpeg.clear();
+            }
+        }
+        if (jpeg.empty())
+        {
+            jpeg = gpuEncodeV210(packed, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality);
+        }
+    }
     // The camera's preview tile (phase 1): from the grain on the GPU, or sampled on the CPU below.
     bool const drawTile = mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs);
     // Without a device canvas (the mosaics as MXL senders) the grain is sampled on the CPU.
@@ -1484,6 +1506,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
                 if (onGpu)
                 {
                     rendered.v210 = std::move(gpuPicture.v210);
+                    rendered.deviceSerial = gpuPicture.serial;
                     renderedOnGpu = true;
                     devicePicture = true;
                     mixed = true;
@@ -1590,6 +1613,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         if (onGpu)
         {
             rendered.v210 = std::move(gpuPicture.v210);
+            rendered.deviceSerial = gpuPicture.serial;
             runtime.lastV210 = std::make_shared<std::vector<std::uint8_t> const>(rendered.v210);
             renderedOnGpu = true;
             devicePicture = true;
@@ -1771,6 +1795,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     if (blackFrame)
     {
         rendered.v210 = *blackV210_;
+        rendered.deviceSerial = 0;
         runtime.lastV210 = blackV210_;
     }
     else if (directV210 || blendedV210)
@@ -4739,7 +4764,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
             "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
-            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS"};
+            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};
@@ -5861,7 +5886,7 @@ std::string Engine::statusJson() const
                return list;
            }() << "]"
         << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
-        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false") << ",\"audio_channels\":" << config_.audioChannels
+        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"gpu_flows\":" << gpuFlowsStatus().json() << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false") << ",\"audio_channels\":" << config_.audioChannels
         << ",\"cameras\":[";
     for (std::size_t i = 0; i < cameras_.size(); ++i)
     {

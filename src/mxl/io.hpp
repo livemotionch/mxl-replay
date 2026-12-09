@@ -163,6 +163,8 @@ private:
     Engine& engine_;
     std::atomic<bool> run_{false};
     std::atomic<bool> active_{false};
+    // REPLAY_GPU_FLOWS is auto and the process can run GPU flows (set by start).
+    bool gpuFlows_ = false;
     std::vector<std::thread> threads_;
     struct Impl;
     Impl* impl_ = nullptr;

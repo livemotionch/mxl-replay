@@ -52,3 +52,8 @@ third_party/dejavu/LICENSE.
 
 font8x8 (third_party/font8x8_basic.h), by Daniel Hepper after Marcel Sondaar and
 IBM's VGA fonts. Public domain. The overlays' font when built without Blend2D.
+
+mxl-gpu (https://github.com/livemotionch/mxl-gpu), 0.1.0: its C API header
+(third_party/mxl-gpu/include/mxl-gpu/gpu.h). Copyright (c) 2026 Livemotion. MIT
+License, see third_party/mxl-gpu/LICENSE. The container image carries its library
+libmxl-gpu, which the replay loads at run time for GPU flows (REPLAY_GPU_FLOWS).
