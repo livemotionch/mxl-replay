@@ -174,13 +174,13 @@ if(REPLAY_WITH_VMX AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
 endif()
 
 # One binary: nvcc + nvJPEG when the toolkit is installed, CPU fallback when it is not.
-# sm_61 (Pascal: GTX 1080 Ti, P4000), sm_75 (Turing), sm_86 (A4000), sm_89 (L4).
+# sm_61 (Pascal: GTX 1080 Ti, P4000), sm_70 (Volta: V100, V100S), sm_75 (Turing), sm_86 (A4000), sm_89 (L4).
 # Without a matching kernel the optical flow fails on that GPU and every
 # interpolated grain is blended. CUDA 12 is the last toolkit that builds sm_61.
 # 89 without -real also embeds PTX, so newer GPUs JIT-compile the kernels.
 # The runtime image does not ship a driver; the NVIDIA container toolkit injects
 # libcuda at start.
-set(REPLAY_CUDA_ARCHITECTURES "61-real;75-real;86-real;89" CACHE STRING "CUDA architectures of the replay's kernels")
+set(REPLAY_CUDA_ARCHITECTURES "61-real;70-real;75-real;86-real;89" CACHE STRING "CUDA architectures of the replay's kernels")
 find_package(CUDAToolkit QUIET)
 if(CUDAToolkit_FOUND)
     set(CMAKE_CUDA_ARCHITECTURES ${REPLAY_CUDA_ARCHITECTURES})
