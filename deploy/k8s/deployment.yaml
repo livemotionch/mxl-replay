@@ -84,8 +84,6 @@ spec:
             #   value: example/replay
             # - name: PREVIEW_WHEP_URL
             #   value: https://whep.example
-            # - name: WIDGET_FRAME_ANCESTORS
-            #   value: "'self' https://designer.example"
           volumeMounts:
             - name: mxl
               mountPath: /Volumes/mxl

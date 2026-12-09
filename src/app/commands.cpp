@@ -107,6 +107,29 @@ bool Engine::asCued(ChannelRuntime const& runtime, ClipRef const& clip, Playlist
            runtime.scheduler.targetSpeed == (entry != nullptr ? entry->speed : clip.speed);
 }
 
+bool Engine::reloadEnded(int channel)
+{
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    if (runtime.liveMode || runtime.shot.state != ShotState::Ended || runtime.clipId.empty())
+    {
+        return false;
+    }
+    auto const list = runtime.playlistId.empty() || runtime.entryGone ? Catalog::Playlist{} : catalog_.playlist(runtime.playlistId);
+    if (!list.id.empty() && runtime.playlistIndex >= 0 && runtime.playlistIndex < static_cast<int>(list.entries.size()))
+    {
+        playPlaylist(channel, list.id, true, runtime.playlistIndex);
+        return true;
+    }
+    auto const clip = catalog_.clip(runtime.clipId);
+    if (clip.id.empty())
+    {
+        return false;
+    }
+    cueClip(channel, clip, nullptr);
+    runtime.auxRestart = true;
+    return true;
+}
+
 Engine::Answer Engine::failed(std::string code, std::string message, std::string current)
 {
     Answer answer;
@@ -286,18 +309,8 @@ Engine::Answer Engine::setSpeedV2(int channel, double speed, bool play)
     {
         // The fader's first move plays a cued, paused or ended channel (an LSM's lever). An ended shot with its clip
         // plays again from IN (as play of it): at OUT it would end again at once.
-        if (runtime.shot.state == ShotState::Ended && !runtime.clipId.empty())
+        if (reloadEnded(channel))
         {
-            auto const list = runtime.playlistId.empty() || runtime.entryGone ? Catalog::Playlist{} : catalog_.playlist(runtime.playlistId);
-            if (!list.id.empty() && runtime.playlistIndex >= 0 && runtime.playlistIndex < static_cast<int>(list.entries.size()))
-            {
-                playPlaylist(channel, list.id, true, runtime.playlistIndex);
-            }
-            else if (auto const clip = catalog_.clip(runtime.clipId); !clip.id.empty())
-            {
-                cueClip(channel, clip, nullptr);
-                runtime.auxRestart = true;
-            }
             runtime.scheduler.setTargetSpeed(speed, config_.rampFrames);
         }
         runtime.black = false;

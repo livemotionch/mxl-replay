@@ -73,18 +73,6 @@ HttpResponse get(Engine& engine, std::string path, std::string query = {}, std::
     return handleApi(engine, request);
 }
 
-std::string header(HttpResponse const& response, std::string const& name)
-{
-    for (auto const& [key, value] : response.headers)
-    {
-        if (key == name)
-        {
-            return value;
-        }
-    }
-    return {};
-}
-
 // The luma of canvas pixel x, y and the CbCr pair of its 2×2 block.
 struct Pixel
 {

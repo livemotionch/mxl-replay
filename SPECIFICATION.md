@@ -1697,7 +1697,9 @@ or nothing.
   `pos_max_ns` where a forward play stops: the clip's OUT while it plays
   forward at or before OUT and does not play on past it (post-roll, §7), else
   null (live, the buffer without a clip, post-roll). `pos_min_ns` the same
-  backwards: IN while it plays backwards on a clip, else null. Clients
+  backwards: IN while it plays backwards on a clip at or after IN, else
+  null; the playout stops there (a backward play that reaches IN from the
+  clip is paused at IN, out of turn; one that starts behind IN plays on). Clients
   extrapolate no further; a clip that goes on at OUT (next, loop) moves by
   an out-of-turn tick.
   `speed` the speed now (it ramps), `target_speed` the fader's. `tc` the
@@ -1721,7 +1723,8 @@ or nothing.
   values read at their last tick).
 - A channel locked to the first (`lock`, not live) takes the first's
   position at every grain: its `pos_rate` is the first's, its
-  `pos_min_ns`/`pos_max_ns` null, and its row ticks out of turn whenever
+  `pos_min_ns`/`pos_max_ns` the first's (its position is clamped by them
+  too), and its row ticks out of turn whenever
   the first's does (and when the lock is set or cleared).
 - Ticks are taken on the sync thread every 40 ms (not on the grain grid);
   `tai_ns` is when. The 1/s streams go with every 25th tick.
@@ -1828,7 +1831,9 @@ does not exist is 404 (they are never deleted).
 
 **Bodies.** A body is UTF-8 (every string too: no lone surrogate from a
 `\u` escape), at most 1 MiB (the import 256 MiB), else 400 `bad_request`
-or 413 `too_large`. Types are strict: a number is a JSON number, a boolean
+or 413 `too_large` (refused from its `Content-Length`, before the body is
+read; the import's strings are checked after their `\u` escapes are
+decoded). Types are strict: a number is a JSON number, a boolean
 `true`/`false` (`"0.5"`, `"true"` are 400). `seconds` is within ±1 year,
 `tai_ns` within 2^63 − 1; a clip's `colour` is `#rrggbb`; a clip's OUT is
 after its IN. Everything the replay sends is UTF-8: a name stored before
@@ -2022,6 +2027,7 @@ for every client, in the command's batch.
   a speed above 0: a cued, paused or ended channel plays as well (an LSM's
   lever). An `ended` shot with its clip (or entry) loaded is loaded again at
   IN and plays from there at the fader's speed (at OUT it would end again).
+  `transport` `play` does the same at the clip's (entry's) speed.
 - **Save speed.** `save-speed` on a channel not live with a clip loaded:
   `round(|target_speed| × 100) / 100`, clamped to 0.01–2, becomes the
   entry's speed (a playlist) or the clip's speed (also when its entry was
@@ -2114,7 +2120,12 @@ for every client, in the command's batch.
   order (no more `tag_colours`).
 - `POST /api/v2/config/import` takes version 2, and version 1 (saved
   productions): names become tags as at the first start (§14.1), entries
-  get new ids. Id counters continue past the highest id imported.
+  get new ids. Id counters continue past the highest id imported. The
+  catalog part of an import (clips, playlists, tags, the counters) is one
+  transaction: all or nothing, one disk sync (2000 clips: about 70 ms
+  under the engine lock). A production saved under 1.8.7-lm.15 (version 1,
+  with `REPLAY_GPU_FLOWS` among its settings) imports; a changed
+  `REPLAY_GPU_FLOWS` answers `restart_required`.
   Version 2: the imported tags take their places at the head of the list
   in their order (a tag with the same id takes the imported name and
   colour); a tag that was there with the name of an imported one (without

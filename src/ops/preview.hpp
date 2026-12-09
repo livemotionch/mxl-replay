@@ -85,7 +85,7 @@ struct PreviewPlan
 // mxl-webrtc-monitor 1.3.0 src/ops/mediamtx.cpp (MIT, Copyright (c) 2026 Adrian Hilber).
 [[nodiscard]] std::string renderMediamtxConfig(Config const& cfg);
 
-// The state of the mosaic's RTSP publish, as /statusz and the metrics show it.
+// The state of the mosaic's RTSP publish, as the sync config's `preview` and the metrics show it.
 struct PreviewStatus
 {
     // "connecting" until MediaMTX took the stream, "publishing" while packets go out, "error" after a

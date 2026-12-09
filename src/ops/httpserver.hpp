@@ -28,11 +28,11 @@ struct HttpResponse
     std::string body;
     // Sent as Cache-Control when not empty.
     std::string cacheControl;
-    // More header lines (the widget routes' CSP, CORS).
+    // More header lines (Content-Disposition of a download, …).
     std::vector<std::pair<std::string, std::string>> headers;
     bool websocket = false;
     // With `websocket`: after the 101 the socket is handed over (taken out of the server, not closed) with the bytes
-    // that came after the request (the sync hub, SPECIFICATION.md §14.3). Unset: the server keeps it for broadcast().
+    // that came after the request (the sync hub, SPECIFICATION.md §14.3). Unset: refused (500; the server keeps no WebSocket of its own).
     std::function<void(int fd, std::string leftover)> upgrade;
     // Called once the answer is written (the import's 4006 to the sync connections, SPECIFICATION.md §14.12).
     std::function<void()> written;

@@ -154,7 +154,7 @@ class Engine
 {
 public:
     // Checks the storage and opens the catalog. The buffer is opened by openBuffer().
-    // `settings`: every key that is set (the export, the import's base); `state`: the keys the UI owns,
+    // `settings`: every key that is set (the export, the import's base); `state`: the keys set at run time (commands, an import),
     // which saveSettings writes to the state directory's config.json (1.8.2: not the platform's keys).
     explicit Engine(Config config, std::map<std::string, std::string> settings = {}, std::map<std::string, std::string> state = {});
     ~Engine();
@@ -234,7 +234,7 @@ public:
     bool setPlayOnTally(int channel, bool enabled, std::string& error);
     // A TSL UMD 5.0 message (SPECIFICATION.md §8.8): the displays of TSL_SCREEN set the tally of the channels TSL_MAP
     // gives them. A rising red (LH or the text tally) on a channel with CH<n>_PLAY_ON_TALLY plays its Cued or Paused
-    // shot, as POST /api/v1/control {"action":"play"} does. Counts the packet and its errors.
+    // shot, as `transport` `play` does. Counts the packet and its errors.
     void applyTally(TslMessage const& message);
     // A report from an IS-07 tally receiver (SPECIFICATION.md §8.8; the stack's docs/tally-is07.md): channel `index`
     // (`camera` false) or camera `index`, its Program or Preview receiver, the value and the receiver's link, and the
@@ -247,9 +247,6 @@ public:
     // idle playlist or auto-advance does). Kept as OP<n>_CONTROLLED in the state directory's config.json.
     Operators::Control setControl(int op, std::vector<int> const& channels, std::string& error);
     [[nodiscard]] Operators operators() const;
-    // The status's operators array, and one operator's object (empty when unknown).
-    [[nodiscard]] std::string operatorsJson() const;
-    [[nodiscard]] std::string operatorJson(int op) const;
     // The operator's multiview (docs/plans/multiview.md §3): its state (labels included), and a reference to each of
     // its channels' last output picture in `pictures` (one per channel, in its order; null when it has none yet). The
     // pictures are never written into: the composer compares and scales them without the lock, nothing is copied
@@ -341,7 +338,6 @@ public:
     bool renameMark(std::string const& id, std::string const& name);
     bool deleteMark(std::string const& id);
     void clearMarks();
-    [[nodiscard]] std::string markJson(Mark const& mark) const;
 
     // A clip ("upload-N"), or an audio item ("audio-N") for a file with audio and no video. `stored` (optional) runs
     // under the engine lock right after the catalog has the new id, before the lock is let go (/api/v2/uploads: the
@@ -392,7 +388,7 @@ public:
     [[nodiscard]] std::vector<std::string> renderEngines() const;
     // RIFE can run here: the helper, its model and a GPU.
     [[nodiscard]] bool localRifePossible() const;
-    // The render and export workers (REPLAY_WORKERS): GET /api/v1/workers, "[]" without any.
+    // The render and export workers (REPLAY_WORKERS): GET /api/v2/workers, "[]" without any.
     [[nodiscard]] std::string workersJson() const;
     // Whether `where` names a job's place: "auto", "local" or a configured worker.
     [[nodiscard]] bool validWhere(std::string const& where) const;
@@ -571,7 +567,6 @@ public:
     [[nodiscard]] std::size_t previewCacheSize() const;
     [[nodiscard]] std::vector<std::uint8_t> clipThumbnailJpeg(std::string const& id) const;
     [[nodiscard]] bool gpuInterpolate() const;
-    void setGpuPresent(bool present);
 
     // The WebRTC preview (REPLAY_PREVIEW_MODE=webrtc, SPECIFICATION.md §8.6): every channel and camera
     // (phase 1) draws its tile into `mosaic` on every mosaicStep-th grain. Set before recording and
@@ -904,6 +899,9 @@ private:
     static void letGo(ChannelRuntime& runtime);
     // A cued shot that moves (a scrub, a seek, goto-in/out, an angle) is paused (SPECIFICATION.md §14.9; lock held).
     static void leaveCued(ChannelRuntime& runtime);
+    // An ended shot with its clip (or entry) loaded is loaded again at IN, so a play plays it from there instead of
+    // ending again at once at OUT (play, the fader with play; lock held). False when it was not ended.
+    bool reloadEnded(int channel);
     // The channel is exactly as a cue of `clip` (with `entry`) leaves it: cued, at IN, its marks, camera and speed.
     [[nodiscard]] static bool asCued(ChannelRuntime const& runtime, ClipRef const& clip, PlaylistEntry const* entry);
     // The camera the channel shows from now (cameras.on in the command's batch; the next grain sets it again).

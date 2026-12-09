@@ -1,5 +1,7 @@
 #pragma once
 // Helpers for tests that drive the replay through /api/v2 (SPECIFICATION.md §14.8) and read its state (§14.7).
+#include <doctest/doctest.h>
+
 #include "app/engine.hpp"
 #include "ops/api.hpp"
 #include "util/json.hpp"
@@ -19,10 +21,14 @@ inline HttpResponse v2(Engine& engine, std::string method, std::string const& pa
     return handleApi(engine, request);
 }
 
+// JSON that must parse; an empty text (no entity) is the empty value.
 inline Json parsedJson(std::string const& text)
 {
     Json json;
-    parseJson(text, json);
+    if (!text.empty())
+    {
+        REQUIRE_MESSAGE(parseJson(text, json), text);
+    }
     return json;
 }
 

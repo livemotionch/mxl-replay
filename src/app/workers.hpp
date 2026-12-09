@@ -1,7 +1,7 @@
 #pragma once
 
 // The replay's render and export workers (REPLAY_WORKERS; docs/plans/remote-workers.md §3, §8): each one's health,
-// polled from /v1/status every 5 s on a thread of its own, the JSON of GET /api/v1/workers and the worker metrics.
+// polled from /v1/status every 5 s on a thread of its own, the JSON of GET /api/v2/workers and the worker metrics.
 // Jobs get a WorkerClient of their own from here.
 
 #include "app/jobpolicy.hpp"

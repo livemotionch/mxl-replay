@@ -1287,7 +1287,8 @@ TEST_CASE("engine: motion columns, pos_min_ns and pos_max_ns, and the out-of-tur
     CHECK(engine->syncCapture().oot.empty());
     engine->play(1);
     CHECK(!engine->syncCapture().oot.empty());
-    // Backwards: min IN, no max; paused: 0.
+    // Backwards (from well inside the clip): min IN, no max; paused: 0.
+    engine->setPosition(1, at(30));
     engine->setSpeed(1, -0.5);
     for (int i = 0; i < 5; ++i)
     {
@@ -2329,6 +2330,11 @@ TEST_CASE("review 10: a failed tag write adds no tag; pongs do not pile up; the 
     CHECK(engine->tags().size() == count);
     auto const clip = makeClip(*engine, 1, 4, "c");
     CHECK(api(*engine, "POST", "/api/v2/clips/" + clip + "/tags", R"({"name":"a,b"})").status == 400);
+    // A clip PATCH that fails (no recorded frame at the new IN) changes no tag and no clip.
+    auto const rev = engine->syncStore().rev();
+    CHECK(api(*engine, "PATCH", "/api/v2/clips/" + clip, R"({"in_ns":5,"name":"Never either"})").status == 400);
+    CHECK(engine->clip(clip).name == "c");
+    CHECK(engine->syncStore().rev() == rev);
     CHECK(engine->tags().size() == count);
     engine.reset();
     std::filesystem::remove_all(dir);

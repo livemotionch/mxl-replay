@@ -15,6 +15,7 @@
 #include "ops/httpserver.hpp"
 
 #include <arpa/inet.h>
+#include <sqlite3.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -1564,6 +1565,158 @@ TEST_CASE("review A9: the HTTP server's own refusals of /api/v2 are v2 errors: b
         CHECK(first.rfind("HTTP/1.1 201", 0) == 0);
     }
     server.stop();
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+// ---- Second review: regression tests ----
+
+TEST_CASE("review D1: a backward play stops at IN, paused; pos_min_ns only while at or after IN; the row never goes below IN")
+{
+    auto const dir = v2Dir("d1");
+    auto engine = v2Engine(dir);
+    auto const clip = makeClip(*engine, 10, 30);
+    REQUIRE(v2(*engine, "POST", "/channels/1/cue", "{\"clip_id\":\"" + clip + "\"}").status == 200);
+    v2(*engine, "POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(14)) + "}");
+    v2(*engine, "POST", "/channels/1/transport", R"({"command":"play"})");
+    v2(*engine, "POST", "/channels/1/speed", R"({"speed":-1})");
+    bool stopped = false;
+    for (int i = 0; i < 40 && !stopped; ++i)
+    {
+        (void)engine->render(1, 9000 * kSec + static_cast<std::uint64_t>(i) * 20000000ull);
+        auto const row = channelRow(*engine, 1);
+        CHECK(jsonInt(row.items[1]).value_or(0) >= static_cast<std::int64_t>(at(10)));
+        stopped = field(entity(*engine, Engine::kSyncChannels, "1"), "playing") == "false";
+    }
+    REQUIRE(stopped);
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "paused");
+    auto const row = channelRow(*engine, 1);
+    CHECK(row.items[1].text == std::to_string(at(10)));
+    CHECK(row.items[2].text == "0");
+    CHECK(row.items[3].kind == Json::Kind::Null);
+    // Behind IN (a seek there): no pos_min_ns, it plays on backwards in the buffer.
+    v2(*engine, "POST", "/channels/1/position", "{\"tai_ns\":" + std::to_string(at(5)) + "}");
+    v2(*engine, "POST", "/channels/1/transport", R"({"command":"play"})");
+    (void)engine->render(1, 9100 * kSec);
+    CHECK(channelRow(*engine, 1).items[3].kind == Json::Kind::Null);
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "playing") == "true");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review D2: an import of 2000 clips is one transaction (lock held well under 300 ms)")
+{
+    auto const dir = v2Dir("d2");
+    auto engine = v2Engine(dir, 2, 30);
+    std::string doc = R"({"version":2,"tags":[],"playlists":[],"clips":[)";
+    for (int i = 0; i < 2000; ++i)
+    {
+        doc += std::string(i > 0 ? "," : "") + "{\"id\":\"clip-" + std::to_string(100 + i) + "\",\"name\":\"c" + std::to_string(i) +
+               "\",\"camera\":1,\"in_ns\":" + std::to_string(at(2)) + ",\"out_ns\":" + std::to_string(at(8)) + ",\"tags\":[]}";
+    }
+    doc += "]}";
+    auto const began = std::chrono::steady_clock::now();
+    auto const imported = engine->importConfigJson(doc);
+    auto const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    REQUIRE(imported.ok);
+    CHECK(engine->clips().size() == 2000);
+    MESSAGE("import of 2000 clips: " << ms << " ms");
+    CHECK(ms < 300);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review D3: a rolled-back transaction leaves no stale tag list (a forced SQLite error after the tag is stored)")
+{
+    auto const dir = v2Dir("d3");
+    auto engine = v2Engine(dir, 2, 30);
+    auto const clip = makeClip(*engine, 2, 8);
+    auto const count = engine->tags().size();
+    {
+        sqlite3* db = nullptr;
+        REQUIRE(sqlite3_open((dir / "state" / "index.sqlite").string().c_str(), &db) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(db, "CREATE TRIGGER no_clip_update BEFORE UPDATE ON clips BEGIN SELECT RAISE(ABORT,'forced'); END;", nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(db);
+    }
+    // The new tag is stored, then the clip's write fails: everything goes back.
+    CHECK_THROWS(engine->clipTagByName(clip, "Brand new"));
+    CHECK(engine->tags().size() == count);
+    engine->commitSync();
+    CHECK(engine->syncStore().stateJson(engine->syncStore().snapshot(), sync::kAll).find("Brand new") == std::string::npos);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review D4: a locked channel has the first's bounds; play on an ended shot plays from IN; lone surrogates in an import 400")
+{
+    auto const dir = v2Dir("d4");
+    auto engine = v2Engine(dir);
+    auto const clip = makeClip(*engine, 10, 14);
+    REQUIRE(v2(*engine, "PATCH", "/clips/" + clip, R"({"post_roll":false})").status == 200);
+    REQUIRE(v2(*engine, "POST", "/channels/2/lock", R"({"enable":true})").status == 200);
+    v2(*engine, "POST", "/channels/2/position", "{\"tai_ns\":" + std::to_string(at(10)) + "}");
+    v2(*engine, "POST", "/channels/1/play", "{\"clip_id\":\"" + clip + "\"}");
+    (void)engine->render(1, 8000 * kSec);
+    (void)engine->render(2, 8000 * kSec);
+    CHECK(channelRow(*engine, 2).items[4].text == std::to_string(at(14)));
+    CHECK(channelRow(*engine, 2).items[4].text == channelRow(*engine, 1).items[4].text);
+    // Played to its end (frozen at OUT): transport play plays it again from IN, it does not end again at once.
+    for (int i = 0; i < 20; ++i)
+    {
+        (void)engine->render(1, 8001 * kSec + static_cast<std::uint64_t>(i) * 20000000ull);
+    }
+    REQUIRE(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "ended");
+    v2(*engine, "POST", "/channels/1/transport", R"({"command":"play"})");
+    CHECK(channelRow(*engine, 1).items[1].text == std::to_string(at(10)));
+    (void)engine->render(1, 8100 * kSec);
+    CHECK(field(entity(*engine, Engine::kSyncChannels, "1"), "shot") == "playing");
+    // An import with an escaped lone surrogate.
+    CHECK(v2(*engine, "POST", "/config/import", R"({"version":2,"clips":[{"id":"clip-9","name":"\ud800"}]})").code() == "bad_request");
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review D4: a command body over 1 MiB is refused from its headers (413 too_large, the body never read); an import may be larger")
+{
+    auto const dir = v2Dir("d4-screen");
+    auto engine = v2Engine(dir, 2, 30);
+    HttpServer server;
+    server.start(0, [&](HttpRequest const& request) { return handleApi(*engine, request); }, uploadBodyFiles(*engine));
+    auto const refused = rawHttp(server.port(), "POST /api/v2/tags HTTP/1.1\r\nContent-Length: 2000000\r\nExpect: 100-continue");
+    CHECK(refused.rfind("HTTP/1.1 413", 0) == 0);
+    CHECK(bodyOf(refused).get("error")->get("code")->text == "too_large");
+    // An import of 2 MB is taken (and read).
+    std::string doc = R"({"version":2,"settings":{},"clips":[],"pad":")" + std::string(2000000, 'x') + "\"}";
+    auto const imported = rawHttp(server.port(), "POST /api/v2/config/import HTTP/1.1\r\nContent-Length: " + std::to_string(doc.size()), doc);
+    CHECK(imported.rfind("HTTP/1.1 200", 0) == 0);
+    server.stop();
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("review B1: a production saved under 1.8.7-lm.15 (export version 1 with REPLAY_GPU_FLOWS) imports into 1.8.7-lm.16")
+{
+    auto const dir = v2Dir("b1");
+    auto engine = v2Engine(dir, 2, 30);
+    // As 1.8.7-lm.15's GET /api/v1/config/export wrote it: version 1, names as tags, tag colours by name.
+    auto const saved = std::string(R"({"version":1,"secrets":false,"settings":{"REPLAY_GPU_FLOWS":"off","CH1_LABEL":"Main"},"clips":[)") +
+                       R"({"id":"clip-40","name":"Goal 1","camera":1,"in_ns":)" + std::to_string(at(2)) + R"(,"out_ns":)" + std::to_string(at(8)) +
+                       R"(,"speed":0.5,"motion":"","audio":"","colour":"#ff0000","tags":"Goal, Derby","end":"freeze","library":false,"group":"","time_scale":1,"post_roll":true}],)" +
+                       R"("playlists":[{"id":"playlist-41","name":"Show","loop":false,"entries":[{"clip_id":"clip-40","speed":0.5,"end":"next","auto_advance":true,)" +
+                       R"("transition":"cut","transition_frames":0,"audio_frames":-1,"own_audio":true,"skip":false}],"aux":{"source":"","level_db":0,"loop":true,"fade_out_frames":50,"duck_db":-12,"attack_ms":200,"release_ms":500}}],)" +
+                       R"("tags":["Goal","Derby"],"tag_colours":{"derby":"#00ff00"}})";
+    auto const imported = v2(*engine, "POST", "/config/import", saved);
+    REQUIRE_MESSAGE(imported.status == 200, imported.text);
+    CHECK(imported.body.get("restart_required")->boolean); // GPU flows are set at start
+    CHECK(tagNames(*engine, engine->clip("clip-40").tags) == "Goal, Derby");
+    auto const tags = engine->tags();
+    CHECK(std::any_of(tags.begin(), tags.end(), [](Engine::Tag const& t) { return t.name == "Derby" && t.colour == "#00ff00"; }));
+    REQUIRE(engine->playlist("playlist-41").entries.size() == 1);
+    CHECK(engine->playlist("playlist-41").entries[0].id.rfind("e-", 0) == 0);
+    auto const exported = engine->exportConfigJson();
+    CHECK(exported.find("\"version\":2") != std::string::npos);
+    CHECK(exported.find("\"REPLAY_GPU_FLOWS\":\"off\"") != std::string::npos);
+    CHECK(engine->config().channelList[0].label == "Main");
     engine.reset();
     std::filesystem::remove_all(dir);
 }

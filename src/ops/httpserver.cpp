@@ -488,7 +488,7 @@ struct HttpServer::Impl
                     conn.lastData = now;
                     if (conn.body)
                     {
-                        // Only this thread changes `conns`: the disk write does not hold up broadcast().
+                        // Only this thread changes `conns`: the disk write does not hold up the others.
                         auto const body = conn.body;
                         lock.unlock();
                         body->write(buf, std::min<std::size_t>(static_cast<std::size_t>(n), body->remaining));
@@ -692,6 +692,11 @@ struct HttpServer::Impl
             for (auto const& job : jobs)
             {
                 HttpResponse response = job.fixed ? job.response : handle(job.request);
+                if (response.websocket && !response.upgrade)
+                {
+                    // No one takes the socket: the server keeps no WebSocket of its own.
+                    response = errorResponse(500, "no handler for the upgrade");
+                }
                 if (response.websocket)
                 {
                     auto const keyIt = job.request.headers.find("sec-websocket-key");
@@ -704,7 +709,7 @@ struct HttpServer::Impl
                     {
                         drop.push_back(job.fd);
                     }
-                    else if (response.upgrade)
+                    else
                     {
                         std::string leftover;
                         {
@@ -720,11 +725,6 @@ struct HttpServer::Impl
                         }
                         handedOff.push_back(job.fd);
                         response.upgrade(job.fd, std::move(leftover));
-                    }
-                    else
-                    {
-                        // No one takes the socket (the server keeps no WebSocket of its own since 1.8.7-lm.16).
-                        drop.push_back(job.fd);
                     }
                     continue;
                 }

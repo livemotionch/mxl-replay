@@ -1,6 +1,6 @@
 // /api/v2 (SPECIFICATION.md §14.8): one command per user action, answered {epoch, rev[, id …]} once its batch is
 // committed (Engine::syncWrite), errors {"error":{code,message},epoch,rev[,current]}, `if_rev` on every command whose
-// path names one entity or entry. The reads that stay (§14.10) answer as /api/v1 did.
+// path names one entity or entry. The reads that stay (§14.10) answer as before, at /api/v2.
 #include "ops/api.hpp"
 
 #include "media/timebase.hpp"
@@ -471,16 +471,6 @@ std::optional<HttpResponse> read(Engine& engine, std::vector<std::string> const&
         }
     }
     return std::nullopt;
-}
-
-std::string v2Paths(std::string text)
-{
-    std::string const from = "/api/v1/exports/";
-    for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at))
-    {
-        text.replace(at, from.size(), "/api/v2/exports/");
-    }
-    return text;
 }
 
 Answer channelCommand(Engine& engine, int channel, std::string const& action, Json const& body)
@@ -1495,8 +1485,22 @@ HttpBodyFiles uploadBodyFiles(Engine& engine)
     };
     uploads.started = logUploadStarted;
     uploads.failed = logUploadFailed;
-    // A JSON body (a command, the import) larger than an import may be is refused from its headers.
+    // A JSON body larger than it may be is refused from its headers, not read: an import's above kImportBodyBytes,
+    // every other one above kBodyBytes.
     uploads.maxMemoryBody = kImportBodyBytes;
+    uploads.screen = [&engine](HttpRequest const& request) -> std::optional<HttpResponse> {
+        if (request.path == "/api/v2/config/import")
+        {
+            return std::nullopt;
+        }
+        auto const length = request.headers.find("content-length");
+        if (length == request.headers.end() || length->second.empty() || length->second.size() > 15 ||
+            length->second.find_first_not_of("0123456789") != std::string::npos || std::stoull(length->second) <= kBodyBytes)
+        {
+            return std::nullopt;
+        }
+        return v2ErrorResponse(engine, 413, "too_large", "the body is larger than " + std::to_string(kBodyBytes) + " bytes");
+    };
     // The server's own refusals (a bad length, chunked, a second upload, too long) in the v2 form.
     uploads.refusal = [&engine](HttpRequest const&, int status, std::string const& message) {
         auto const code = status == 409 ? "busy" : status == 411 ? "length_required" : status == 413 ? "too_large" : "bad_request";
@@ -1523,7 +1527,7 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
         return v2ErrorResponse(engine, 404, "not_found", "no such command");
     }
     auto const& c = s[0];
-    // Reads (§14.10): as /api/v1, at their new paths.
+    // Reads (§14.10).
     if (method == "GET")
     {
         if (s.size() == 1 && (c == "renders" || c == "workers"))
@@ -1532,7 +1536,7 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
         }
         if (s.size() == 1 && c == "exports")
         {
-            return json(200, v2Paths(engine.exportsJson()));
+            return json(200, engine.exportsJson());
         }
         if (s.size() == 2 && c == "config" && s[1] == "export")
         {
@@ -1555,9 +1559,11 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
     }
     if (importing)
     {
-        if (!validUtf8(request.body))
+        // UTF-8 in the bytes and in every string once its \u escapes are decoded (no lone surrogate).
+        Json document;
+        if (!validUtf8(request.body) || !parseJson(request.body, document) || !utf8Throughout(document))
         {
-            return v2ErrorResponse(engine, 400, "bad_request", "the document must be UTF-8");
+            return v2ErrorResponse(engine, 400, "bad_request", "the document must be JSON in UTF-8");
         }
         if (hasQuery(request.query, "if_rev"))
         {
@@ -1676,7 +1682,7 @@ HttpResponse handleApiV2(Engine& engine, HttpRequest const& request)
                 if (!started.empty())
                 {
                     answer.status = 202;
-                    answer.add("job", v2Paths(engine.exportJson(started)));
+                    answer.add("job", engine.exportJson(started));
                 }
             }
         }

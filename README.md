@@ -134,7 +134,6 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_LIVE_DELAY_FRAMES` | 2 |
 | `REPLAY_OUTPUT_SLACK_GRAINS` | 2. How many grains a channel's output may fall behind its clock and still write every grain, back to back, until it has caught up; one more and it jumps to the current grain (`output_resync`). 1–25. Raise it together with a read offset on the consumer (the Livemotion stack's DeckLink output latency), so a short stall of the host is a late write the consumer does not see instead of a jump in the picture and a hole in the audio |
 | `REPLAY_INPUT_STALL_S` | 2. A connected camera input that records nothing for this many seconds logs `recording_stopped` (0.1–3600) |
-| `REPLAY_PLAY_ON_FIRST_CLICK` | false |
 | `REPLAY_ALLOW_CPU_INTERP` | false |
 | `REPLAY_STORAGE_MIN_MBPS` | 100 |
 | `REPLAY_WRITE_QUEUE_MB` | 128. Per camera: frames queued in memory for the camera's writer thread (MiB, 0–65536); 0 writes on the recorder's thread |

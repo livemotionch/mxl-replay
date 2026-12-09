@@ -36,7 +36,7 @@ public:
     // One picture now, for the mosaic grain at `taiNs` (the thread calls it on the grid; tests call it directly).
     void writeOne(std::uint64_t taiNs);
     [[nodiscard]] int op() const { return op_; }
-    // For /statusz: "publishing" once a grain went out, encoder "mxl".
+    // For the status (the sync config's preview): "publishing" once a grain went out, encoder "mxl".
     [[nodiscard]] PreviewStatus status() const;
     // The grain to write next, after grain `last` (0: none yet), at TAI `nowNs`: the one after `last`, or the current
     // one when that is later. timestampToIndex rounds to the nearest grain, so taking its index + 1 skipped a grain

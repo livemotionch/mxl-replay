@@ -205,6 +205,14 @@ Catalog::Transaction::~Transaction()
         catalog_.bump(Part::Clips);
         catalog_.bump(Part::Playlists);
         catalog_.bump(Part::Audio);
+        // And every state key (the tag list, the marks): their caches read them again.
+        std::lock_guard lock{catalog_.versionMu_};
+        ++catalog_.versions_[static_cast<int>(Part::State)];
+        for (auto& [key, version] : catalog_.stateVersions_)
+        {
+            (void)key;
+            ++version;
+        }
     }
 }
 

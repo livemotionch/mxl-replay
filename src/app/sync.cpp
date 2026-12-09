@@ -665,6 +665,9 @@ std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow, std::uint64_t st
     std::vector<std::vector<sync::Row>> rows(6);
     auto const nsOrNull = [](std::int64_t ns) { return ns < 0 ? std::string("null") : std::to_string(ns); };
     double firstRate = 1;
+    // The first channel's bounds (as JSON) and position bounds: a channel locked to it takes its position, so its bounds.
+    std::string firstMin = "null";
+    std::string firstMax = "null";
     // channels
     for (std::size_t i = 0; i < channels_.size(); ++i)
     {
@@ -695,9 +698,20 @@ std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow, std::uint64_t st
                 maxNs = std::to_string(channel.outNs);
             }
         }
-        if (onClip && moving && channel.hasIn && scheduler.speed < 0)
+        if (onClip && moving && channel.hasIn && scheduler.speed < 0 && scheduler.positionNs >= static_cast<std::int64_t>(channel.inNs))
         {
+            // Where a backward play stops (render pauses it at IN).
             minNs = std::to_string(channel.inNs);
+        }
+        if (i == 0)
+        {
+            firstMin = minNs;
+            firstMax = maxNs;
+        }
+        else if (locked)
+        {
+            minNs = firstMin;
+            maxNs = firstMax;
         }
         bool const counting = onClip && moving && channel.hasOut && scheduler.targetSpeed > 0 && clipLeft > 0;
         // The values are those of the last grain, at its output time; the row is stamped with the tick's time. Advanced
@@ -711,11 +725,11 @@ std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow, std::uint64_t st
         std::int64_t position = scheduler.positionNs + static_cast<std::int64_t>(std::llround(rate * static_cast<double>(dt)));
         if (maxNs != "null")
         {
-            position = std::min<std::int64_t>(position, static_cast<std::int64_t>(channel.outNs));
+            position = std::min<std::int64_t>(position, std::stoll(maxNs));
         }
         if (minNs != "null")
         {
-            position = std::max<std::int64_t>(position, static_cast<std::int64_t>(channel.inNs));
+            position = std::max<std::int64_t>(position, std::stoll(minNs));
         }
         if (counting)
         {

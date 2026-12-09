@@ -1207,7 +1207,9 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         runtime.scheduler.positionNs = static_cast<std::int64_t>(outputTaiNs) - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
         runtime.scheduler.speed = 1;
     }
-    else if (runtime.scheduler.playing)
+    // Where this grain steps from (a backward play that crosses IN stops there, below).
+    std::int64_t const stepFrom = runtime.scheduler.positionNs;
+    if (!runtime.liveMode && runtime.scheduler.playing)
     {
         runtime.scheduler.step();
         // The outgoing entry of a transition plays on to its OUT and holds there.
@@ -1221,6 +1223,17 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     if (!runtime.clipId.empty() && runtime.hasOut && runtime.scheduler.positionNs >= static_cast<std::int64_t>(runtime.outNs) && runtime.scheduler.playing)
     {
         finishClip(channel);
+    }
+    // A backward play that reaches IN from the clip stops there, paused (SPECIFICATION.md §14.5: pos_min_ns); one
+    // that starts behind IN plays on.
+    else if (!runtime.liveMode && !runtime.clipId.empty() && runtime.hasIn && runtime.scheduler.playing &&
+             runtime.scheduler.speed < 0 && runtime.scheduler.positionNs < stepFrom && stepFrom >= static_cast<std::int64_t>(runtime.inNs) &&
+             runtime.scheduler.positionNs <= static_cast<std::int64_t>(runtime.inNs))
+    {
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.inNs);
+        runtime.scheduler.playing = false;
+        runtime.shot.state = ShotState::Paused;
+        courseChanged(channel);
     }
     readAhead(channel);
     int camera = runtime.scheduler.camera;
@@ -2530,6 +2543,8 @@ void Engine::play(int channel)
         return;
     }
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    // An ended shot plays again from IN (at OUT it would end again at once).
+    (void)reloadEnded(channel);
     runtime.liveMode = false;
     runtime.black = false;
     runtime.scheduler.playing = true;
@@ -2902,33 +2917,6 @@ Operators Engine::operators() const
 {
     std::lock_guard lock{mutex_};
     return operators_;
-}
-
-std::string Engine::operatorsJson() const
-{
-    std::lock_guard lock{mutex_};
-    std::ostringstream out;
-    out << '[';
-    for (auto const& op : operators_.list())
-    {
-        out << (op.index > 1 ? "," : "");
-        writeOperator(out, op);
-    }
-    out << ']';
-    return out.str();
-}
-
-std::string Engine::operatorJson(int op) const
-{
-    std::lock_guard lock{mutex_};
-    auto const* found = operators_.find(op);
-    if (found == nullptr)
-    {
-        return {};
-    }
-    std::ostringstream out;
-    writeOperator(out, *found);
-    return out.str();
 }
 
 void Engine::writeOperator(std::ostream& out, Operator const& op) const
@@ -3495,16 +3483,6 @@ TagColours storedTagColours(Catalog const& catalog)
         return {};
     }
     return readTagColours(doc);
-}
-
-std::string tagListJson(std::vector<std::string> const& tags)
-{
-    std::string out = "[";
-    for (auto const& tag : tags)
-    {
-        out += (out.size() > 1 ? ",\"" : "\"") + jsonEscape(tag) + "\"";
-    }
-    return out + "]";
 }
 
 // The tag list with ids (1.8.7-lm.16, SPECIFICATION.md §14.1): [{"id","name","colour"}] in list order.
@@ -4205,15 +4183,6 @@ void Engine::clearMarks()
     storeMarks({});
 }
 
-std::string Engine::markJson(Mark const& mark) const
-{
-    std::ostringstream out;
-    out << "{\"id\":" << jsonString(mark.id) << ",\"name\":" << jsonString(mark.name) << ",\"tai_ns\":" << mark.taiNs
-        << ",\"tc\":" << jsonString(formatTimecode(mark.taiNs, config_.format.rateNum, config_.format.rateDen)) << ",\"camera\":" << mark.camera
-        << ",\"channel\":" << mark.channel << ",\"created_ns\":" << mark.createdNs << '}';
-    return out.str();
-}
-
 std::string Engine::upload(std::uint8_t const* data, std::size_t size, std::string const& name, std::string& error, Stored const& stored)
 {
     return storeUpload(UploadSource{{}, data, size}, name, error, stored);
@@ -4775,6 +4744,9 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
         }
         std::lock_guard lock{mutex_};
+        // The catalog part of the import (clips, playlists, tags, the id counters) is one transaction: one disk sync,
+        // and all or nothing.
+        Catalog::Transaction transaction(catalog_);
         // Operator count, ownership and multiview senders need a restart; labels and control apply at once.
         if (!loaded.config.operators.sameLayout(operators_))
         {
@@ -5088,6 +5060,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
         }
         // The id counters continue past the highest id imported.
         catalog_.continueIds(highestEntry + 1, highestTag + 1);
+        transaction.commit();
         continueSerial();
         // An import replaces the state (SPECIFICATION.md §14.12): a new epoch, every sync connection closed (4006).
         resetSync();
@@ -5308,11 +5281,6 @@ bool Engine::mosaicDue(std::uint64_t taiNs) const
 bool Engine::gpuInterpolate() const
 {
     return gpu_ || config_.allowCpuInterp;
-}
-
-void Engine::setGpuPresent(bool present)
-{
-    gpu_ = (present || cudaFlowAvailable()) && config_.codec == PictureCodec::Jpeg;
 }
 
 void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
@@ -7164,7 +7132,7 @@ std::string Engine::exportJobJson(ExportJob const& job)
         << ",\"progress\":" << progress << ",\"frames_done\":" << job.framesDone << ",\"frames_total\":" << job.framesTotal
         << ",\"duration_seconds\":" << job.durationSeconds << ",\"bytes\":" << job.bytes << ",\"file_name\":"
         << (job.state == "done" ? jsonString(exportFileName(job.clipName, job.speed, job.format)) : std::string("null"))
-        << ",\"download\":" << (job.state == "done" ? jsonString("/api/v1/exports/" + job.id + "/file") : std::string("null"))
+        << ",\"download\":" << (job.state == "done" ? jsonString("/api/v2/exports/" + job.id + "/file") : std::string("null"))
         << ",\"error\":" << (job.error.empty() ? "null" : jsonString(job.error)) << ",\"created_ns\":" << job.createdNs << ",\"seconds\":" << seconds
         << ",\"fps\":" << (seconds > 0 ? job.framesDone / seconds : 0.0) << ",\"held\":" << (job.held.empty() ? "null" : jsonString(job.held))
         << ",\"where\":" << (job.where.empty() ? "null" : jsonString(job.where)) << ",\"worker\":" << (job.worker.empty() ? "null" : jsonString(job.worker))

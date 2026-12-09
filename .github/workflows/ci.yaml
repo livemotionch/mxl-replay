@@ -116,6 +116,16 @@ jobs:
           chmod +x tests/integration/sync.sh
           tests/integration/sync.sh build/mxl-replay
 
+      - name: Integration (v2 commands over HTTP and sync)
+        run: |
+          chmod +x tests/integration/v2.sh
+          tests/integration/v2.sh build/mxl-replay
+
+      - name: Integration (IS-07 tally)
+        run: |
+          chmod +x tests/integration/tally_is07.sh
+          tests/integration/tally_is07.sh build/mxl-replay
+
       - name: Integration (render worker)
         run: |
           chmod +x tests/integration/worker.sh

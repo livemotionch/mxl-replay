@@ -145,6 +145,12 @@ done
   echo "own: multiview stream $(statusz p)" >&2
   exit 1
 }
+# The multiview stream sends pictures (its frame count is in the metrics, not in the synced config).
+for _ in $(seq 1 40); do
+  curl -sf "http://127.0.0.1:${WEB_PORT}/metrics" | grep -q 'mxl_replay_preview_multiview_encode_seconds_count{operator="1"} [1-9]' && break
+  sleep 0.25
+done
+curl -sf "http://127.0.0.1:${WEB_PORT}/metrics" | grep -q 'mxl_replay_preview_multiview_encode_seconds_count{operator="1"} [1-9]' || { echo "own: the multiview stream sent no frame" >&2; exit 1; }
 [[ "$(code "http://127.0.0.1:${WEB_PORT}/api/v2/operators/1/multiview/preview.jpg")" == 200 ]] || { echo "own: no multiview JPEG" >&2; exit 1; }
 [[ "$(statusz "(p['publish'], p['mediamtx']['running'], p['encoder'] in ('nvenc', 'x264'), p['streams'][0]['state'])")" == "('own', True, True, 'publishing')" ]] || {
   echo "own: statusz $(statusz p)" >&2

@@ -81,8 +81,9 @@ for _ in $(seq 1 200); do
     ready=1
     break
   fi
-  # A build without NMOS never registers (readyz stays "registering"): the rest is tested without the registry.
-  if grep -q nmos_not_linked "$DIR/log.txt" && curl -sf "http://127.0.0.1:${PORT}/api/v2/state/config/replay" >/dev/null; then
+  # A build without NMOS never registers (readyz stays "registering"): only with REPLAY_TEST_ALLOW_NO_NMOS=1 (local
+  # builds) the rest is tested without the registry. CI builds with NMOS and fails here when it is missing.
+  if [[ "${REPLAY_TEST_ALLOW_NO_NMOS:-0}" == 1 ]] && grep -q nmos_not_linked "$DIR/log.txt" && curl -sf "http://127.0.0.1:${PORT}/api/v2/state/config/replay" >/dev/null; then
     ready=1
     break
   fi
@@ -217,7 +218,7 @@ grep -q 'mxl_replay_multiview_compose_skipped_total{operator="1"}' <<<"$METRICS"
 MV_SENDER=$(curl -sf "$API/nmos" | python3 -c 'import json, sys; m = json.load(sys.stdin)["multiview_senders"]; assert [s["label"] for s in m] == ["Operator 1 Multiview"]; print(m[0]["video_sender"])')
 test -n "$MV_SENDER"
 NMOS=1
-grep -q nmos_not_linked "$DIR/log.txt" && NMOS=0
+[[ "${REPLAY_TEST_ALLOW_NO_NMOS:-0}" == 1 ]] && grep -q nmos_not_linked "$DIR/log.txt" && NMOS=0
 if [[ "$NMOS" == 1 ]]; then
   for _ in $(seq 1 40); do
     grep -q "POST sender ${MV_SENDER}" "$DIR/registry.log" && break

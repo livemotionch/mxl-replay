@@ -1630,13 +1630,17 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(member(atSecond, "shot") == "cued");
     CHECK(call(*engine, "POST", "/api/v2/channels/1/cue", "{\"playlist_id\":\"" + pid + "\",\"entry_id\":\"e-999\"}").status == 404);
     // Uncue: the channel lets go of the playlist and its clip and stays where it is, paused; its IN and OUT go too.
-    auto const position = motionRow(*engine, 1).items[1].text;
+    auto const before = motionRow(*engine, 1);
+    REQUIRE(before.items.size() == 15); // the channel's row: its id and 14 columns
+    auto const position = before.items[1].text;
     auto const uncued = call(*engine, "POST", "/api/v2/channels/1/transport", "{\"command\":\"uncue\"}");
     CHECK(uncued.status == 200);
     auto state = channel(*engine, 1);
     CHECK(text(state, "playlist").empty());
     CHECK(text(state, "shot") == "paused");
-    CHECK(motionRow(*engine, 1).items[1].text == position);
+    auto const after = motionRow(*engine, 1);
+    REQUIRE(after.items.size() == 15);
+    CHECK(after.items[1].text == position);
     CHECK(text(state, "has_in") == "false");
     CHECK(text(state, "has_out") == "false");
     CHECK(text(state, "clip").empty());
@@ -1686,6 +1690,17 @@ TEST_CASE("api edits clips and playlists and serves previews")
     CHECK(renamed.status == 200);
     CHECK(member(renamed) == goal.id);
     CHECK(tagNames(*engine, engine->clip(id).tags) == "Tor, Home");
+    // Every clip tagged Goal shows the new name: this one and its copy (made while it had the tag).
+    auto const clips = engine->clips();
+    CHECK(std::count_if(clips.begin(), clips.end(), [&](ClipRef const& c) { return c.tags.find(goal.id) != std::string::npos; }) == 2);
+    CHECK(tagNames(*engine, engine->clip(copyId).tags) == "Tor");
+    // The whole list, in order: the default list with Goal renamed in its place, the new tags at the end.
+    std::vector<std::string> names;
+    for (auto const& tag : engine->tags())
+    {
+        names.push_back(tag.name);
+    }
+    CHECK(names == std::vector<std::string>{"Tor", "Chance", "Save", "Foul", "Card", "Offside", "Corner", "Free kick", "Home", "Away", "Crowd", "Coach", "Penalty", "Booking"});
     // The colour went with the name.
     CHECK(call(*engine, "GET", "/api/v2/state", {}, "c=tags").body.find("\"name\":\"Tor\",\"colour\":\"#e5484d\"") != std::string::npos);
     CHECK(call(*engine, "PATCH", "/api/v2/tags/tag-999", "{\"name\":\"X\"}").status == 404);
@@ -2100,8 +2115,13 @@ TEST_CASE("an idle playlist plays when set on an idle channel, at a clip's end a
     CHECK(body.status == 200);
     CHECK(call(*engine, "GET", "/api/v2/state/playlists/" + looped).body.find("\"loop\":true") != std::string::npos);
     CHECK(call(*engine, "PATCH", "/api/v2/playlists/" + looped, "{\"loop\":\"yes\"}").status == 400);
-    auto const entriesOf = call(*engine, "GET", "/api/v2/state/playlists/" + looped).body;
-    CHECK(entriesOf.find("\"clip_id\":\"" + idleA + "\"") < entriesOf.find("\"clip_id\":\"" + idleB + "\""));
+    // Its entries' clips, exactly and in order.
+    std::vector<std::string> clipIds;
+    for (auto const& entry : replay::test::parsedJson(call(*engine, "GET", "/api/v2/state/playlists/" + looped).body).get("entity")->get("entries")->items)
+    {
+        clipIds.push_back(entry.get("clip_id")->text);
+    }
+    CHECK(clipIds == std::vector<std::string>{idleA, idleB});
     engine->playPlaylist(1, looped);
     CHECK(has("\"playlist_loop\":true"));
     CHECK(has("\"playlist_remaining_ns\":80000000"));
@@ -2248,7 +2268,7 @@ TEST_CASE("preview decode is scaled down by libjpeg")
     CHECK(small.width == 64);
 }
 
-TEST_CASE("an upgrade no one takes is closed after its 101 (the server keeps no WebSocket of its own); the server goes on")
+TEST_CASE("an upgrade no one takes is refused with 500, no 101 (the server keeps no WebSocket of its own); the server goes on")
 {
     HttpServer server;
     server.start(0, [](HttpRequest const& request) {
@@ -2270,11 +2290,7 @@ TEST_CASE("an upgrade no one takes is closed after its 101 (the server keeps no 
     char answer[256];
     auto const n = ::recv(fd, answer, sizeof(answer), 0);
     REQUIRE(n > 0);
-    CHECK(std::string(answer, static_cast<std::size_t>(n)).rfind("HTTP/1.1 101", 0) == 0);
-    // Closed by the server: the read ends.
-    timeval timeout{2, 0};
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-    CHECK(::recv(fd, answer, sizeof(answer), 0) <= 0);
+    CHECK(std::string(answer, static_cast<std::size_t>(n)).rfind("HTTP/1.1 500", 0) == 0);
     CHECK(httpGetStatus("127.0.0.1", server.port(), "/", 1000) == 200);
     ::close(fd);
     server.stop();
