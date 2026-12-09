@@ -238,7 +238,11 @@ of sequences beyond playlists, compressed outputs, HDR.
 
 - **Live / E2E**: channel follows a camera live (minimal delay).
 - **Scrub**: move the play position back in the buffer by frames, seconds or with a
-  jog control; the picture follows frame-accurately (paused). In an interlaced house a
+  jog control; the picture follows frame-accurately (paused). A scrub or a seek never goes
+  ahead of live (1.8.7-lm.18): it stops at the channel's live position (the grain minus
+  `REPLAY_LIVE_DELAY_FRAMES`, or the camera's newest stored frame when later), and a play
+  faster than 100 % that catches up with live follows it at 100 %. Not on the library's
+  timeline (uploads, rendered clips). In an interlaced house a
   step is one frame (two fields); field-accurate jog and slow motion are out of scope: a
   paused or repeated woven frame shows both its fields, so fast motion combs, and `blend`
   and `interpolate` work on woven frames.
@@ -1223,7 +1227,7 @@ uploaded when it was made on the host; interlaced: each field uploaded) and publ
 while a reader holds the copy's demand; the host grain is written as before, always. A recorded progressive
 camera with one phase, coded with nvJPEG, holds the demand of its input's GPU copy on this GPU with a ring of
 300 ms (`{"slots": N}`, mxl-gpu 0.2: 15 at 50p, at least 8) and records each grain from its slot: copied out
-(unpacked) on the recorder's stream, the slot checked, then encoded (1.8.7-lm.17; IMPLEMENTATION_PLAN.md deviation
+(unpacked) on the recorder's stream, the slot checked, then encoded (1.8.7-lm.19; IMPLEMENTATION_PLAN.md deviation
 83). It waits for the copy (up to 2 ms) only for the newest grain due; behind, it takes what the ring holds. A grain
 the copy cannot serve is recorded from the host grain when RAM holds it valid (the recorder then asks the writer for
 host grains, `mxlGpuReaderWantHost`, until about a second of grains came from the copy again); in neither it is a gap
@@ -1235,7 +1239,7 @@ per input their state and counters, and the recording budget (below); instance s
 `config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `recording_gap`,
 `recording_caught_up`.
 
-Recording budget (1.8.7-lm.17): with cameras recorded on the GPU the replay measures at start what its GPU
+Recording budget (1.8.7-lm.19): with cameras recorded on the GPU the replay measures at start what its GPU
 sustains (a synthetic 1080p grain's unpack and nvJPEG encode, alone and on as many threads as recorded inputs, up to
 8) against what the recorded cameras need (`config.record_capacity` and `GET /api/v2/gpu-flows`: `state` `ok` up to
 70 % of it, `tight` up to it, `over` above, `ms_per_grain`, `grains_per_s`, `threads`, `cameras` at the house rate,
@@ -1539,6 +1543,8 @@ the field of `GET /api/v1/status` or the list it comes from.
 | `format` | str | `1920x1080p50` | `format` |
 | `frame_ns` | int | one frame | `frame_ns` |
 | `rate_num`, `rate_den` | int | the frame rate (50/1, 30000/1001): clients format timecodes from TAI with it | new |
+| `tc_zone` | str | the timecodes' clock (`REPLAY_TIMEZONE`: `TAI`, `UTC`, an IANA zone or a POSIX TZ string; 1.8.7-lm.18) | new |
+| `tai_utc_s` | int | TAI − UTC in whole seconds as the timecodes use it (the host's CLOCK_TAI − CLOCK_REALTIME; 0 with `TAI`) | new |
 | `gpu` | bool | GPU interpolation | `gpu` |
 | `flow`, `preset`, `interp_method` | str | interpolation | same |
 | `flow_modules`, `render_engines` | str[] | what is offered | same |
@@ -1549,8 +1555,8 @@ the field of `GET /api/v1/status` or the list it comes from.
 | `audio_channels` | int | per camera and channel | same |
 | `local_jobs` | str | `fallback` or `never` | same |
 | `preview` | object | the status's `preview` without `frames` (in every stream too): `mode`, `publish`, `publish_url`, `path_prefix`, `path`, `state`, `error`, `encoder`, `mediamtx` `{running, restarts}`, `streams` `[{kind, operator?, path, state, error, encoder, width?, height?}]`; set whole when it changes | `preview` |
-| `gpu_flows` | object | GPU flows (§10) without counters: `state`, `reason`, `device`, `outputs` `[{channel, state, reason, flow, generation}]`, `inputs` `[{camera, state, reason, flow, generation, slots, wanted_slots, want_host}]`; set whole when it changes; the counters are at `GET /api/v2/gpu-flows` (1.8.7-lm.17) | `gpu_flows` |
-| `record_capacity` | object | the recording budget measured at start (§10): `state` (`unknown`, `ok`, `tight`, `over`), `ms_per_grain`, `grains_per_s`, `threads`, `cameras`, `needed_grains_per_s`, `fps` (1.8.7-lm.17) | new |
+| `gpu_flows` | object | GPU flows (§10) without counters: `state`, `reason`, `device`, `outputs` `[{channel, state, reason, flow, generation}]`, `inputs` `[{camera, state, reason, flow, generation, slots, wanted_slots, want_host}]`; set whole when it changes; the counters are at `GET /api/v2/gpu-flows` (1.8.7-lm.19) | `gpu_flows` |
+| `record_capacity` | object | the recording budget measured at start (§10): `state` (`unknown`, `ok`, `tight`, `over`), `ms_per_grain`, `grains_per_s`, `threads`, `cameras`, `needed_grains_per_s`, `fps` (1.8.7-lm.19) | new |
 
 **`channels`** (id: the channel's index), the discrete state. Position,
 speeds, timecode, countdowns, the transition's progress and the aux levels
@@ -1688,15 +1694,19 @@ stack shows them yet.
 **Timecodes.** Every `…_tc` field, and what clients show for a position
 (`pos_ns`, a pick's `frame_ns`), is formatted from TAI nanoseconds the way
 `formatTimecode` (`src/media/timebase.cpp`) does, non-drop-frame, with the
-config's `rate_num`/`rate_den`. There is no TAI → UTC offset: the replay
-shows the TAI clock's time of day.
+config's `rate_num`/`rate_den`, in the config's `tc_zone` (`REPLAY_TIMEZONE`,
+1.8.7-lm.18). With `TAI` (the default) there is no TAI → UTC offset: the
+replay shows the TAI clock's time of day. With any other zone (`UTC`,
+`Europe/Zurich`, a POSIX TZ string) `hh:mm:ss` is the wall clock there at
+`sec − tai_utc_s` (whole seconds, so `ff` stays the TAI grain's): a client
+takes `tai_utc_s` from the config and the zone's offset at that instant.
 
 ```text
 idx(t)   = floor((t · num + 500000000 · den) / (1000000000 · den))    (the grain of t, rounded)
 sec      = floor(t / 1e9)
 frame    = idx(t) − idx(sec · 1e9);  nominal = floor((num + floor(den/2)) / den)
            if frame ≥ nominal: frame = frame mod nominal
-hh:mm:ss = gmtime(sec);  text = "hh:mm:ss:ff" (ff = frame, two digits)
+hh:mm:ss = gmtime(sec) with TAI, else localtime(sec − tai_utc_s) in tc_zone;  text = "hh:mm:ss:ff" (ff = frame, two digits)
 ```
 
 The second stays `sec` even when the frame wraps to 0 near its end (a
@@ -2125,7 +2135,7 @@ for every client, in the command's batch.
 | `/metrics` | unchanged |
 | `/statusz`, `GET /api/v1/status` | removed; `GET /api/v2/state` |
 | `GET /api/v1/nmos` | `GET /api/v2/nmos` |
-| `gpu_flows` of `GET /api/v1/status` | `GET /api/v2/gpu-flows` (with the counters and `record_capacity`; the states in `config.gpu_flows`; 1.8.7-lm.17) |
+| `gpu_flows` of `GET /api/v1/status` | `GET /api/v2/gpu-flows` (with the counters and `record_capacity`; the states in `config.gpu_flows`; 1.8.7-lm.19) |
 | `GET /api/v1/preview/map` | `GET /api/v2/preview/map` |
 | `GET /api/v1/cameras/{n}/preview.jpg[?tai_ns=]` | `GET /api/v2/cameras/{n}/preview.jpg[?tai_ns=]` |
 | `GET /api/v1/channels/{n}/preview.jpg` | `GET /api/v2/channels/{n}/preview.jpg` |

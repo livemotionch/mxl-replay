@@ -1329,6 +1329,48 @@ TEST_CASE("engine: motion columns, pos_min_ns and pos_max_ns, and the out-of-tur
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("timecodes in a zone (REPLAY_TIMEZONE): TAI minus TAI−UTC, the zone's time of day, the grain's frame")
+{
+    REQUIRE(setTimecodeZone("UTC"));
+    auto const leap = timecodeTaiMinusUtcSeconds();
+    // 2026-11-30 10:22:11 TAI: 10:22:11 − leap UTC; Zurich is UTC+1 in winter, UTC+2 in summer.
+    std::uint64_t const tai = 1796034131120000000ull;
+    auto const utcText = formatTimecode(tai, 50, 1);
+    setTimecodeZone("TAI");
+    // UTC is TAI's time of day leap seconds earlier.
+    auto const at = [&](std::int64_t shiftS) { return formatTimecode(tai + static_cast<std::uint64_t>((shiftS - leap) * 1000000000ll), 50, 1); };
+    CHECK(utcText == at(0));
+    setTimecodeZone("UTC");
+    CHECK(formatTimecode(tai, 50, 1).substr(8) == ":06");
+    if (std::filesystem::exists("/usr/share/zoneinfo/Europe/Zurich"))
+    {
+        REQUIRE(setTimecodeZone("Europe/Zurich"));
+        CHECK(timecodeZone() == "Europe/Zurich");
+        setTimecodeZone("UTC");
+        auto const utc = formatTimecode(tai, 50, 1);
+        setTimecodeZone("Europe/Zurich");
+        auto const zurich = formatTimecode(tai, 50, 1);
+        CHECK(std::stoi(zurich.substr(0, 2)) == (std::stoi(utc.substr(0, 2)) + 1) % 24);
+        CHECK(zurich.substr(2) == utc.substr(2));
+        // Summer (2026-07-01 12:00:00 TAI): +2.
+        std::uint64_t const summer = 1782907200000000000ull;
+        auto const zs = formatTimecode(summer, 50, 1);
+        setTimecodeZone("UTC");
+        auto const us = formatTimecode(summer, 50, 1);
+        CHECK(std::stoi(zs.substr(0, 2)) == (std::stoi(us.substr(0, 2)) + 2) % 24);
+    }
+    // A POSIX TZ string needs no tzdata.
+    REQUIRE(setTimecodeZone("CET-1CEST,M3.5.0,M10.5.0/3"));
+    CHECK(formatTimecode(tai, 50, 1).substr(2) == utcText.substr(2));
+    CHECK(formatTimecode(tai, 50, 1) != utcText);
+    CHECK_FALSE(setTimecodeZone("Nowhere/Atlantis"));
+    CHECK(timecodeZone() == "UTC");
+    // TAI (the default) is the time of day of TAI as before.
+    REQUIRE(setTimecodeZone("TAI"));
+    CHECK(timecodeTaiMinusUtcSeconds() == 0);
+    CHECK(formatTimecode(tai, 50, 1) == "10:22:11:06");
+}
+
 TEST_CASE("sync: timecodes as SPECIFICATION.md §14.4's vectors")
 {
     struct Vector

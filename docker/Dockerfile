@@ -102,7 +102,7 @@ ARG ORT_VERSION
 ARG TENSORRT_VERSION
 ARG TENSORRT_SMS
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates curl libjpeg-turbo8 libsqlite3-0 \
+        ca-certificates curl tzdata libjpeg-turbo8 libsqlite3-0 \
         libavcodec60 libavformat60 libavutil58 libswscale7 libswresample4 \
         libcpprest2.10 libboost-chrono1.83.0t64 libboost-thread1.83.0 \
         libssl3t64 libavahi-compat-libdnssd1 \

@@ -1254,6 +1254,11 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         }
         maybeStartTransition(channel);
     }
+    // Not ahead of live: a play faster than 100 % that catches up follows live at 100 % from here.
+    if (clampToLive(runtime, outputTaiNs) && runtime.scheduler.playing)
+    {
+        runtime.scheduler.speed = 1;
+    }
     if (!runtime.clipId.empty() && runtime.hasOut && runtime.scheduler.positionNs >= static_cast<std::int64_t>(runtime.outNs) && runtime.scheduler.playing)
     {
         finishClip(channel);
@@ -2267,6 +2272,35 @@ bool Engine::postRolls(int channel, ClipEnd const& plan) const
     return ring->newestNs() > runtime.outNs && nearest > runtime.outNs && nearest - runtime.outNs <= 2 * period;
 }
 
+bool Engine::clampToLive(ChannelRuntime& runtime, std::uint64_t grainNs) const
+{
+    auto const period = runtime.scheduler.framePeriodNs;
+    if (runtime.liveMode || runtime.scheduler.camera == kLibraryCamera || period <= 0)
+    {
+        return false;
+    }
+    if (grainNs == 0)
+    {
+        if (runtime.grainNs == 0)
+        {
+            return false;
+        }
+        grainNs = runtime.grainNs + static_cast<std::uint64_t>(period);
+    }
+    auto live = static_cast<std::int64_t>(grainNs) - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
+    // Or the camera's newest stored frame when that is later (a clock behind the recording).
+    if (auto const* ring = ringOf(runtime.scheduler.camera); ring != nullptr)
+    {
+        live = std::max(live, static_cast<std::int64_t>(ring->newestNs()));
+    }
+    if (runtime.scheduler.positionNs <= live)
+    {
+        return false;
+    }
+    runtime.scheduler.positionNs = live;
+    return true;
+}
+
 void Engine::letGo(ChannelRuntime& runtime)
 {
     runtime.mix.active = false;
@@ -2676,6 +2710,7 @@ void Engine::scrubFrames(int channel, int frames)
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubFrames(frames);
+    clampToLive(runtime);
     leaveCued(runtime);
 }
 
@@ -2692,6 +2727,7 @@ void Engine::scrubSeconds(int channel, double seconds)
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubSeconds(seconds);
+    clampToLive(runtime);
     leaveCued(runtime);
 }
 
@@ -2707,6 +2743,7 @@ void Engine::setPosition(int channel, std::uint64_t taiNs)
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
     runtime.liveMode = false;
     runtime.scheduler.positionNs = static_cast<std::int64_t>(taiNs);
+    clampToLive(runtime);
     leaveCued(runtime);
 }
 
