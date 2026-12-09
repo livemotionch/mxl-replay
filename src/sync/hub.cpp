@@ -5,8 +5,12 @@
 #include "util/logging.hpp"
 
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <linux/sockios.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -49,6 +53,22 @@ std::string quote(std::string const& text)
     return "\"" + jsonEscape(text) + "\"";
 }
 
+// The bytes a socket holds that it has not sent: TCP's not yet sent (SIOCOUTQNSD; those in flight are the peer's
+// window), else what the peer has not read (a socket pair). `request`: the ioctl that worked (0: none does).
+std::size_t unsentBytes(int fd, unsigned long& request)
+{
+    while (request != 0)
+    {
+        int n = 0;
+        if (::ioctl(fd, request, &n) == 0)
+        {
+            return n > 0 ? static_cast<std::size_t>(n) : 0;
+        }
+        request = request == SIOCOUTQNSD ? SIOCOUTQ : 0;
+    }
+    return 0;
+}
+
 // A row id as compared: a JSON number's literal, or a string's text.
 std::optional<std::string> idText(Json const& value)
 {
@@ -70,6 +90,9 @@ struct Hub::Conn
         bool change = false;
         std::uint64_t rev = 0; // a change's
         bool pong = false;
+        bool ping = false;
+        bool tick = false;
+        bool oot = false; // a tick's
     };
     std::deque<Frame> out;
     std::size_t offset = 0;      // bytes of out.front() written
@@ -98,14 +121,34 @@ struct Hub::Conn
     Clock::time_point created = Clock::now();
     Clock::time_point lastQueued = Clock::now();
     Clock::time_point lastProgress = Clock::now();
+    // When the next ping is due; while one is out (written, no pong yet), when its pong is due (one ping interval
+    // after it went to the socket, not after it was queued).
     Clock::time_point nextPing = Clock::now();
-    int pingsUnanswered = 0;
+    bool pingQueued = false; // queued, not yet written
+    bool pingOut = false;    // written, no pong yet
+    // A tick at the head of the queue waits while the socket holds bytes it has not sent (and is replaced by the
+    // next one meanwhile).
+    bool tickHeld = false;
+    unsigned long unsentRequest = SIOCOUTQNSD;
     bool closing = false;
     bool gone = false;
     Clock::time_point closeAt{};
     // The store's generation (epoch) it follows; another: frozen until it is closed with 4006.
     std::uint64_t epochSeen = 0;
     std::string agent;
+
+    // The tick queued and not begun (one at most), or out.size().
+    [[nodiscard]] std::size_t unwrittenTick() const
+    {
+        for (std::size_t i = offset > 0 ? 1 : 0; i < out.size(); ++i)
+        {
+            if (out[i].tick)
+            {
+                return i;
+            }
+        }
+        return out.size();
+    }
 
     [[nodiscard]] bool wants(std::size_t stream, std::string const& id) const
     {
@@ -298,8 +341,16 @@ void Hub::queue(Conn& conn, std::string frame, bool change, std::uint64_t rev)
     conn.lastQueued = Clock::now();
 }
 
-void Hub::queueControl(Conn& conn, std::string frame, bool pong)
+void Hub::queueTick(Conn& conn, std::string frame, bool oot)
 {
+    queue(conn, std::move(frame));
+    conn.out.back().tick = true;
+    conn.out.back().oot = oot;
+}
+
+void Hub::queueControl(Conn& conn, std::string frame, Control kind)
+{
+    bool const pong = kind == Control::Pong;
     if (pong)
     {
         // One pong waiting at most: a newer replaces it (RFC 6455 §5.5.3 allows answering only the last ping).
@@ -318,9 +369,18 @@ void Hub::queueControl(Conn& conn, std::string frame, bool pong)
         conn.lastProgress = Clock::now();
     }
     conn.outBytes += frame.size();
-    // Never inside a frame that is half written.
-    auto const at = conn.offset > 0 ? conn.out.begin() + 1 : conn.out.begin();
-    conn.out.insert(at, Conn::Frame{std::move(frame), false, 0, pong});
+    // Ahead of every queued message, but never inside a frame that is half written; behind the control frames
+    // queued before it.
+    auto at = conn.out.begin() + (conn.offset > 0 ? 1 : 0);
+    while (at != conn.out.end() && (at->ping || at->pong))
+    {
+        ++at;
+    }
+    Conn::Frame control;
+    control.data = std::move(frame);
+    control.pong = pong;
+    control.ping = !pong;
+    conn.out.insert(at, std::move(control));
 }
 
 void Hub::dropUnsent(Conn& conn)
@@ -333,6 +393,10 @@ void Hub::dropUnsent(Conn& conn)
         if (frame.change)
         {
             conn.changeBytes -= frame.data.size();
+        }
+        if (frame.ping)
+        {
+            conn.pingQueued = false; // queued again when it is due
         }
         conn.out.pop_back();
     }
@@ -359,9 +423,24 @@ void Hub::closeWith(Conn& conn, int code, std::string const& message)
 
 void Hub::flush(Conn& conn)
 {
+    conn.tickHeld = false;
     while (!conn.out.empty())
     {
         auto& frame = conn.out.front();
+        if (frame.tick && conn.offset == 0)
+        {
+            // A tick goes once the socket has sent everything before it: until then it stays pending (the next one
+            // replaces it), so a socket that does not keep up holds no backlog of ticks. Pings and pongs go ahead
+            // of it; the changes queued behind it wait (they follow it in order). The socket refuses nothing
+            // meanwhile, so the stall time does not run (a client that reads nothing is closed by the ping rule, or
+            // by the stall rule once its socket refuses the ping).
+            if (unsentBytes(conn.fd, conn.unsentRequest) > 0)
+            {
+                conn.tickHeld = true;
+                conn.lastProgress = Clock::now();
+                return;
+            }
+        }
         auto const n = ::send(conn.fd, frame.data.data() + conn.offset, frame.data.size() - conn.offset, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n < 0 && errno == EINTR)
         {
@@ -385,6 +464,13 @@ void Hub::flush(Conn& conn)
         }
         if (conn.offset == frame.data.size())
         {
+            if (frame.ping)
+            {
+                // Its pong is due a ping interval from now, when the next ping would be.
+                conn.pingQueued = false;
+                conn.pingOut = true;
+                conn.nextPing = conn.lastProgress + options_.ping;
+            }
             conn.out.pop_front();
             conn.offset = 0;
         }
@@ -435,8 +521,10 @@ void Hub::pump(Conn& conn)
         if (conn.pending && conn.cursor >= conn.pending->rev)
         {
             auto const& p = *conn.pending;
-            queue(conn, ws::frame(ws::Text, "{\"t\":\"tick\",\"rev\":" + std::to_string(conn.cursor) + ",\"tai_ns\":" + std::to_string(p.taiNs) +
-                                                (p.oot ? ",\"oot\":true" : "") + ",\"s\":{" + p.s + "}}"));
+            queueTick(conn,
+                ws::frame(ws::Text, "{\"t\":\"tick\",\"rev\":" + std::to_string(conn.cursor) + ",\"tai_ns\":" + std::to_string(p.taiNs) +
+                                        (p.oot ? ",\"oot\":true" : "") + ",\"s\":{" + p.s + "}}"),
+                p.oot);
             conn.pending.reset();
             continue;
         }
@@ -544,6 +632,15 @@ void Hub::tickAll(Event const& event)
         if (s.empty())
         {
             continue; // nothing of it now (an empty tick for liveness comes from the socket thread's own timer)
+        }
+        // A tick queued but not begun is still pending (the socket has not taken it): taken back, so a connection
+        // whose socket does not keep up has one tick waiting, the newest, never a backlog of them.
+        if (auto const i = conn.unwrittenTick(); i < conn.out.size())
+        {
+            bool const queuedOot = conn.out[i].oot;
+            conn.outBytes -= conn.out[i].data.size();
+            conn.out.erase(conn.out.begin() + static_cast<long>(i));
+            conn.pending = Conn::Pending{{}, queuedOot || (conn.pending && conn.pending->oot), 0, 0};
         }
         if (conn.pending)
         {
@@ -845,6 +942,12 @@ void Hub::loop()
             {
                 int const flags = ::fcntl(fd, F_GETFL, 0);
                 ::fcntl(fd, F_SETFL, (flags < 0 ? 0 : flags) | O_NONBLOCK);
+                // The kernel keeps little unsent (TCP; not a socket pair): what waits stays in the connection's queue,
+                // where a ping goes first and a tick is replaced, not behind what the socket buffered.
+                if (options_.notSentLowat > 0)
+                {
+                    (void)::setsockopt(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &options_.notSentLowat, sizeof(options_.notSentLowat));
+                }
                 auto conn = std::make_unique<Conn>();
                 conn->fd = fd;
                 conn->epochSeen = store_.generation();
@@ -879,7 +982,10 @@ void Hub::loop()
         auto wakeAt = now + std::chrono::milliseconds(100);
         for (auto const& conn : conns_)
         {
-            wakeAt = std::min(wakeAt, conn->nextPing);
+            if (!conn->pingQueued)
+            {
+                wakeAt = std::min(wakeAt, conn->nextPing);
+            }
             if (conn->answered && !conn->closing)
             {
                 wakeAt = std::min(wakeAt, conn->lastQueued + options_.idle - options_.tick);
@@ -888,13 +994,19 @@ void Hub::loop()
             {
                 wakeAt = std::min(wakeAt, conn->closeAt);
             }
+            if (conn->tickHeld)
+            {
+                wakeAt = std::min(wakeAt, now + std::chrono::milliseconds(10));
+            }
         }
         auto const wait = std::chrono::duration_cast<std::chrono::milliseconds>(wakeAt - now).count();
         std::vector<pollfd> fds;
         fds.push_back(pollfd{wakeFd_, POLLIN, 0});
         for (auto const& conn : conns_)
         {
-            fds.push_back(pollfd{conn->fd, static_cast<short>(POLLIN | (conn->out.empty() ? 0 : POLLOUT)), 0});
+            // A tick held for the socket to send what it holds: looked at again on the next wake, not on POLLOUT.
+            bool const held = conn->tickHeld && conn->offset == 0 && !conn->out.empty() && conn->out.front().tick;
+            fds.push_back(pollfd{conn->fd, static_cast<short>(POLLIN | (conn->out.empty() || held ? 0 : POLLOUT)), 0});
         }
         ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::clamp<long long>(wait + 1, 0, 100)));
         if ((fds[0].revents & POLLIN) != 0)
@@ -940,10 +1052,10 @@ void Hub::loop()
                     handleMessage(conn, m.payload);
                     break;
                 case ws::Ping:
-                    queueControl(conn, ws::frame(ws::Pong, m.payload), true);
+                    queueControl(conn, ws::frame(ws::Pong, m.payload), Control::Pong);
                     break;
                 case ws::Pong:
-                    conn.pingsUnanswered = 0;
+                    conn.pingOut = false; // the next ping a ping interval after this one went out
                     break;
                 case ws::Close:
                     dropUnsent(conn);
@@ -1010,24 +1122,27 @@ void Hub::loop()
                 {
                     closeWith(conn, kDead, "the socket took nothing for " + std::to_string(options_.stall.count()) + " ms");
                 }
-                else if (now >= conn.nextPing)
+                else if (!conn.pingQueued && now >= conn.nextPing)
                 {
-                    // The ping before is unanswered when the next is due: dead, so a vanished client goes within two
-                    // ping intervals (10 s).
-                    if (conn.pingsUnanswered >= 1)
+                    // The ping before is unanswered when the next is due (a ping interval after it went to the
+                    // socket): dead, so a vanished client goes within two ping intervals (10 s). A ping waits in the
+                    // queue only behind a message half written; while it waits none is due (the stall rule covers a
+                    // socket that takes nothing).
+                    if (conn.pingOut)
                     {
-                        closeWith(conn, kDead, "no pong to the ping " + std::to_string(options_.ping.count()) + " ms ago");
+                        closeWith(conn, kDead, "no pong to the ping sent " + std::to_string(options_.ping.count()) + " ms ago");
                     }
                     else
                     {
-                        queueControl(conn, ws::frame(ws::Ping, {}));
-                        ++conn.pingsUnanswered;
-                        conn.nextPing = now + options_.ping;
+                        queueControl(conn, ws::frame(ws::Ping, {}), Control::Ping);
+                        conn.pingQueued = true;
                     }
                 }
                 // Liveness: a message at least every idle_ms; an empty tick when nothing else went. It needs nothing of
                 // the function, so it goes also while a capture waits for the function's lock.
-                if (!conn.closing && conn.answered && !conn.pending && conn.epochSeen == g && now - conn.lastQueued >= options_.idle - options_.tick)
+                // A tick queued and not yet written is that message (it goes when the socket has sent what it holds).
+                if (!conn.closing && conn.answered && !conn.pending && conn.unwrittenTick() == conn.out.size() && conn.epochSeen == g &&
+                    now - conn.lastQueued >= options_.idle - options_.tick)
                 {
                     conn.pending = Conn::Pending{{}, false, store_.rev(),
                         lastTai_ + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - lastTaiAt_).count())};

@@ -1447,6 +1447,18 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   to write, is closed with 4003, so a vanished client frees its place
   within 10 s. A client's pings are answered, one pong waiting at most (a
   newer ping's replaces it).
+- **Control frames first** (1.8.7-lm.17). Pings and pongs go ahead of every
+  message queued on a connection, never inside one half written (the
+  frames are not fragmented: a ping waits for the end of a large snapshot
+  or change being written). A ping counts from when it went to the socket,
+  not from when it was queued: its pong is due 5 s later, when the next
+  ping is; while a ping waits in the queue no other is due (the stall rule
+  covers a socket that takes nothing). On TCP the socket keeps at most
+  16 KiB not yet sent (`TCP_NOTSENT_LOWAT`): what waits beyond that stays
+  in the connection's queue, where pings and pongs overtake it, not behind
+  what the kernel buffered. So a client with a small receive window that
+  stops reading for a while gets the ping right after the few KiB its
+  socket held, and is not closed when it reads again and answers.
 - **Answering `sub`.** Under the lock batches are committed with (every
   commit takes it inside the engine lock) the replay takes the snapshot, or
   the ring's batches after `since.rev`, at the newest rev R and attaches the
@@ -1472,7 +1484,16 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
 - **One pending tick** per connection, written after its queued batches.
   A tick due (regular or out of turn) while one is pending replaces it with
   a tick of every row the connection subscribes, taken then, `oot` when
-  either was. So a slow client never loses a stop.
+  either was. So a slow client never loses a stop. A tick is pending until
+  the socket has taken it: one queued behind batches but not begun is
+  replaced the same way, and one whose turn has come waits while the socket
+  still holds bytes it has not sent (TCP: not sent yet; a socket pair: not
+  read yet) and is replaced meanwhile, the batches behind it waiting with
+  it (1.8.7-lm.17). Pings and pongs go on; the stall time does not run
+  while only such a tick waits. A client that stops reading thus gets, when
+  it reads again, what its socket held and then the newest tick, not a
+  backlog of every tick taken meanwhile (up to 1.8.7-lm.16 they were queued
+  up to 256 KiB, plus what the kernel buffered).
 - The ticks of all streams due at the same time go in one `tick` message,
   with the rows out of turn when they fall on the same moment (`oot`). A
   connection that got no message for `idle_ms` less one tick (460 ms) gets

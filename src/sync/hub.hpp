@@ -17,6 +17,8 @@
 // its answer (a snapshot or the changes since a rev), a change per batch in rev order, motion ticks at the streams'
 // rates and out of turn, one pending tick per connection, pings, and the close codes. One thread owns every
 // connection's socket (non-blocking) and its send queue; the HTTP server hands a socket over after the upgrade.
+// A connection's queue: pings and pongs first (after a message half written), then hello, answers and changes in
+// order, and one tick at most that is not written yet (a tick due replaces it).
 namespace replay::sync
 {
 // A motion stream: its name, rate, columns and how columns advance between ticks (a JSON object, or empty).
@@ -76,6 +78,9 @@ struct HubOptions
     std::size_t maxQueueBytes = 8u << 20;
     // Messages are queued while a connection has less than this unsent.
     std::size_t highWater = 256u << 10;
+    // A TCP socket holds at most about this many bytes not yet sent (TCP_NOTSENT_LOWAT): the rest waits in the
+    // connection's queue, where pings go ahead of it and a tick is replaced by the next.
+    int notSentLowat = 16 << 10;
 };
 
 // The close codes of the stack's §4.4.5.
@@ -138,7 +143,14 @@ private:
     void pump(Conn& conn);
     void flush(Conn& conn);
     void queue(Conn& conn, std::string frame, bool change = false, std::uint64_t rev = 0);
-    void queueControl(Conn& conn, std::string frame, bool pong = false);
+    void queueTick(Conn& conn, std::string frame, bool oot);
+    // A ping or pong: ahead of every queued message (never inside one half written).
+    enum class Control
+    {
+        Ping,
+        Pong,
+    };
+    void queueControl(Conn& conn, std::string frame, Control kind);
     void dropUnsent(Conn& conn);
     void closeWith(Conn& conn, int code, std::string const& message);
     [[nodiscard]] std::string tickJson(Conn const& conn, Capture const& capture, std::vector<std::pair<int, std::string>> const* only) const;

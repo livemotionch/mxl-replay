@@ -1416,8 +1416,8 @@ struct Client
         auto const frame = ws::frame(ws::Text, text, true);
         REQUIRE(::send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(frame.size()));
     }
-    // Reads what is there within `timeout`; false on EOF.
-    bool read(std::chrono::milliseconds timeout)
+    // Reads what is there within `timeout` (at most `max` bytes); false on EOF.
+    bool read(std::chrono::milliseconds timeout, std::size_t max = 65536)
     {
         pollfd p{fd, POLLIN, 0};
         if (::poll(&p, 1, static_cast<int>(timeout.count())) <= 0)
@@ -1425,7 +1425,7 @@ struct Client
             return true;
         }
         char buf[65536];
-        auto const n = ::recv(fd, buf, sizeof(buf), 0);
+        auto const n = ::recv(fd, buf, std::min(sizeof(buf), max), 0);
         if (n <= 0)
         {
             closed = true;
@@ -1515,6 +1515,31 @@ std::unique_ptr<Client> connect(sync::Hub& hub, int serverBuffer = 0, int client
     hub.attach(fds[0]);
     auto client = std::make_unique<Client>();
     client->fd = fds[1];
+    return client;
+}
+
+// As connect, over TCP on the loopback (the server's send buffer as the kernel sizes it): the client's receive buffer
+// is set before it connects, so its window stays small.
+std::unique_ptr<Client> connectTcp(sync::Hub& hub, int clientBuffer)
+{
+    int const listener = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(::listen(listener, 1) == 0);
+    socklen_t length = sizeof(addr);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &length) == 0);
+    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &clientBuffer, sizeof(clientBuffer));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    int const server = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+    ::close(listener);
+    REQUIRE(server >= 0);
+    hub.attach(server);
+    auto client = std::make_unique<Client>();
+    client->fd = fd;
     return client;
 }
 
@@ -1904,6 +1929,144 @@ TEST_CASE("hub: a socket that takes no byte for the stall time while it has data
         std::this_thread::sleep_for(20ms);
     }
     CHECK(hub.connections() == 0);
+}
+
+TEST_CASE("hub: a client that stops reading gets no backlog of ticks: when it reads again, the newest tick comes after at most what its socket held")
+{
+    // The probe of the 1.8.7-lm.17 fix: a small receive window, full motion, the client reads nothing for a while.
+    // Before, every tick taken meanwhile was queued (up to 256 KiB, and all the kernel would take) and came late.
+    auto const run = [](bool tcp) {
+        HubStore store;
+        FakeSource source(store);
+        {
+            std::lock_guard lock{source.mu};
+            source.rows[0].clear();
+            for (int i = 1; i <= 24; ++i)
+            {
+                source.rows[0].push_back({std::to_string(i), "[" + std::to_string(i) + ",\"" + std::string(120, 'x') + "\"]"});
+            }
+        }
+        TestHub hub(store, source);
+        auto client = tcp ? connectTcp(hub, 4096) : connect(hub, 4096, 4096);
+        client->send(sub(",\"motion\":{\"channels\":{}}"));
+        REQUIRE(client->nextOf("snapshot"));
+        REQUIRE(client->nextOf("tick"));
+        std::this_thread::sleep_for(1500ms); // about 37 ticks of 3 KiB
+        std::uint64_t newest = 0;
+        {
+            std::lock_guard lock{source.mu};
+            newest = source.tai;
+        }
+        int stale = 0;
+        while (true)
+        {
+            auto const tick = client->nextOf("tick", 1000ms);
+            REQUIRE(tick);
+            if (jsonUnsigned(*tick->get("tai_ns")).value_or(0) >= newest)
+            {
+                break;
+            }
+            ++stale;
+        }
+        auto const what = std::string(tcp ? "tcp" : "socket pair") + ": " + std::to_string(stale) + " stale ticks";
+        MESSAGE(what);
+        // What the client's own receive buffer held when it stopped and the one pending: never the 37 taken meanwhile.
+        CHECK(stale <= 4);
+        CHECK_FALSE(client->closed);
+    };
+    SUBCASE("socket pair") { run(false); }
+    SUBCASE("tcp") { run(true); }
+}
+
+TEST_CASE("hub: a client that reads nothing while only ticks wait (held for its socket) still goes within two ping intervals (4003)")
+{
+    auto const run = [](bool tcp) {
+        HubStore store;
+        FakeSource source(store);
+        {
+            std::lock_guard lock{source.mu};
+            source.rows[0].clear();
+            for (int i = 1; i <= 24; ++i)
+            {
+                source.rows[0].push_back({std::to_string(i), "[" + std::to_string(i) + ",\"" + std::string(120, 'x') + "\"]"});
+            }
+        }
+        sync::HubOptions options;
+        options.ping = 300ms;
+        options.stall = 300ms;
+        TestHub hub(store, source, options);
+        auto client = tcp ? connectTcp(hub, 4096) : connect(hub, 4096, 4096);
+        client->answerPings = false;
+        client->send(sub(",\"motion\":{\"channels\":{}}"));
+        REQUIRE(client->nextOf("snapshot"));
+        auto const began = std::chrono::steady_clock::now();
+        while (hub.connections() == 1 && std::chrono::steady_clock::now() - began < 3s)
+        {
+            std::this_thread::sleep_for(10ms);
+        }
+        CHECK(hub.connections() == 0);
+        CHECK(std::chrono::steady_clock::now() - began < 1000ms);
+    };
+    SUBCASE("socket pair") { run(false); }
+    SUBCASE("tcp") { run(true); }
+}
+
+TEST_CASE("hub: a ping waits behind a message half written without counting against the client, then goes before the queued changes; its pong is due a ping interval after it went out")
+{
+    HubStore store;
+    FakeSource source(store);
+    sync::HubOptions options;
+    options.ping = 300ms;
+    TestHub hub(store, source, options);
+    auto client = connect(hub, 4096, 4096);
+    client->send(sub());
+    REQUIRE(client->nextOf("snapshot"));
+    // One change of 1.5 MB, five behind it. The client reads 4 KiB every 5 ms (under 0.8 MB/s): the big one takes about
+    // 2 s, so pings fall due while it is half written. It answers every ping as soon as it reads it.
+    commitClip(store, 1, std::string(1500000, 'b'));
+    for (int i = 0; i < 5; ++i)
+    {
+        commitClip(store, 1, std::string(20000, 'c' + static_cast<char>(i)));
+    }
+    std::vector<std::string> order; // "change" or "ping", as they came
+    int changes = 0;
+    int pings = 0;
+    auto const until = std::chrono::steady_clock::now() + 8s;
+    while (!client->closed && std::chrono::steady_clock::now() < until && (changes < 6 || pings < 3))
+    {
+        client->read(20ms, 4096);
+        std::this_thread::sleep_for(5ms);
+        for (auto const& m : client->inbox)
+        {
+            if (m.opcode == ws::Ping)
+            {
+                order.emplace_back("ping");
+                ++pings;
+            }
+            else if (m.opcode == ws::Text)
+            {
+                auto const type = parsed(m.payload).get("t")->text;
+                if (type == "change")
+                {
+                    order.emplace_back("change");
+                    ++changes;
+                }
+                else if (type == "error")
+                {
+                    MESSAGE(m.payload);
+                }
+            }
+        }
+        client->inbox.clear();
+    }
+    CHECK(client->closeCode == 0);
+    CHECK_FALSE(client->closed);
+    CHECK(changes == 6);
+    CHECK(pings >= 3);
+    // The first ping right after the big change, ahead of the five queued behind it.
+    REQUIRE(order.size() >= 2);
+    CHECK(order[0] == "change");
+    CHECK(order[1] == "ping");
 }
 
 TEST_CASE("hub: close codes 4000 (bad message, no sub in time), 4001 (proto), 4005 (too many), 4006 (new epoch)")

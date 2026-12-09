@@ -2,7 +2,8 @@
 """Drives tests/integration/sync.sh: <api base>. Instance sync over a real WebSocket (SPECIFICATION.md §14.3):
 426 to a plain GET, hello, sub and its snapshot, ticks at 25/s, a write's change before the ticks that carry its rev,
 an out-of-turn tick after a transport command, a resume with since, entry and tag ids, the plain read, pings, the
-connection cap (4005) and a message it cannot use (4000)."""
+connection cap (4005), a message it cannot use (4000), and a client with a small receive window that stops reading
+for longer than a ping interval (no 4003, no backlog of ticks)."""
 
 import base64
 import json
@@ -34,8 +35,15 @@ def request(path, method="GET", body=None):
 class Socket:
     """A WebSocket client: masked text frames out, pings answered, messages as JSON."""
 
-    def __init__(self, answer_pings=True):
-        self.sock = socket.create_connection((HOST, PORT), timeout=5)
+    def __init__(self, answer_pings=True, rcvbuf=None):
+        if rcvbuf is None:
+            self.sock = socket.create_connection((HOST, PORT), timeout=5)
+        else:
+            # Set before it connects, so the window it offers stays small.
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+            self.sock.settimeout(5)
+            self.sock.connect((HOST, PORT))
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall(
             (
@@ -265,4 +273,37 @@ while ws.pings == 0 and time.monotonic() - began < 7:
 check(ws.pings >= 1, "no ping within 7 s")
 check(ws.next_of("tick", 1.0)["t"] == "tick", "ticks stopped after the ping")
 ws.close()
+
+# 11. A client with a 4 KiB receive window and every stream that reads nothing for 5.5 s (past a ping), then reads:
+# not closed (its pong is due a ping interval after the ping went out, and the ping goes ahead of what is queued), and
+# no backlog of the ticks taken meanwhile (one pending tick; the socket keeps little unsent). Before 1.8.7-lm.17 it
+# got every tick of those 5.5 s (about 140) first, and a ping behind them could close it with 4003.
+slow = Socket(rcvbuf=4096)
+hello = slow.next_of("hello")
+slow.send({"t": "sub", "proto": 1, "motion": {name: {} for name in hello["motion"]}, "agent": "sync_driver slow"})
+slow.next_of("snapshot")
+offset = None
+began = time.monotonic()
+while time.monotonic() - began < 1.0:
+    tick = slow.next_of("tick")
+    seen = tick["tai_ns"] - time.time_ns()
+    offset = seen if offset is None else max(offset, seen)
+time.sleep(5.5)
+resumed = time.time_ns() + offset
+stale = fresh = 0
+pings = slow.pings
+began = time.monotonic()
+while time.monotonic() - began < 8.0:
+    message = slow.next(2.0)
+    check(message is not None, f"the slow client was closed ({slow.close_code}) after {stale} stale and {fresh} fresh ticks")
+    if message["t"] == "tick":
+        if message["tai_ns"] < resumed - 500_000_000:
+            stale += 1
+        else:
+            fresh += 1
+check(slow.pings > pings, "no ping while the slow client read again")
+check(stale <= 40, f"{stale} ticks older than the pause came first (one pending tick per connection)")
+check(fresh >= 150, f"{fresh} fresh ticks in 8 s")
+print(f"slow client: {stale} stale ticks after 5.5 s without reading, {fresh} fresh")
+slow.close()
 print("sync driver ok")
