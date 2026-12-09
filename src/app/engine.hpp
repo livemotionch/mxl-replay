@@ -281,7 +281,7 @@ public:
     // A new clip with the clip's fields (not its group), named `name` or "<name> (copy)", protecting the same range.
     // Empty when the id is unknown.
     std::string copyClip(std::string const& id, std::string const& name = {});
-    // The shared tag list (docs/concepts/clip-tags.md), kept in the catalog: every tag has an id (1.8.7-lm.15,
+    // The shared tag list (docs/concepts/clip-tags.md), kept in the catalog: every tag has an id (1.8.7-lm.16,
     // SPECIFICATION.md §14.1) and every tag a clip has is on it. A clip's `tags` are tag ids.
     struct Tag
     {
@@ -606,7 +606,7 @@ private:
     void storeTags(std::vector<Tag> const& tags);
     // A new tag id past every one of `tags` and every one used before.
     std::string newTagId(std::vector<Tag> const& tags);
-    // The first start of 1.8.7-lm.15: names become tags (SPECIFICATION.md §14.1).
+    // The first start of 1.8.7-lm.16: names become tags (SPECIFICATION.md §14.1).
     void migrateTags();
     // Sync (lock held): the collections now, the ones whose catalog part changed since the last commit (all: every one).
     // The changes since the last commit (incremental), and every collection read now (a reset, the fresh read).

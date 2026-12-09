@@ -723,7 +723,7 @@ struct HttpServer::Impl
                     }
                     else
                     {
-                        // No one takes the socket (the server keeps no WebSocket of its own since 1.8.7-lm.15).
+                        // No one takes the socket (the server keeps no WebSocket of its own since 1.8.7-lm.16).
                         drop.push_back(job.fd);
                     }
                     continue;

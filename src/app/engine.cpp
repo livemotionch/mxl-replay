@@ -3469,7 +3469,7 @@ std::string Engine::copyClip(std::string const& id, std::string const& name)
 
 namespace
 {
-// Before 1.8.7-lm.15: the list as an array of names, the colours by lower-case name.
+// Before 1.8.7-lm.16: the list as an array of names, the colours by lower-case name.
 constexpr char const* kTagListKey = "tag_list";
 constexpr char const* kTagColoursKey = "tag_colours";
 
@@ -3507,7 +3507,7 @@ std::string tagListJson(std::vector<std::string> const& tags)
     return out + "]";
 }
 
-// The tag list with ids (1.8.7-lm.15, SPECIFICATION.md §14.1): [{"id","name","colour"}] in list order.
+// The tag list with ids (1.8.7-lm.16, SPECIFICATION.md §14.1): [{"id","name","colour"}] in list order.
 constexpr char const* kTagsKey = "tags";
 
 std::string tagsJson(std::vector<Engine::Tag> const& tags)
@@ -3620,7 +3620,7 @@ void Engine::migrateTags()
     {
         return;
     }
-    // The first start of 1.8.7-lm.15 (SPECIFICATION.md §14.1): the list's tags get ids in list order; a clip's tag not
+    // The first start of 1.8.7-lm.16 (SPECIFICATION.md §14.1): the list's tags get ids in list order; a clip's tag not
     // on the list (without case) joins it at the end, in the order the clips are stored; each clip's names become
     // ids (a name twice on a clip: once); the colours kept by lower-case name go to their tags. One transaction: a
     // crash or a failed write leaves the names (the next start migrates them), never ids without their list. A

@@ -132,7 +132,7 @@ TEST_CASE("preview mode: jpeg by default, webrtc with the own or a shared MediaM
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "rtsp://user:pw@mediamtx:8554"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PUBLISH_URL", "rtsp://mediamtx:8554/path"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"PREVIEW_PATH_PREFIX", "a/../b"}}), ConfigError);
-    CHECK_NOTHROW(configOf({{"WIDGET_FRAME_ANCESTORS", "'self'; script-src *"}})); // retired (1.8.7-lm.15): ignored
+    CHECK_NOTHROW(configOf({{"WIDGET_FRAME_ANCESTORS", "'self'; script-src *"}})); // retired (1.8.7-lm.16): ignored
     // The own MediaMTX's ports may not take the web or NMOS ports; a shared one binds nothing here.
     CHECK_THROWS_AS(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"MEDIAMTX_WHEP_PORT", "8150"}}), ConfigError);
     CHECK_THROWS_AS(configOf({{"REPLAY_PREVIEW_MODE", "webrtc"}, {"MEDIAMTX_HLS_PORT", "3303"}}), ConfigError);

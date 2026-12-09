@@ -96,7 +96,7 @@ void Catalog::open(std::string const& path)
         exec(db_, "UPDATE clips SET motion='', audio='' WHERE id NOT LIKE 'render-clip-%' AND COALESCE(tags,'') NOT LIKE 'rendered,%';"
                   "PRAGMA user_version=1;");
     }
-    // Entry ids (1.8.7-lm.15, SPECIFICATION.md §14.1): the entry counter continues past every id stored, and every
+    // Entry ids (1.8.7-lm.16, SPECIFICATION.md §14.1): the entry counter continues past every id stored, and every
     // stored entry without one gets one, playlist by playlist in the order the playlists were made, each in its order.
     std::uint64_t highest = 0;
     std::vector<sqlite3_int64> missing;

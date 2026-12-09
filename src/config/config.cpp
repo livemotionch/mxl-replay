@@ -597,7 +597,7 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     std::map<std::string, std::string> const& state)
 {
     auto const known = configKeys();
-    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.15): ignored where they are still set.
+    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16): ignored where they are still set.
     static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK"};
     auto const isRetired = [](std::string const& key) { return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; }); };
     auto rejectUnknown = [&](std::map<std::string, std::string> const& source, char const* origin) {

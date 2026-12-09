@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instance sync (SPECIFICATION.md §14.3, 1.8.7-lm.15) against the running binary: tests/integration/sync_driver.py
+# Instance sync (SPECIFICATION.md §14.3, 1.8.7-lm.16) against the running binary: tests/integration/sync_driver.py
 # speaks the WebSocket at /api/v2/sync (hello, sub, snapshot, changes, ticks, out of turn, resume, ids, 4000, 4005,
 # pings) and reads GET /api/v2/state.
 set -euo pipefail

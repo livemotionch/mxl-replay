@@ -542,7 +542,7 @@ The flow step (1–5) is a module behind one interface:
 
 ## 8. User interface
 
-> **Since 1.8.7-lm.15 (§14):** the replay serves no UI. §8.1–8.4, §8.2a and §8.9 stay as the operator behaviour that
+> **Since 1.8.7-lm.16 (§14):** the replay serves no UI. §8.1–8.4, §8.2a and §8.9 stay as the operator behaviour that
 > the Livemotion stack's replay UI service builds (REP-4); the pages, routes and keys they name were the fork's own UI
 > (`web/`, `operator-ui/`), removed with `/api/v1` (§14.11). §8.5 and §8.7 describe what was removed; §8.6 and §8.8
 > stay, with their paths under `/api/v2` (§14.10).
@@ -589,9 +589,9 @@ The flow step (1–5) is a module behind one interface:
 - Clip inspector: edit IN/OUT frame-accurately, speed, modes, end action, name,
   colour, tags.
 
-### 8.2a Operator screen (`/operator` until 1.8.7-lm.15; now the stack's replay UI service)
+### 8.2a Operator screen (`/operator` until 1.8.7-lm.16; now the stack's replay UI service)
 
-Up to 1.8.7-lm.14. From 1.8.7-lm.15 the page is removed (§14.11); the
+Up to 1.8.7-lm.14. From 1.8.7-lm.16 the page is removed (§14.11); the
 behaviour below stays the operator's, built by the Livemotion stack's
 replay UI service.
 
@@ -741,9 +741,9 @@ tally; config import/export as one JSON document) — like the siblings.
   (Mackie Control) via Web MIDI: fader for speed, wheel for jog and shuttle. Out of scope: dedicated
   LSM remote panels.
 
-### 8.5 API (removed in 1.8.7-lm.15: §14.8 and §14.10)
+### 8.5 API (removed in 1.8.7-lm.16: §14.8 and §14.10)
 
-Up to 1.8.7-lm.14. From 1.8.7-lm.15 `/api/v1` and its events WebSocket are
+Up to 1.8.7-lm.14. From 1.8.7-lm.16 `/api/v1` and its events WebSocket are
 removed: clients use instance sync and the v2 commands of §14.
 
 REST under `/api/v1/…` (cameras, channels: transport/position/speed/angle, clips,
@@ -887,9 +887,9 @@ here as before.
   `GET /api/v1/preview/map` lists them in `multiview` (`operator`, `path`, `whep`, `hls`,
   `width`, `height`, `fps`; empty in JPEG mode).
 
-### 8.7 Widgets (1.4.0, operator screens; removed in 1.8.7-lm.15 with the web UI, §14.11)
+### 8.7 Widgets (1.4.0, operator screens; removed in 1.8.7-lm.16 with the web UI, §14.11)
 
-Up to 1.8.7-lm.14; removed in 1.8.7-lm.15 (§14.11).
+Up to 1.8.7-lm.14; removed in 1.8.7-lm.16 (§14.11).
 
 The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 
@@ -1342,9 +1342,9 @@ on every controlled channel, EVS Multi-PGM), a per-operator keymap kept on the s
 audio, a per-camera time offset in the synced pick, and a separate review playhead that browses
 every angle without moving a channel (EVS MultiReview).
 
-## 14. Sync and API v2 (1.8.7-lm.15)
+## 14. Sync and API v2 (1.8.7-lm.16)
 
-From 1.8.7-lm.15 the replay is operated only through the Livemotion stack.
+From 1.8.7-lm.16 the replay is operated only through the Livemotion stack.
 Its clients (the stack's replay UI service: the operator screen, its
 widgets and the control surfaces; the stack's OSD hub and Tally page)
 follow it with **instance sync** and write with the **v2 commands** below.
@@ -1370,12 +1370,12 @@ No compatibility with `/api/v1` is kept: a client of the old API gets 404.
   `entry_id` in paths and bodies). It is unique in the replay, never used
   again, kept by moves and edits; a new entry gets a new one. Stored with
   the entry; the counter is kept in the catalog, so an id is never used
-  again, also not after a restart. At the first start of 1.8.7-lm.15 every
+  again, also not after a restart. At the first start of 1.8.7-lm.16 every
   stored entry gets one, playlist by playlist in the order the playlists
   were made, each playlist's entries in their order.
 - **Tags.** Every tag of the shared tag list has an `id`, `tag-<n>`, never
   used again. A clip's tags are tag ids, so every tag a clip has is on the
-  list. At the first start of 1.8.7-lm.15: the list's tags (the stored list,
+  list. At the first start of 1.8.7-lm.16: the list's tags (the stored list,
   or the default list when none was stored) get ids in list order; every tag a clip has that is not on the list (compared without
   case) is added at the end in the order the clips are stored; each clip's
   comma list becomes ids (a name twice on a clip: once); each colour kept by

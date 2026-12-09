@@ -187,7 +187,7 @@ Per-camera keys are `CAM1_LABEL`, `CAM1_COLOUR` (alias `CAM1_COLOR`), `CAM1_RECO
 
 ## Operation
 
-Since 1.8.7-lm.15 the replay has no UI of its own and no `/api/v1`: it is operated through the Livemotion stack
+Since 1.8.7-lm.16 the replay has no UI of its own and no `/api/v1`: it is operated through the Livemotion stack
 (its replay UI service: the operator screen, its widgets and the control surfaces; the OSD hub and the Tally page). The
 operator behaviour those build is SPECIFICATION.md §8.1–8.4, §8.2a and §8.9: the shotbox, the LSM controls, playlists,
 the idle playlist, the multiview, the keys and controllers. Clients follow the replay with **instance sync** and write

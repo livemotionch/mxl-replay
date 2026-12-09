@@ -11,7 +11,7 @@
 #include <sstream>
 
 // The HTTP API (SPECIFICATION.md §14.10): health, metrics, the sync socket, the state read; every command and the
-// reads that stay under /api/v2 (ops/api_v2.cpp). /api/v1, its events WebSocket and the web UIs went in 1.8.7-lm.15.
+// reads that stay under /api/v2 (ops/api_v2.cpp). /api/v1, its events WebSocket and the web UIs went in 1.8.7-lm.16.
 namespace replay
 {
 namespace

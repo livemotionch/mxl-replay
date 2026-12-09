@@ -1,6 +1,6 @@
 # Render and export workers (plan)
 
-> Written before 1.8.7-lm.15: the `/api/v1` paths, the events WebSocket and the built-in web UI described here were removed then (SPECIFICATION.md §14.11). The replay is operated through the Livemotion stack with instance sync and the commands of `/api/v2` (§14.8, §14.9).
+> Written before 1.8.7-lm.16: the `/api/v1` paths, the events WebSocket and the built-in web UI described here were removed then (SPECIFICATION.md §14.11). The replay is operated through the Livemotion stack with instance sync and the commands of `/api/v2` (§14.8, §14.9).
 
 Status: agreed design (decisions in §11). Phases 0–2 are built in mxl-replay: phase 0 (IMPLEMENTATION_PLAN.md deviation 66; §9.3 measured in docs/benchmarks); phase 1, remote RIFE renders, on the worker (`mxl-replay-worker`, `src/worker/`, deviation 67; the wire protocol as implemented is in `docs/worker-protocol.md`) and on the replay (`WorkerClient`, `REPLAY_WORKERS`, `GET /api/v1/workers`; deviation 68); phase 2, remote exports, on the worker (deviation 69) and on the replay (`runRemoteExport`, the download with Range and SHA-256 into the archive, `worker` in the sidecar; deviation 70). The stack and UI (phase 3, `lm-mxl-stack` and `ui-services/replay`) are pending, as is phase 4. Branch `t3/remote-render-export-workers`, on top of `t3/slowmo-nvof-rife`; `t3/slowmo-nvof-rife`'s faster RIFE helper (`--serve` pipeline, TensorRT) is merged in, and the replay and the worker both keep it running (deviation 72).
 
