@@ -17,6 +17,7 @@ NMOS.
 | `WORKER_TOKENS` | (required) | `name:token,…`, one bearer token per replay. The name appears in logs; the token never does. |
 | `WORKER_SCRATCH_DIR` | `/data/worker` | Sources, results, upload bodies. **Wiped at start.** Must be absolute and not `/`. |
 | `WORKER_MAX_RENDERS` | 1 | Renders at once (1–16) |
+| `WORKER_RENDER_MAX_FPS` | 0 | A RIFE render's in-betweens a second (0: no cap; up to 1000, decimals allowed). The helper is held between pictures (`pause`/`resume`) as the replay paces its own renders, so a worker on a GPU it shares with live work (an I/O server's mixer, multiviewer, encoders) leaves the rest to them. Time held: `mxl_replay_worker_render_held_seconds_total`. |
 | `WORKER_MAX_EXPORTS` | 1 | Exports at once (0–16). 0 offers no export format. |
 | `WORKER_LEASE_S` | 60 | A job with no request for this long (and no open results stream or source upload being stored) is cancelled and its scratch deleted (5–86400) |
 | `WORKER_KEEP_FILES_H` | 24 | A finished export's file is kept this long after the job ended, whatever its lease (1–720) |

@@ -55,6 +55,7 @@ add_library(replay-media STATIC
     src/ops/workerclient.cpp
     src/worker/protocol.cpp
     src/app/rife_worker.cpp
+    src/app/jobpolicy.cpp
 )
 target_include_directories(replay-media PUBLIC src third_party)
 target_link_libraries(replay-media PUBLIC Threads::Threads PkgConfig::JPEG ${CMAKE_DL_LIBS})
@@ -107,7 +108,6 @@ add_library(replay-core STATIC
     src/ops/publisher.cpp
     src/ops/child.cpp
     src/app/engine.cpp
-    src/app/jobpolicy.cpp
     src/app/workers.cpp
     src/app/remoterender.cpp
     src/app/remoteexport.cpp

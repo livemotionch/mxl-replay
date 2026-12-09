@@ -46,6 +46,9 @@ struct WorkerConfig
     // "blend": no helper, a CPU blend of A and B at the phase stands in for RIFE (tests, CI).
     std::string fakeEngine;
     int fakeDelayMs = 0;
+    // WORKER_RENDER_MAX_FPS: a RIFE render's in-betweens a second (0: no cap). The helper is held between pictures,
+    // so a worker on a GPU it shares (an I/O server's) leaves the rest of the GPU to the live work.
+    double renderMaxFps = 0;
     // A results stream ends after this long without a new picture; the client asks again.
     std::int64_t resultsIdleMs = 30000;
     // Tests: called on the runner thread as a job starts, inside the job's exception guard (it may throw).

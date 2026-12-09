@@ -1,5 +1,6 @@
 #include "worker/worker.hpp"
 
+#include "app/jobpolicy.hpp"
 #include "config/config.hpp"
 #include "media/picture.hpp"
 #include "media/v210.hpp"
@@ -21,6 +22,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
+#include <cstdlib>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -175,6 +178,26 @@ int envInt(std::function<char const*(char const*)> const& getenv, char const* na
     if (parsed < min || parsed > max)
     {
         throw StartupError(78, std::string(name) + " must be " + std::to_string(min) + "–" + std::to_string(max));
+    }
+    return parsed;
+}
+
+double envDouble(std::function<char const*(char const*)> const& getenv, char const* name, double fallback, double min, double max)
+{
+    char const* value = getenv(name);
+    if (value == nullptr || *value == '\0')
+    {
+        return fallback;
+    }
+    std::string const text(value);
+    char* end = nullptr;
+    errno = 0;
+    double const parsed = std::strtod(text.c_str(), &end);
+    if (errno != 0 || end == text.c_str() || *end != '\0' || !(parsed >= min && parsed <= max))
+    {
+        std::ostringstream range;
+        range << name << " must be a number " << min << "–" << max;
+        throw StartupError(78, range.str());
     }
     return parsed;
 }
@@ -350,6 +373,7 @@ WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& 
         throw StartupError(78, "WORKER_FAKE_ENGINE must be empty or blend");
     }
     config.fakeDelayMs = envInt(getenv, "WORKER_FAKE_DELAY_MS", 0, 0, 60000);
+    config.renderMaxFps = envDouble(getenv, "WORKER_RENDER_MAX_FPS", 0, 0, 1000);
     return config;
 }
 
@@ -1659,6 +1683,29 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::size_t slot, std::str
     RifeWorker::Control control;
     control.cancelled = &job->cancelRequested;
     control.quality = job->request.render.quality;
+    // WORKER_RENDER_MAX_FPS: each picture written takes its slot of the pace and the helper is held ("pause")
+    // until the last one's slot, as the replay paces its own renders (REPLAY_RENDER_MAX_FPS). The pictures already
+    // on their way when it is held still finish (a few at most).
+    using Clock = std::chrono::steady_clock;
+    JobPacer pacer(config_.renderMaxFps);
+    Clock::time_point resumeAt{};
+    Clock::time_point lastTick = Clock::now();
+    int written = 0;
+    auto const seconds = [](Clock::time_point t) { return std::chrono::duration<double>(t.time_since_epoch()).count(); };
+    if (config_.renderMaxFps > 0)
+    {
+        control.tick = [&] {
+            auto const now = Clock::now();
+            if (helper.paused())
+            {
+                metrics_.inc("worker_render_held_seconds_total", {}, std::chrono::duration<double>(now - lastTick).count());
+            }
+            lastTick = now;
+            helper.pause(!job->cancelRequested.load() && now < resumeAt);
+        };
+        // Fine enough to pace a few dozen pictures a second.
+        control.tickMs = 10;
+    }
     // "progress <done> <total>": in-between `done` is written, the stream sends it.
     auto const result = helper.render(
         manifestPath,
@@ -1673,6 +1720,14 @@ bool Worker::runRife(std::shared_ptr<Job> const& job, std::size_t slot, std::str
             }
             metrics_.inc("worker_pictures_total", {{"engine", "rife"}});
             cv_.notify_all();
+            if (config_.renderMaxFps > 0)
+            {
+                auto const at = Clock::now();
+                for (; written < done; ++written)
+                {
+                    resumeAt = at + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(pacer.next(seconds(at))));
+                }
+            }
         },
         control);
     bool cancelled = false;

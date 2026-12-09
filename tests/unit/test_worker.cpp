@@ -605,6 +605,14 @@ TEST_CASE("worker config: tokens and environment")
     CHECK(exitCode("WORKER_LEASE_S", "30") == 0);
     CHECK(exitCode("WORKER_KEEP_FILES_H", "0") == 78);
     CHECK(exitCode("WORKER_MAX_EXPORTS", "0") == 0);
+    CHECK(exitCode("WORKER_RENDER_MAX_FPS", "fast") == 78);
+    CHECK(exitCode("WORKER_RENDER_MAX_FPS", "-1") == 78);
+    CHECK(exitCode("WORKER_RENDER_MAX_FPS", "12x") == 78);
+    CHECK(exitCode("WORKER_RENDER_MAX_FPS", "1001") == 78);
+    CHECK(exitCode("WORKER_RENDER_MAX_FPS", "0") == 0);
+    CHECK(workerConfigFromEnv(get).renderMaxFps == 0);
+    env["WORKER_RENDER_MAX_FPS"] = "12.5";
+    CHECK(workerConfigFromEnv(get).renderMaxFps == 12.5);
     env["WORKER_KEEP_FILES_H"] = "2";
     CHECK(workerConfigFromEnv(get).keepFilesMs == 2ll * 3600 * 1000);
 }
