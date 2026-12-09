@@ -1158,7 +1158,7 @@ void MxlBridge::readInput(int camera, int phase)
                     engine_.ingestAudio(camera, tai, std::move(pcm), cfg.audioChannels);
                 }
                 timed([&] {
-                    engine_.ingestV210(camera, phase, tai, payload, info.grainSize, !input.pins);
+                    engine_.ingestV210(camera, phase, tai, payload, info.grainSize, false);
                     return true;
                 });
                 countGpu(GpuFlowsStatus::Source::Host, "host");
@@ -1256,6 +1256,8 @@ void MxlBridge::readInput(int camera, int phase)
                 if (input.wait.lateIsDrop(mxlGetTime(), input.historyNs))
                 {
                     engine_.countDropped(camera, 1);
+                    // Logged per run of them, as the GPU path's gaps.
+                    logGaps(input.gaps.add(input.next, 1, "history"));
                 }
                 continue;
             }
@@ -1297,7 +1299,7 @@ void MxlBridge::readInput(int camera, int phase)
                 else
                 {
                     timed([&] {
-                        engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), payload, info.grainSize, !input.pins);
+                        engine_.ingestV210(camera, phase, mxlIndexToTimestamp(&rate, input.next), payload, info.grainSize, false);
                         return true;
                     });
                 }
@@ -1314,6 +1316,11 @@ void MxlBridge::readInput(int camera, int phase)
         }
         return read;
     };
+    // The thread's GPU state before the first grain (IMPLEMENTATION_PLAN.md 83).
+    if (engine_.recordsOnGpu() && cameraCfg.record)
+    {
+        gpuWarmRecorder(cfg.format.width, cfg.format.height, cfg.jpegQuality);
+    }
     while (run_.load())
     {
         if (!step())

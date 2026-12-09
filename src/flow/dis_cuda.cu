@@ -2394,6 +2394,30 @@ bool gpuUnpackV210Device(std::uint64_t device, int width, int height, int rowByt
     return true;
 }
 
+void gpuWarmRecorder(int width, int height, int quality)
+{
+    if (width < 2 || height < 2 || !prepareNv(GpuPriority::Record))
+    {
+        return;
+    }
+    auto& state = nv();
+    if (!ensureSlot(state.slots[0], width, height))
+    {
+        return;
+    }
+    // The host path's upload buffer, and nvJPEG's buffers at the picture's size (allocated by its first encode).
+    state.packed.ensure(static_cast<std::size_t>(v210RowBytes(width)) * static_cast<std::size_t>(height), false);
+    auto const& p = state.slots[0];
+    cudaMemsetAsync(p.y, 64, static_cast<std::size_t>(p.pitchY) * static_cast<std::size_t>(height), state.stream);
+    cudaMemsetAsync(p.cb, 128, static_cast<std::size_t>(p.pitchC) * static_cast<std::size_t>(height), state.stream);
+    cudaMemsetAsync(p.cr, 128, static_cast<std::size_t>(p.pitchC) * static_cast<std::size_t>(height), state.stream);
+    std::vector<std::uint8_t> jpeg;
+    encodePlanes(state.slots[0], quality, jpeg);
+    cudaStreamSynchronize(state.stream);
+    cudaGetLastError();
+    state.last = nullptr;
+}
+
 std::vector<std::uint8_t> gpuDownloadLast()
 {
     auto& state = nv();

@@ -144,6 +144,10 @@ bool gpuUnpackV210Device(std::uint64_t, int, int, int)
     return false;
 }
 
+void gpuWarmRecorder(int, int, int)
+{
+}
+
 std::vector<std::uint8_t> gpuDownloadLast()
 {
     return {};

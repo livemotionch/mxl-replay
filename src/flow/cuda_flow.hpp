@@ -143,6 +143,10 @@ int gpuWriteDeviceGrain(std::uint64_t device, std::uint8_t const* host, std::siz
 // still held the grain, and only then encodes the picture (gpuEncodeLast): an overwritten slot costs no encode.
 // False on failure.
 bool gpuUnpackV210Device(std::uint64_t device, int width, int height, int rowBytes);
+// A recorder thread's GPU state made before it reads its first grain (its stream at Record priority, nvJPEG and its
+// buffers at the picture's size, the upload buffer): the first encode otherwise took hundreds of milliseconds, and the
+// input started that far behind (grains lost at every start).
+void gpuWarmRecorder(int width, int height, int quality);
 // The picture the calling thread last unpacked, decoded or rendered, packed and downloaded as v210 (empty without one):
 // a preview tile sampled on the CPU for a grain recorded from a GPU copy.
 [[nodiscard]] std::vector<std::uint8_t> gpuDownloadLast();

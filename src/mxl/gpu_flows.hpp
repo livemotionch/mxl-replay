@@ -168,7 +168,8 @@ public:
         std::string reason;
     };
     // Grains [first, first + count) not recorded for `reason` ("ring": gone from the copy and from RAM, "invalid":
-    // the host grain marked invalid and no copy of it). A run of another reason, or not contiguous, is handed back.
+    // the host grain marked invalid and no copy of it, "missing": in neither, "history": gone from RAM on the host
+    // path). A run of another reason, or not contiguous, is handed back.
     std::optional<Run> add(std::uint64_t first, std::uint64_t count, std::string const& reason)
     {
         std::optional<Run> done;

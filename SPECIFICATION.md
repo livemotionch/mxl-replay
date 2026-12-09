@@ -1221,12 +1221,25 @@ MXL flow may have a GPU copy next to its host flow. Each channel is the native w
 copy on the replay's GPU: every output grain is written into its slot (from the packed picture on the device, or
 uploaded when it was made on the host; interlaced: each field uploaded) and published after the copy completed,
 while a reader holds the copy's demand; the host grain is written as before, always. A recorded progressive
-camera with one phase, coded with nvJPEG, holds the demand of its input's GPU copy on this GPU and encodes each
-grain from the slot (wait up to 2 ms, encode, check that the slot still holds the grain, else encode the host
-grain: no gap when the copy is missing, late or overwritten). Interlaced, HFR, VMX and CPU recording, inputs not
-recorded and inputs in a fabrics mirror stay on the host grain. Without a GPU, without libmxl-gpu, with
-`REPLAY_GPU=rife` or `off` nothing changes. The status has `gpu_flows` (state, per output and per input their
-state and counters); logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`.
+camera with one phase, coded with nvJPEG, holds the demand of its input's GPU copy on this GPU with a ring of
+300 ms (`{"slots": N}`, mxl-gpu 0.2: 15 at 50p, at least 8) and records each grain from its slot: copied out
+(unpacked) on the recorder's stream, the slot checked, then encoded (1.8.7-lm.17; IMPLEMENTATION_PLAN.md deviation
+83). It waits for the copy (up to 2 ms) only for the newest grain due; behind, it takes what the ring holds. A grain
+the copy cannot serve is recorded from the host grain when RAM holds it valid (the recorder then asks the writer for
+host grains, `mxlGpuReaderWantHost`, until about a second of grains came from the copy again); in neither it is a gap
+(counted as dropped, logged `recording_gap` per run with its grain range), never waited for. A GPU-only source
+(host grains on demand, otherwise committed invalid) is recorded from its copy alone. Interlaced, HFR, VMX and CPU
+recording, inputs not recorded and inputs in a fabrics mirror stay on the host grain. Without a GPU, without
+libmxl-gpu, with `REPLAY_GPU=rife` or `off` nothing changes. `GET /api/v2/gpu-flows` has the state, per output and
+per input their state and counters, and the recording budget (below); instance sync has the states as
+`config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `recording_gap`,
+`recording_caught_up`.
+
+Recording budget (1.8.7-lm.17): with cameras recorded on the GPU the replay measures at start what its GPU
+sustains (a synthetic 1080p grain's unpack and nvJPEG encode, alone and on as many threads as recorded inputs, up to
+8) against what the recorded cameras need (`config.record_capacity` and `GET /api/v2/gpu-flows`: `state` `ok` up to
+70 % of it, `tight` up to it, `over` above, `ms_per_grain`, `grains_per_s`, `threads`, `cameras` at the house rate,
+`needed_grains_per_s`, `fps`). Over it, the replay warns (`record_capacity`) and starts.
 
 Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
@@ -1258,8 +1271,9 @@ channel `tally_plays_total{channel,path}` and the histogram `tally_latency_secon
 `worker_jobs_total{worker,kind,result}` (kind `render` or `export`; `done`, `failed`, `cancelled`, `unavailable`: the retries ran out),
 `worker_bytes_total{worker,direction}` (`up`, `down`) and `worker_fallbacks_total{kind}` (a job that went to
 another worker or ran here because its worker could not take it); GPU flows `gpu_flow_record_grains_total{camera,source}`
-(`gpu`, `host`, `fallback`) and `gpu_flow_output_grains_total{channel,result}` (`device`, `upload`, `skipped`,
-`failed`). Grafana dashboard in `deploy/grafana/`.
+(`gpu`, `host`, `gap`), `gpu_flow_record_waits_total{camera}` and `gpu_flow_output_grains_total{channel,result}`
+(`device`, `upload`, `skipped`, `failed`); recording on the GPU `record_busy_ratio{camera,phase}`,
+`record_capacity_grains_per_second`, `record_needed_grains_per_second`, `record_encode_ms_per_grain`. Grafana dashboard in `deploy/grafana/`.
 
 Deployment:
 - Pod network; MXL root `hostPath`; **node-pinned** with local NVMe `hostPath` for
@@ -1535,6 +1549,8 @@ the field of `GET /api/v1/status` or the list it comes from.
 | `audio_channels` | int | per camera and channel | same |
 | `local_jobs` | str | `fallback` or `never` | same |
 | `preview` | object | the status's `preview` without `frames` (in every stream too): `mode`, `publish`, `publish_url`, `path_prefix`, `path`, `state`, `error`, `encoder`, `mediamtx` `{running, restarts}`, `streams` `[{kind, operator?, path, state, error, encoder, width?, height?}]`; set whole when it changes | `preview` |
+| `gpu_flows` | object | GPU flows (§10) without counters: `state`, `reason`, `device`, `outputs` `[{channel, state, reason, flow, generation}]`, `inputs` `[{camera, state, reason, flow, generation, slots, wanted_slots, want_host}]`; set whole when it changes; the counters are at `GET /api/v2/gpu-flows` (1.8.7-lm.17) | `gpu_flows` |
+| `record_capacity` | object | the recording budget measured at start (§10): `state` (`unknown`, `ok`, `tight`, `over`), `ms_per_grain`, `grains_per_s`, `threads`, `cameras`, `needed_grains_per_s`, `fps` (1.8.7-lm.17) | new |
 
 **`channels`** (id: the channel's index), the discrete state. Position,
 speeds, timecode, countdowns, the transition's progress and the aux levels
@@ -2109,6 +2125,7 @@ for every client, in the command's batch.
 | `/metrics` | unchanged |
 | `/statusz`, `GET /api/v1/status` | removed; `GET /api/v2/state` |
 | `GET /api/v1/nmos` | `GET /api/v2/nmos` |
+| `gpu_flows` of `GET /api/v1/status` | `GET /api/v2/gpu-flows` (with the counters and `record_capacity`; the states in `config.gpu_flows`; 1.8.7-lm.17) |
 | `GET /api/v1/preview/map` | `GET /api/v2/preview/map` |
 | `GET /api/v1/cameras/{n}/preview.jpg[?tai_ns=]` | `GET /api/v2/cameras/{n}/preview.jpg[?tai_ns=]` |
 | `GET /api/v1/channels/{n}/preview.jpg` | `GET /api/v2/channels/{n}/preview.jpg` |
