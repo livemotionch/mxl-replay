@@ -140,8 +140,6 @@ struct MultiviewState
 };
 
 
-struct GpuTileRing;
-
 class Engine
 {
 public:
@@ -574,10 +572,6 @@ public:
     // playout start; null (the default) draws nothing. `status` gives the publish state for the status
     // and the metrics.
     void setPreviewMosaic(PreviewMosaic* mosaic);
-    // The operators' mosaics' tile ring (PREVIEW_OPERATOR_MOSAIC_RING_MB): every camera grain recorded on the GPU
-    // (phase 1) on the mosaic grid (mosaicDue, the grains the shared mosaic draws) is scaled into it on the recorder's
-    // thread. Set before recording starts; null puts nothing.
-    void setTileRing(std::shared_ptr<GpuTileRing> ring) { tileRing_ = std::move(ring); }
     void setPreviewStatus(std::function<PreviewStatus()> status);
 
     // The write throughput measured at start.
@@ -1080,7 +1074,6 @@ private:
     std::map<std::string, std::set<std::string>> syncClipsOfList_;
     std::map<std::string, std::set<std::string>> syncListsOfClip_;
     PreviewMosaic* mosaic_ = nullptr;
-    std::shared_ptr<GpuTileRing> tileRing_;
     std::uint64_t mosaicStep_ = 1;
     std::function<PreviewStatus()> previewStatus_;
     std::mutex readAheadMutex_;

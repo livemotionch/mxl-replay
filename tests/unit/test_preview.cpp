@@ -451,6 +451,8 @@ TEST_CASE("the web UIs and /api/v1 are gone (SPECIFICATION.md §14.11): / is a t
     }
     // A retired setting in a config file or the state file is ignored (not exit 78).
     CHECK_NOTHROW((void)loadConfig({}, {{"WIDGET_FRAME_ANCESTORS", "'self'"}}, {{"REPLAY_PLAY_ON_FIRST_CLICK", "true"}}));
+    // The operator mosaics' tile ring (1.8.7-lm.21 only): still set in a state file, ignored.
+    CHECK_NOTHROW((void)loadConfig({}, {}, {{"PREVIEW_OPERATOR_MOSAIC_RING_MB", "4096"}}));
 }
 
 TEST_CASE("a channel more than two grains late resyncs once, counted and logged at most every 10 s")

@@ -299,7 +299,7 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_OPERATOR_MOSAIC_RING_MB", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
 }
 
 std::string hostnameString()
@@ -597,8 +597,9 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     std::map<std::string, std::string> const& state)
 {
     auto const known = configKeys();
-    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16): ignored where they are still set.
-    static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK"};
+    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16; the operator mosaics' tile ring,
+    // 1.8.7-lm.22): ignored where they are still set.
+    static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK", "PREVIEW_OPERATOR_MOSAIC_RING_MB"};
     auto const isRetired = [](std::string const& key) { return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; }); };
     auto rejectUnknown = [&](std::map<std::string, std::string> const& source, char const* origin) {
         for (auto const& [key, value] : source)
@@ -920,7 +921,6 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
         }
         cfg.previewOperatorMosaic = operatorMosaic;
     }
-    cfg.previewOperatorMosaicRingMb = parseInt("PREVIEW_OPERATOR_MOSAIC_RING_MB", take(values, "PREVIEW_OPERATOR_MOSAIC_RING_MB", "2048"), 0, 65536);
     cfg.previewMosaicOutput = lower(take(values, "PREVIEW_MOSAIC_OUTPUT", "webrtc"));
     if (cfg.previewMosaicOutput != "webrtc" && cfg.previewMosaicOutput != "mxl")
     {

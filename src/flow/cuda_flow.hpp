@@ -130,22 +130,6 @@ bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t
 // its canvas). Returns when done; false without a device.
 bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, int width,
     int height);
-// The operators' mosaics' tile ring (PREVIEW_OPERATOR_MOSAIC_RING_MB, 1.8.7-lm.21; opaque): per camera `slots` NV12
-// pictures of width × height (even) in device memory, the newest recorded grains scaled to the mosaic's camera tile.
-// Null without a device or when the memory cannot be had.
-struct GpuTileRing;
-[[nodiscard]] std::shared_ptr<GpuTileRing> gpuTileRingCreate(int cameras, int slots, int width, int height);
-// The recorder's thread, after it moved grain `frameNs` of camera `camera` (0-based) through the GPU: the picture it
-// holds there (gpuEncodeV210, gpuUnpackV210Device) is area-scaled into the camera's oldest slot, queued on the thread's
-// stream (no wait). A slot being read is not overwritten (the grain is then not in the ring). False when not put.
-bool gpuTileRingPut(GpuTileRing& ring, int camera, std::uint64_t frameNs);
-// The ring's grain of camera `camera` nearest `frameNs`, at most `toleranceNs` away (the ring holds the grains on the
-// mosaic grid: one grain at 50p), into NV12 planes in device memory (width × height), on the calling thread's stream
-// once the slot is written; returns when copied. False when the ring holds none.
-bool gpuTileRingGet(GpuTileRing& ring, int camera, std::uint64_t frameNs, std::uint64_t toleranceNs, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma,
-    int chromaPitch);
-[[nodiscard]] int gpuTileRingWidth(GpuTileRing const& ring);
-[[nodiscard]] int gpuTileRingHeight(GpuTileRing const& ring);
 // `rows` rows of `bytes` from `src` to `dst`, each in host or device memory. Returns when copied.
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
 // GPU flows (REPLAY_GPU_FLOWS, IMPLEMENTATION_PLAN.md 81): the UUID of the device this process works on (the

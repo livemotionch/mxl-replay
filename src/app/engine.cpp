@@ -806,10 +806,6 @@ bool Engine::ingestStaged(int camera, int phase, std::uint64_t taiNs)
     {
         return false;
     }
-    if (tileRing_ && phase <= 1 && camera >= 1 && mosaicDue(taiNs))
-    {
-        gpuTileRingPut(*tileRing_, camera - 1, taiNs);
-    }
     // The camera's preview tile (phase 1) from the picture on the GPU; without a device canvas (the mosaics as MXL
     // senders) sampled on the CPU from it, downloaded (there is no host grain).
     if (mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs) && !mosaic_->drawGpuPicture(config_.channels + camera - 1))
@@ -852,10 +848,6 @@ void Engine::ingestV210(int camera, int phase, std::uint64_t taiNs, std::uint8_t
     if (gpuPictures(config_))
     {
         jpeg = gpuEncodeV210(packed, config_.format.width, config_.format.height, rowBytes, config_.jpegQuality, lockHost);
-    }
-    if (tileRing_ && !jpeg.empty() && phase <= 1 && camera >= 1 && mosaicDue(taiNs))
-    {
-        gpuTileRingPut(*tileRing_, camera - 1, taiNs);
     }
     // The camera's preview tile (phase 1): from the grain on the GPU, or sampled on the CPU below.
     bool const drawTile = mosaic_ != nullptr && phase <= 1 && camera >= 1 && mosaicDue(taiNs);
@@ -4827,7 +4819,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_HOST_ADDRESS", "MXL_OUTPUT_DOMAIN_DIR", "MXL_OUTPUT_DOMAIN_ID", "NMOS_REGISTRY_ADDRESS",
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-            "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_OPERATOR_MOSAIC_RING_MB", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
+            "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
             "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
         for (auto const* key : restartKeys)
         {
