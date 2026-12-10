@@ -377,3 +377,12 @@ Lab check 1.6.0 proposal (A16 GPU 1, image built from the branch, test player ou
     - **nvJPEG.** The stored JPEG (`Engine::storedPicture`) decoded into the thread's planes and area-scaled into the rectangle (`gpuJpegToNv12`, `nv12ScaleKernel`), on a stream at the lowest priority (`GpuPriority::Flow`). nvJPEG's GPU-Huffman backend still does most of the entropy decoding on the calling CPU (`nvjpegDecodeJpegHost`, about 6 ms for a 440 KB 1080 frame on a GTX 1080 Ti against about 10 ms for `nvjpegDecode`); only batches of more than about 50 images move it to the GPU, which then decodes about 160 a second on that GPU, fewer than two operators need. There is no hardware JPEG decoder on the target GPUs but the L4.
     - **The CPU**, for a frame nvJPEG does not take (VMX after a codec change, a JPEG that is not 4:2:2): decoded through the tile cache and uploaded (`preview_operator_mosaic_cpu_tiles_total`).
     One helper thread beside the mosaic's own (`rp-omw-<n>-1`). `copyTo` copies the shared canvas, then each drawn tile from the device canvas: device to device for NVENC, device to host for an MXL sender (whose shared canvas is in host memory). Without a device, with VMX or `REPLAY_GPU=rife`, the CPU path is unchanged. As with the shared mosaic, a tile drawn again while the encoder copies it may show parts of two frames for one picture.
+
+    **Measured** (1.8.7-lm.21 against lm.20) on lm-ob1-replay1 (GTX 1080 Ti, Threadripper 3970X): an isolated replay on 8 of the shared cores, 8 cameras 1080p50 looping 106 real stored frames (`REPLAY_SYNTHETIC_FILE`, ~440 KB JPEGs), 2 operators following a channel each, both channels at 50 % (motion `repeat`), mosaics as MXL senders (`PREVIEW_MOSAIC_SCALE=2`), per-thread CPU over the window:
+
+    | Scenario | `rp-omw`/`rp-omos` lm.20 | lm.21 | Ticks skipped per operator, lm.20 → lm.21 |
+    | --- | --- | --- | --- |
+    | Recent picks (2–3 s back at start, 30 s; ring 4096 MB ≈ 28 s, every tile from it) | 2.64 cores | 0.04 cores | 11/s → 0 |
+    | Older picks (8–12 s back, 60 s; past the default ring of ≈ 14 s, every tile from nvJPEG) | 2.52 cores | 1.42 cores | 11/s → 11/s |
+
+    The replay in total: 8.84 → 6.18 and 8.56 → 7.51 cores. WebRTC output checked too (NVENC from the device canvas, `rp-ompub-*` 0.03 cores each). With the 4096 MB ring the GPU held 7.4 GB in all.

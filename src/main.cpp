@@ -196,7 +196,8 @@ int main(int argc, char** argv)
                 {
                     tileRing = replay::gpuTileRingCreate(static_cast<int>(cameras), slots, firstCamera->w, firstCamera->h);
                 }
-                auto const seconds = static_cast<double>(slots) * cfg.format.rateDen / std::max(1, cfg.format.rateNum);
+                // The ring holds the grains on the mosaic grid: every mosaicStep-th one.
+                auto const seconds = static_cast<double>(slots) * replay::mosaicStep(cfg) * cfg.format.rateDen / std::max(1, cfg.format.rateNum);
                 if (tileRing)
                 {
                     engine.setTileRing(tileRing);
