@@ -856,11 +856,15 @@ here as before.
   - `PREVIEW_OPERATOR_MOSAIC`: each operator's mosaic `<prefix>/mosaic-op<n>` (or MXL sender
     "Operator <n> Mosaic") is the shared canvas with its camera tiles at the operator's synced
     pick while its followed channel is not live, refreshed at the mosaic's rate. With a GPU
-    and JPEG frames (1.8.7-lm.21) each stored frame is decoded with nvJPEG and area-scaled
-    into the operator's own device canvas, at the lowest GPU stream priority; a frame nvJPEG
-    does not take (VMX) is decoded on the CPU and uploaded. Without a GPU (or with
-    `REPLAY_CODEC=vmx`) the tiles are decoded at 1/2–1/8 scale and composed on the CPU.
-    `preview_operator_mosaic_cpu_tiles_total` counts the tiles decoded on the CPU on the GPU path.
+    and JPEG frames (1.8.7-lm.21) the tiles are composed in the operator's own device canvas:
+    from the **tile ring** when it holds the grain or its neighbour (the recorder scales each
+    grain on the mosaic grid to the camera tile while it is on the GPU;
+    `PREVIEW_OPERATOR_MOSAIC_RING_MB`, default 2048), else the stored JPEG decoded with
+    nvJPEG and area-scaled, at the lowest GPU stream priority; a frame nvJPEG does not take
+    (VMX) is decoded on the CPU and uploaded. Without a GPU (or with `REPLAY_CODEC=vmx`) the
+    tiles are decoded at 1/2–1/8 scale and composed on the CPU. Counters per operator:
+    `preview_operator_mosaic_ring_tiles_total` (from the ring),
+    `preview_operator_mosaic_cpu_tiles_total` (decoded on the CPU on the GPU path).
 - **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the
@@ -1218,6 +1222,7 @@ grain's wait for the recorder).
 | `PREVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_BITRATE_KBPS` / `PREVIEW_MULTIVIEW_MAX_HEIGHT` | 5000 / 10000 / 1080 |
 | `PREVIEW_MOSAIC_SCALE` | 1 (2: twice the mosaic tiles) |
 | `PREVIEW_OPERATOR_MOSAIC` | false (true: a mosaic per operator, camera tiles at its synced pick) |
+| `PREVIEW_OPERATOR_MOSAIC_RING_MB` | 2048 (0–65536; device memory of the operators' mosaics' tile ring, §8.6) |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
 | `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
 | `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |

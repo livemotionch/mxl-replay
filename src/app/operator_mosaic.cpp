@@ -17,7 +17,8 @@
 
 namespace replay
 {
-OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers, bool device)
+OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers, bool device,
+    std::shared_ptr<GpuTileRing> ring)
     : engine_(engine)
     , op_(op)
     , shared_(shared)
@@ -39,6 +40,11 @@ OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shar
     {
         device_ = gpuCanvasCreate(shared_.width(), shared_.height(), pitch_);
     }
+    // The ring's pictures are the camera tile's size (every camera tile has the same).
+    if (device_ != nullptr && ring && !tiles_.empty() && gpuTileRingWidth(*ring) == tiles_.front().rect.w && gpuTileRingHeight(*ring) == tiles_.front().rect.h)
+    {
+        ring_ = std::move(ring);
+    }
     if (workers < 0)
     {
         // On the GPU a thread mostly waits for its stream: one beside the mosaic's own keeps two decodes in flight.
@@ -49,6 +55,7 @@ OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shar
     engine_.metrics().inc("preview_operator_mosaic_tiles_total", labels, 0);
     engine_.metrics().inc("preview_operator_mosaic_skipped_total", labels, 0);
     engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, 0);
+    engine_.metrics().inc("preview_operator_mosaic_ring_tiles_total", labels, 0);
 }
 
 OperatorMosaic::~OperatorMosaic()
@@ -108,7 +115,7 @@ void OperatorMosaic::refresh()
         std::uint64_t frameNs = 0;
         std::vector<std::uint8_t> nv12;
         bool ok = false;
-        bool onCpu = false;
+        Source source = Source::Cpu;
     };
     std::vector<Job> jobs;
     {
@@ -132,7 +139,7 @@ void OperatorMosaic::refresh()
         work.emplace_back([this, &job, rect, camera] {
             if (device_ != nullptr)
             {
-                job.ok = drawOnDevice(rect, camera, job.frameNs, job.onCpu);
+                job.ok = drawOnDevice(rect, camera, job.frameNs, job.source);
                 return;
             }
             auto const frame = cache_.get(engine_, camera, job.frameNs, rect.w);
@@ -148,6 +155,7 @@ void OperatorMosaic::refresh()
     workers_->run(work);
     std::size_t drawn = 0;
     std::size_t onCpu = 0;
+    std::size_t fromRing = 0;
     {
         std::lock_guard lock{mutex_};
         for (auto& job : jobs)
@@ -157,7 +165,8 @@ void OperatorMosaic::refresh()
                 tiles_[job.tile].frameNs = job.frameNs;
                 tiles_[job.tile].nv12 = std::move(job.nv12);
                 ++drawn;
-                onCpu += job.onCpu ? 1 : 0;
+                onCpu += device_ != nullptr && job.source == Source::Cpu ? 1 : 0;
+                fromRing += job.source == Source::Ring ? 1 : 0;
             }
         }
     }
@@ -171,9 +180,13 @@ void OperatorMosaic::refresh()
     {
         engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, static_cast<double>(onCpu));
     }
+    if (fromRing > 0)
+    {
+        engine_.metrics().inc("preview_operator_mosaic_ring_tiles_total", labels, static_cast<double>(fromRing));
+    }
 }
 
-bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu)
+bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, Source& source)
 {
     // The lowest stream priority (as the flows computed ahead): the recording and the playout go first on the GPU. Once
     // per thread; a thread that has its GPU state already keeps it.
@@ -181,18 +194,25 @@ bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint6
     auto const pitch = static_cast<std::size_t>(pitch_);
     auto* luma = device_ + static_cast<std::size_t>(rect.y) * pitch + static_cast<std::size_t>(rect.x);
     auto* chroma = device_ + static_cast<std::size_t>(shared_.height() + rect.y / 2) * pitch + static_cast<std::size_t>(rect.x);
+    // The ring holds the grains on the mosaic grid: a pick between two of them shows the nearer (at most a grain away).
+    auto const grainNs = static_cast<std::uint64_t>(framePeriodNs(engine_.config().format.rateNum, engine_.config().format.rateDen));
+    if (ring_ && gpuTileRingGet(*ring_, camera - 1, frameNs, grainNs, luma, pitch_, chroma, pitch_))
+    {
+        source = Source::Ring;
+        return true;
+    }
     thread_local std::vector<std::uint8_t> bytes;
     if (!engine_.storedPicture(camera, frameNs, bytes))
     {
         return false;
     }
-    onCpu = false;
+    source = Source::Decode;
     if (!isVmxPicture(bytes.data(), bytes.size()) && gpuJpegToNv12(bytes.data(), bytes.size(), luma, pitch_, chroma, pitch_, rect.w, rect.h))
     {
         return true;
     }
     // A frame nvJPEG does not take (VMX, a JPEG that is not 4:2:2): decoded on the CPU, uploaded into the tile.
-    onCpu = true;
+    source = Source::Cpu;
     auto const frame = cache_.get(engine_, camera, frameNs, rect.w);
     if (!frame)
     {

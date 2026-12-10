@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -18,10 +19,12 @@ namespace replay
 // camera tiles are the shared mosaic's live ones.
 //
 // A thread of its own (nice +10, below the channels' playout) refreshes the synced tiles on the tile grid: the stored
-// frame each camera shows at the operator's position (Engine::multiviewState). With a device (1.8.7-lm.21) the stored
-// JPEG is decoded on the GPU (nvJPEG, Huffman on the device) and area-scaled into the mosaic's own device canvas
-// (gpuJpegToNv12, the kernel of the exports and the multiview streams), at the lowest stream priority; a frame nvJPEG
-// does not take (VMX) is decoded on the CPU and uploaded. Without one, each is decoded at the tile's width through the
+// frame each camera shows at the operator's position (Engine::multiviewState). With a device (1.8.7-lm.21) the tile is
+// composed in the mosaic's own device canvas: copied from the tile ring when the grain is still there (the recorder
+// scaled it to the tile when it had it on the GPU: no decode at all), else the stored JPEG decoded with nvJPEG and
+// area-scaled (gpuJpegToNv12, the kernel of the exports), at the lowest stream priority (nvJPEG still does much of the
+// Huffman decoding on the calling CPU, about 6 ms for a 440 KB 1080 frame); a frame nvJPEG does not take (VMX) is
+// decoded on the CPU and uploaded. Without one, each is decoded at the tile's width through the
 // multiview's tile cache (shared with the composers) and converted to NV12 in host memory. The encoder's thread (or
 // the MXL sender's) copies the shared canvas and pastes the synced tiles over it (copyTo); nobody waits for a decode.
 class OperatorMosaic final : public PreviewSource
@@ -29,7 +32,10 @@ class OperatorMosaic final : public PreviewSource
 public:
     // `workers`: threads beside its own for the decodes (-1: on the GPU one, on the CPU a quarter of the CPUs, at most
     // 3). `device`: decode and compose the synced tiles on the GPU when a device canvas can be made (else on the CPU).
-    OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers = -1, bool device = false);
+    // `ring` (with `device`): the recorded grains already scaled to the camera tile (Engine::setTileRing); a synced tile
+    // it holds is copied from there instead of decoded.
+    OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers = -1, bool device = false,
+        std::shared_ptr<GpuTileRing> ring = nullptr);
     ~OperatorMosaic() override;
     OperatorMosaic(OperatorMosaic const&) = delete;
     OperatorMosaic& operator=(OperatorMosaic const&) = delete;
@@ -60,9 +66,16 @@ private:
         std::vector<std::uint8_t> nv12; // host only (on the GPU the tile is in device_)
     };
     void run();
-    // Draws stored frame `frameNs` of `camera` into `rect` of the device canvas (GPU decode, else CPU and upload);
-    // `onCpu` tells which. False when there is no such frame or the device failed.
-    bool drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu);
+    // How a synced tile was drawn on the GPU.
+    enum class Source
+    {
+        Ring,   // copied from the tile ring
+        Decode, // the stored JPEG decoded with nvJPEG
+        Cpu     // decoded on the CPU and uploaded
+    };
+    // Draws stored frame `frameNs` of `camera` into `rect` of the device canvas: from the tile ring, else decoded on the
+    // GPU, else on the CPU and uploaded; `source` tells which. False when there is no such frame or the device failed.
+    bool drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, Source& source);
 
     Engine& engine_;
     int op_;
@@ -74,6 +87,7 @@ private:
     // `pitch_` bytes a row. Null: on the CPU.
     std::uint8_t* device_ = nullptr;
     int pitch_ = 0;
+    std::shared_ptr<GpuTileRing> ring_;
     mutable std::mutex mutex_;
     std::atomic<bool> synced_{false};
     std::unique_ptr<MultiviewWorkers> workers_;

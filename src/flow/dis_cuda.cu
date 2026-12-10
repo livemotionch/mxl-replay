@@ -2244,6 +2244,201 @@ bool gpuCanvasDrawLast(std::uint8_t* canvas, int pitch, int height, int x, int y
     return cudaGetLastError() == cudaSuccess;
 }
 
+struct GpuTileRing
+{
+    // One slot: an NV12 picture of width × height (pitch width), luma then interleaved CbCr. `frameNs` 0: empty or
+    // being written; `done` is recorded on the writer's stream after the scale, and a reader's stream waits for it.
+    // A slot with readers is not written.
+    struct Slot
+    {
+        std::uint64_t frameNs = 0;
+        int readers = 0;
+        cudaEvent_t done{};
+    };
+    struct Camera
+    {
+        std::vector<Slot> slots;
+        std::size_t next = 0;
+    };
+    int width = 0;
+    int height = 0;
+    std::size_t slotBytes = 0;
+    std::uint8_t* memory = nullptr;
+    std::vector<Camera> cameras;
+    std::mutex mutex;
+
+    GpuTileRing() = default;
+    GpuTileRing(GpuTileRing const&) = delete;
+    GpuTileRing& operator=(GpuTileRing const&) = delete;
+    ~GpuTileRing()
+    {
+        // Nobody writes or reads any more: the engine and the mosaics that hold it are gone. A kernel still queued on a
+        // recorder's stream finishes before the memory goes (cudaFree synchronises the device).
+        for (auto& camera : cameras)
+        {
+            for (auto& slot : camera.slots)
+            {
+                if (slot.done != nullptr)
+                {
+                    cudaEventDestroy(slot.done);
+                }
+            }
+        }
+        if (memory != nullptr)
+        {
+            cudaFree(memory);
+        }
+    }
+
+    [[nodiscard]] std::uint8_t* at(std::size_t camera, std::size_t slot) const
+    {
+        return memory + (camera * cameras[camera].slots.size() + slot) * slotBytes;
+    }
+};
+
+std::shared_ptr<GpuTileRing> gpuTileRingCreate(int cameras, int slots, int width, int height)
+{
+    if (cameras < 1 || slots < 1 || width < 2 || height < 2 || (width & 1) != 0 || (height & 1) != 0 || !primeDevice())
+    {
+        return nullptr;
+    }
+    auto ring = std::make_shared<GpuTileRing>();
+    ring->width = width;
+    ring->height = height;
+    ring->slotBytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3 / 2;
+    void* memory = nullptr;
+    if (cudaMalloc(&memory, ring->slotBytes * static_cast<std::size_t>(cameras) * static_cast<std::size_t>(slots)) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return nullptr;
+    }
+    ring->memory = static_cast<std::uint8_t*>(memory);
+    ring->cameras.resize(static_cast<std::size_t>(cameras));
+    for (auto& camera : ring->cameras)
+    {
+        camera.slots.resize(static_cast<std::size_t>(slots));
+        for (auto& slot : camera.slots)
+        {
+            if (cudaEventCreateWithFlags(&slot.done, cudaEventDisableTiming) != cudaSuccess)
+            {
+                cudaGetLastError();
+                return nullptr;
+            }
+        }
+    }
+    return ring;
+}
+
+int gpuTileRingWidth(GpuTileRing const& ring)
+{
+    return ring.width;
+}
+
+int gpuTileRingHeight(GpuTileRing const& ring)
+{
+    return ring.height;
+}
+
+bool gpuTileRingPut(GpuTileRing& ring, int camera, std::uint64_t frameNs)
+{
+    auto& state = nv();
+    if (!state.ready || state.last == nullptr || camera < 0 || camera >= static_cast<int>(ring.cameras.size()) || frameNs == 0)
+    {
+        return false;
+    }
+    auto& cam = ring.cameras[static_cast<std::size_t>(camera)];
+    GpuTileRing::Slot* slot = nullptr;
+    std::uint8_t* target = nullptr;
+    {
+        std::lock_guard lock{ring.mutex};
+        auto& oldest = cam.slots[cam.next];
+        if (oldest.readers > 0)
+        {
+            // Being copied out: this grain stays out of the ring (a synced tile then decodes it).
+            return false;
+        }
+        oldest.frameNs = 0;
+        slot = &oldest;
+        target = ring.at(static_cast<std::size_t>(camera), cam.next);
+        cam.next = (cam.next + 1) % cam.slots.size();
+    }
+    auto const& planes = *state.last;
+    dim3 const block(16, 8);
+    dim3 const grid((static_cast<unsigned>(ring.width / 2) + 15) / 16, (static_cast<unsigned>(ring.height / 2) + 7) / 8);
+    // Queued behind the encode on the recorder's stream, which also orders the next grain's use of the planes after it.
+    mosaicTileKernel<<<grid, block, 0, state.stream>>>(planes.y, planes.cb, planes.cr, planes.pitchY, planes.pitchC, planes.width, planes.height, target,
+        ring.width, ring.height, 0, 0, ring.width, ring.height);
+    bool const queued = cudaGetLastError() == cudaSuccess && cudaEventRecord(slot->done, state.stream) == cudaSuccess;
+    if (!queued)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    std::lock_guard lock{ring.mutex};
+    slot->frameNs = frameNs;
+    return true;
+}
+
+bool gpuTileRingGet(GpuTileRing& ring, int camera, std::uint64_t frameNs, std::uint64_t toleranceNs, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma,
+    int chromaPitch)
+{
+    if (camera < 0 || camera >= static_cast<int>(ring.cameras.size()) || frameNs == 0 || luma == nullptr || chroma == nullptr || !prepareNv(GpuPriority::Flow))
+    {
+        return false;
+    }
+    auto& state = nv();
+    auto& cam = ring.cameras[static_cast<std::size_t>(camera)];
+    GpuTileRing::Slot* slot = nullptr;
+    std::uint8_t const* source = nullptr;
+    {
+        std::lock_guard lock{ring.mutex};
+        // The nearest grain within the tolerance (the exact one first), newest first: a synced pick is most often a
+        // few seconds back.
+        auto const n = cam.slots.size();
+        std::uint64_t best = toleranceNs + 1;
+        std::size_t found = n;
+        for (std::size_t k = 1; k <= n && best != 0; ++k)
+        {
+            auto const i = (cam.next + n - k) % n;
+            auto const at = cam.slots[i].frameNs;
+            if (at == 0)
+            {
+                continue;
+            }
+            auto const distance = at > frameNs ? at - frameNs : frameNs - at;
+            if (distance < best)
+            {
+                best = distance;
+                found = i;
+            }
+        }
+        if (found < n)
+        {
+            slot = &cam.slots[found];
+            source = ring.at(static_cast<std::size_t>(camera), found);
+            ++slot->readers;
+        }
+    }
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    auto const w = static_cast<std::size_t>(ring.width);
+    auto const h = static_cast<std::size_t>(ring.height);
+    bool const copied = cudaStreamWaitEvent(state.stream, slot->done, 0) == cudaSuccess &&
+                        cudaMemcpy2DAsync(luma, static_cast<std::size_t>(lumaPitch), source, w, w, h, cudaMemcpyDeviceToDevice, state.stream) == cudaSuccess &&
+                        cudaMemcpy2DAsync(chroma, static_cast<std::size_t>(chromaPitch), source + w * h, w, w, h / 2, cudaMemcpyDeviceToDevice, state.stream) ==
+                            cudaSuccess &&
+                        cudaStreamSynchronize(state.stream) == cudaSuccess;
+    if (!copied)
+    {
+        cudaGetLastError();
+    }
+    std::lock_guard lock{ring.mutex};
+    --slot->readers;
+    return copied;
+}
+
 bool gpuV210ToNv12(std::uint8_t const* v210, int width, int height, std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch,
     int dstWidth, int dstHeight)
 {

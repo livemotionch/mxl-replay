@@ -198,6 +198,10 @@ struct Config
     // PREVIEW_OPERATOR_MOSAIC: with operators, one mosaic per operator (its camera tiles at its synced pick) instead of
     // the shared one.
     bool previewOperatorMosaic = false;
+    // PREVIEW_OPERATOR_MOSAIC_RING_MB: device memory for the operators' mosaics' tile ring (1.8.7-lm.21): the recorded
+    // camera grains on the mosaic grid, already on the GPU, scaled to the mosaic's camera tile, so a synced tile whose
+    // grain (or its neighbour) is still in it is a device copy instead of a JPEG decode. 0: none.
+    int previewOperatorMosaicRingMb = 2048;
     // PREVIEW_MOSAIC_OUTPUT: where the mosaics go (REPLAY_PREVIEW_MODE=webrtc): webrtc (encoded here, published through
     // MediaMTX; the default) or mxl (each mosaic an MXL video sender with NMOS at the mosaic rate, for a platform's
     // preview service to encode on demand; no MediaMTX, no encoder and no multiview streams here).

@@ -124,6 +124,35 @@ bool gpuJpegToNv12(std::uint8_t const*, std::size_t, std::uint8_t*, int, std::ui
     return false;
 }
 
+struct GpuTileRing
+{
+};
+
+std::shared_ptr<GpuTileRing> gpuTileRingCreate(int, int, int, int)
+{
+    return nullptr;
+}
+
+bool gpuTileRingPut(GpuTileRing&, int, std::uint64_t)
+{
+    return false;
+}
+
+bool gpuTileRingGet(GpuTileRing&, int, std::uint64_t, std::uint64_t, std::uint8_t*, int, std::uint8_t*, int)
+{
+    return false;
+}
+
+int gpuTileRingWidth(GpuTileRing const&)
+{
+    return 0;
+}
+
+int gpuTileRingHeight(GpuTileRing const&)
+{
+    return 0;
+}
+
 void* gpuContext()
 {
     return nullptr;

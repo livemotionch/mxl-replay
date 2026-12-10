@@ -180,14 +180,40 @@ int main(int argc, char** argv)
                 publisher = std::make_unique<replay::PreviewPublisher>(*mosaic, preview.publishUrl, cfg.format.rateNum, cfg.format.rateDen * replay::mosaicStep(cfg), options);
                 publisher->start([&engine](double seconds) { engine.metrics().observe("preview_encode_seconds", {}, seconds); });
             }
+            // The synced tiles on the GPU when there is one and the frames are JPEG, also when the shared canvas is in
+            // host memory (an MXL sender): copyTo then downloads only the tiles.
+            bool const operatorMosaicsOnGpu = !preview.operatorMosaics.empty() && replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg;
+            // The tile ring (PREVIEW_OPERATOR_MOSAIC_RING_MB): the recorded grains scaled to the camera tile while they
+            // are on the GPU, so the operators' mosaics copy recent positions instead of decoding them.
+            std::shared_ptr<replay::GpuTileRing> tileRing;
+            auto const firstCamera = std::find_if(mosaic->layout().tiles.begin(), mosaic->layout().tiles.end(), [](auto const& t) { return t.kind == "camera"; });
+            if (operatorMosaicsOnGpu && engine.recordsOnGpu() && cfg.previewOperatorMosaicRingMb > 0 && firstCamera != mosaic->layout().tiles.end())
+            {
+                auto const slotBytes = static_cast<std::int64_t>(firstCamera->w) * firstCamera->h * 3 / 2;
+                auto const cameras = static_cast<std::int64_t>(cfg.cameras.size());
+                auto const slots = static_cast<int>(std::int64_t{cfg.previewOperatorMosaicRingMb} * 1024 * 1024 / (slotBytes * std::max<std::int64_t>(1, cameras)));
+                if (slots > 0)
+                {
+                    tileRing = replay::gpuTileRingCreate(static_cast<int>(cameras), slots, firstCamera->w, firstCamera->h);
+                }
+                auto const seconds = static_cast<double>(slots) * cfg.format.rateDen / std::max(1, cfg.format.rateNum);
+                if (tileRing)
+                {
+                    engine.setTileRing(tileRing);
+                    replay::logInfo("operator_mosaic_ring", {{"cameras", std::to_string(cameras)}, {"slots", std::to_string(slots)}, {"seconds", std::to_string(seconds)},
+                                                              {"tile", std::to_string(firstCamera->w) + "x" + std::to_string(firstCamera->h)},
+                                                              {"mb", std::to_string(cfg.previewOperatorMosaicRingMb)}});
+                }
+                else
+                {
+                    replay::logWarn("operator_mosaic_ring_unavailable", {{"mb", std::to_string(cfg.previewOperatorMosaicRingMb)}, {"slots", std::to_string(slots)}});
+                }
+            }
             for (auto const& planned : preview.operatorMosaics)
             {
                 OperatorMosaicStream made;
                 made.op = planned.op;
-                // The synced tiles decoded (nvJPEG) and composed on the GPU when there is one and the frames are JPEG,
-                // also when the shared canvas is in host memory (an MXL sender): copyTo then downloads only the tiles.
-                made.source = std::make_unique<replay::OperatorMosaic>(engine, planned.op, *mosaic, tileCache, -1,
-                    replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
+                made.source = std::make_unique<replay::OperatorMosaic>(engine, planned.op, *mosaic, tileCache, -1, operatorMosaicsOnGpu, tileRing);
                 if (!preview.mxl)
                 {
                     auto own = options;
