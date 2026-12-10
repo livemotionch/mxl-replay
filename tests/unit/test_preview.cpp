@@ -6,6 +6,7 @@
 #include "app/mosaic_output.hpp"
 #include "app/operator_mosaic.hpp"
 #include "config/config.hpp"
+#include "flow/cuda_flow.hpp"
 #include "media/mosaic.hpp"
 #include "nmos/ids.hpp"
 #include "media/timebase.hpp"
@@ -768,6 +769,17 @@ TEST_CASE("operator mosaic: the shared picture while the followed channel is liv
     REQUIRE(mosaic.copyTo(b.data(), shared.width(), b.data() + w * h, shared.width(), false));
     CHECK(a == b);
     CHECK(mosaic.shownFrame(1) == 0);
+    CHECK_FALSE(mosaic.composedOnDevice());
+    // Asked for the GPU: composed there only with a device (1.8.7-lm.21); live, it is the shared picture either way.
+    {
+        OperatorMosaic onGpu(engine, 1, shared, cache, 0, true);
+        CHECK(onGpu.composedOnDevice() == cudaFlowAvailable());
+        onGpu.refresh();
+        CHECK_FALSE(onGpu.synced());
+        std::vector<std::uint8_t> c(w * h * 3 / 2, 3);
+        REQUIRE(onGpu.copyTo(c.data(), shared.width(), c.data() + w * h, shared.width(), false));
+        CHECK(a == c);
+    }
     std::filesystem::remove_all(dir);
 }
 

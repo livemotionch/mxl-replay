@@ -251,6 +251,9 @@ public:
     // The camera's stored frame at `frameNs` decoded at 1/2–1/8 scale, at least `minWidth` wide (decodePicturePreview),
     // without the engine lock. False when there is no such frame.
     bool decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame) const;
+    // The camera's stored frame nearest `frameNs` as stored (a JPEG, or VMX), without the engine lock: the operators'
+    // mosaics decode it on the GPU. False when there is no such frame.
+    bool storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes) const;
     // The operator's last composed picture (its composer keeps it here), and its JPEG preview (1280 wide, made at most
     // every 150 ms). The preview is empty for an operator without OP<n>_MULTIVIEW or without a picture yet.
     void keepMultiviewPicture(int op, std::shared_ptr<std::vector<std::uint8_t> const> v210);

@@ -853,6 +853,14 @@ here as before.
     preview answers in both modes. The camera picture at a position (`?tai_ns=`, the synced pick) is a stored
     frame, not in the mosaic: it answers in both modes, so the LSM camera row stays synced;
     the live camera tiles come from the mosaic.
+  - `PREVIEW_OPERATOR_MOSAIC`: each operator's mosaic `<prefix>/mosaic-op<n>` (or MXL sender
+    "Operator <n> Mosaic") is the shared canvas with its camera tiles at the operator's synced
+    pick while its followed channel is not live, refreshed at the mosaic's rate. With a GPU
+    and JPEG frames (1.8.7-lm.21) each stored frame is decoded with nvJPEG and area-scaled
+    into the operator's own device canvas, at the lowest GPU stream priority; a frame nvJPEG
+    does not take (VMX) is decoded on the CPU and uploaded. Without a GPU (or with
+    `REPLAY_CODEC=vmx`) the tiles are decoded at 1/2–1/8 scale and composed on the CPU.
+    `preview_operator_mosaic_cpu_tiles_total` counts the tiles decoded on the CPU on the GPU path.
 - **Preview contract** (platform §11.5 / D-185, as mxl-webrtc-monitor 1.3.0):
   - `PREVIEW_PUBLISH_URL` (`rtsp://` or `rtsps://` base, no path or credentials): set,
     the mosaic is published there (RTSP over TCP) and no MediaMTX is started; empty, the

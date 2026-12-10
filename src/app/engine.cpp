@@ -3154,6 +3154,22 @@ bool Engine::decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, 
     return stored && !stored->jpeg.empty() && decodePicturePreview(stored->jpeg.data(), stored->jpeg.size(), minWidth, frame);
 }
 
+bool Engine::storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes) const
+{
+    FrameRing const* ring = nullptr;
+    {
+        std::lock_guard lock{mutex_};
+        ring = ringOf(camera);
+    }
+    auto stored = ring != nullptr ? ring->findNearest(frameNs) : std::nullopt;
+    if (!stored || stored->jpeg.empty())
+    {
+        return false;
+    }
+    bytes = std::move(stored->jpeg);
+    return true;
+}
+
 void Engine::keepMultiviewPicture(int op, std::shared_ptr<std::vector<std::uint8_t> const> v210)
 {
     std::lock_guard lock{multiviewMutex_};

@@ -2,6 +2,7 @@
 
 #include "flow/cuda_flow.hpp"
 #include "media/timebase.hpp"
+#include "media/vmx.hpp"
 #include "ops/preview.hpp"
 #include "util/logging.hpp"
 
@@ -16,7 +17,7 @@
 
 namespace replay
 {
-OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers)
+OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shared, MultiviewTileCache& cache, int workers, bool device)
     : engine_(engine)
     , op_(op)
     , shared_(shared)
@@ -34,14 +35,20 @@ OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shar
         tile.camera = rect.index;
         tiles_.push_back(std::move(tile));
     }
+    if (device)
+    {
+        device_ = gpuCanvasCreate(shared_.width(), shared_.height(), pitch_);
+    }
     if (workers < 0)
     {
-        workers = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 0, 3);
+        // On the GPU a thread mostly waits for its stream: one beside the mosaic's own keeps two decodes in flight.
+        workers = device_ != nullptr ? 1 : std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 0, 3);
     }
     workers_ = std::make_unique<MultiviewWorkers>(workers, "rp-omw-" + std::to_string(op));
     Labels const labels{{"operator", std::to_string(op_)}};
     engine_.metrics().inc("preview_operator_mosaic_tiles_total", labels, 0);
     engine_.metrics().inc("preview_operator_mosaic_skipped_total", labels, 0);
+    engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, 0);
 }
 
 OperatorMosaic::~OperatorMosaic()
@@ -51,6 +58,8 @@ OperatorMosaic::~OperatorMosaic()
     {
         thread_.join();
     }
+    // No refresh runs any more (the workers only run a refresh's jobs).
+    gpuCanvasDestroy(device_);
 }
 
 void OperatorMosaic::start()
@@ -99,6 +108,7 @@ void OperatorMosaic::refresh()
         std::uint64_t frameNs = 0;
         std::vector<std::uint8_t> nv12;
         bool ok = false;
+        bool onCpu = false;
     };
     std::vector<Job> jobs;
     {
@@ -120,6 +130,11 @@ void OperatorMosaic::refresh()
         auto const rect = tiles_[job.tile].rect;
         int const camera = tiles_[job.tile].camera;
         work.emplace_back([this, &job, rect, camera] {
+            if (device_ != nullptr)
+            {
+                job.ok = drawOnDevice(rect, camera, job.frameNs, job.onCpu);
+                return;
+            }
             auto const frame = cache_.get(engine_, camera, job.frameNs, rect.w);
             if (!frame)
             {
@@ -132,6 +147,7 @@ void OperatorMosaic::refresh()
     }
     workers_->run(work);
     std::size_t drawn = 0;
+    std::size_t onCpu = 0;
     {
         std::lock_guard lock{mutex_};
         for (auto& job : jobs)
@@ -141,14 +157,53 @@ void OperatorMosaic::refresh()
                 tiles_[job.tile].frameNs = job.frameNs;
                 tiles_[job.tile].nv12 = std::move(job.nv12);
                 ++drawn;
+                onCpu += job.onCpu ? 1 : 0;
             }
         }
     }
     synced_.store(true);
+    Labels const labels{{"operator", std::to_string(op_)}};
     if (drawn > 0)
     {
-        engine_.metrics().inc("preview_operator_mosaic_tiles_total", {{"operator", std::to_string(op_)}}, static_cast<double>(drawn));
+        engine_.metrics().inc("preview_operator_mosaic_tiles_total", labels, static_cast<double>(drawn));
     }
+    if (onCpu > 0)
+    {
+        engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, static_cast<double>(onCpu));
+    }
+}
+
+bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu)
+{
+    // The lowest stream priority (as the flows computed ahead): the recording and the playout go first on the GPU. Once
+    // per thread; a thread that has its GPU state already keeps it.
+    gpuPrepareThread(GpuPriority::Flow);
+    auto const pitch = static_cast<std::size_t>(pitch_);
+    auto* luma = device_ + static_cast<std::size_t>(rect.y) * pitch + static_cast<std::size_t>(rect.x);
+    auto* chroma = device_ + static_cast<std::size_t>(shared_.height() + rect.y / 2) * pitch + static_cast<std::size_t>(rect.x);
+    thread_local std::vector<std::uint8_t> bytes;
+    if (!engine_.storedPicture(camera, frameNs, bytes))
+    {
+        return false;
+    }
+    onCpu = false;
+    if (!isVmxPicture(bytes.data(), bytes.size()) && gpuJpegToNv12(bytes.data(), bytes.size(), luma, pitch_, chroma, pitch_, rect.w, rect.h))
+    {
+        return true;
+    }
+    // A frame nvJPEG does not take (VMX, a JPEG that is not 4:2:2): decoded on the CPU, uploaded into the tile.
+    onCpu = true;
+    auto const frame = cache_.get(engine_, camera, frameNs, rect.w);
+    if (!frame)
+    {
+        return false;
+    }
+    auto const w = static_cast<std::size_t>(rect.w);
+    auto const h = static_cast<std::size_t>(rect.h);
+    thread_local std::vector<std::uint8_t> nv12;
+    nv12.resize(w * h * 3 / 2);
+    frameToNv12(*frame, rect.w, rect.h, nv12.data());
+    return gpuCopyRows(luma, pitch, nv12.data(), w, w, h) && gpuCopyRows(chroma, pitch, nv12.data() + w * h, w, w, h / 2);
 }
 
 bool OperatorMosaic::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chroma, int chromaPitch, bool deviceTarget) const
@@ -159,6 +214,39 @@ bool OperatorMosaic::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chr
     }
     if (!synced_.load())
     {
+        return true;
+    }
+    if (device_ != nullptr)
+    {
+        // The tiles drawn so far, from the device canvas into the target (the encoder's device frame, or host memory for
+        // an MXL sender). A tile being drawn again meanwhile may show parts of two frames for one picture, as the shared
+        // mosaic's tiles may.
+        std::vector<MosaicTile> shown;
+        {
+            std::lock_guard lock{mutex_};
+            for (auto const& tile : tiles_)
+            {
+                if (tile.frameNs != 0)
+                {
+                    shown.push_back(tile.rect);
+                }
+            }
+        }
+        auto const pitch = static_cast<std::size_t>(pitch_);
+        for (auto const& rect : shown)
+        {
+            auto const w = static_cast<std::size_t>(rect.w);
+            auto const h = static_cast<std::size_t>(rect.h);
+            auto const x = static_cast<std::size_t>(rect.x);
+            auto const y = static_cast<std::size_t>(rect.y);
+            auto const* fromLuma = device_ + y * pitch + x;
+            auto const* fromChroma = device_ + (static_cast<std::size_t>(shared_.height()) + y / 2) * pitch + x;
+            if (!gpuCopyRows(luma + y * static_cast<std::size_t>(lumaPitch) + x, static_cast<std::size_t>(lumaPitch), fromLuma, pitch, w, h) ||
+                !gpuCopyRows(chroma + (y / 2) * static_cast<std::size_t>(chromaPitch) + x, static_cast<std::size_t>(chromaPitch), fromChroma, pitch, w, h / 2))
+            {
+                return false;
+            }
+        }
         return true;
     }
     std::lock_guard lock{mutex_};
@@ -205,6 +293,11 @@ void OperatorMosaic::run()
     if (setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10) != 0)
     {
         logWarn("operator_mosaic_nice", {{"thread", name}, {"error", std::strerror(errno)}});
+    }
+    if (device_ != nullptr)
+    {
+        // Its stream and nvJPEG state now, at the lowest priority, not on the first replay.
+        gpuPrepareThread(GpuPriority::Flow);
     }
     auto const num = engine_.config().format.rateNum;
     auto const den = engine_.config().format.rateDen;

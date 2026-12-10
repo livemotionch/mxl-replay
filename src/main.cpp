@@ -184,7 +184,10 @@ int main(int argc, char** argv)
             {
                 OperatorMosaicStream made;
                 made.op = planned.op;
-                made.source = std::make_unique<replay::OperatorMosaic>(engine, planned.op, *mosaic, tileCache);
+                // The synced tiles decoded (nvJPEG) and composed on the GPU when there is one and the frames are JPEG,
+                // also when the shared canvas is in host memory (an MXL sender): copyTo then downloads only the tiles.
+                made.source = std::make_unique<replay::OperatorMosaic>(engine, planned.op, *mosaic, tileCache, -1,
+                    replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
                 if (!preview.mxl)
                 {
                     auto own = options;
@@ -193,7 +196,8 @@ int main(int argc, char** argv)
                     replay::Labels const labels{{"operator", std::to_string(planned.op)}};
                     made.publisher->start([&engine, labels](double seconds) { engine.metrics().observe("preview_encode_seconds", labels, seconds); });
                 }
-                replay::logInfo("preview_operator_mosaic", {{"operator", std::to_string(planned.op)}, {"url", preview.mxl ? std::string("mxl") : planned.publishUrl}});
+                replay::logInfo("preview_operator_mosaic", {{"operator", std::to_string(planned.op)}, {"url", preview.mxl ? std::string("mxl") : planned.publishUrl},
+                                                               {"composed_on", made.source->composedOnDevice() ? "gpu" : "cpu"}});
                 operatorMosaics.push_back(std::move(made));
             }
             replay::logInfo("preview", {{"mode", "webrtc"}, {"publish", preview.mxl ? "mxl" : preview.ownMediamtx ? "own" : "shared"}, {"url", preview.mxl ? std::string() : preview.publishUrl},
