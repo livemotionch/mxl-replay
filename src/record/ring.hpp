@@ -77,6 +77,8 @@ public:
     // The whole range is first handed to the kernel to read (POSIX_FADV_WILLNEED), so its reads are in flight
     // together and one slow read of a network volume does not hold up the others (1.8.7-lm.26).
     std::uint64_t prefetch(std::uint64_t fromNs, std::uint64_t toNs) const;
+    // The same for the frames' audio only (a few KiB a frame, the pick meters' cameras; 1.8.7-lm.29).
+    std::uint64_t prefetchAudio(std::uint64_t fromNs, std::uint64_t toNs) const;
     // Whether the frame nearest `taiNs` can be read without waiting for the disk: queued for writing, or its
     // record (with its JPEG, or only its audio) read into the page cache, not still being read. Never waits: it
     // reads with RWF_NOWAIT (a copy from the cache); true when no frame is near, or when the kernel cannot be asked

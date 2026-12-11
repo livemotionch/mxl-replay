@@ -713,6 +713,8 @@ private:
         // still (feedPickMeters). pickMetersNs: when they last had a grain (0: not fed).
         std::vector<PeakMeter> pickMeters;
         std::uint64_t pickMetersNs = 0;
+        // The audio of each camera read ahead for the pick meters (1.8.7-lm.29): from, to (0, 0: none yet).
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> pickAudioAhead;
         Frame10 last;
         // The last output picture, replaced (never written into) each grain: a reader (the multiview, the preview)
         // takes a reference under the lock and reads it without.

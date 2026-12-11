@@ -197,6 +197,11 @@ TEST_CASE("a frame is resident while queued or cached, not after it left the pag
         CHECK(ring.resident(2 * kSecond));
         CHECK(ring.resident(3 * kSecond, false));
         CHECK_FALSE(ring.resident(4 * kSecond));
+        // Audio only (the pick meters): the frames' audio is read, their JPEGs are not.
+        CHECK(ring.prefetchAudio(4 * kSecond, 5 * kSecond) == 3 * 1920 * sizeof(float));
+        CHECK(ring.resident(4 * kSecond, false));
+        CHECK(ring.resident(9 * kSecond / 2, false));
+        CHECK(ring.resident(5 * kSecond, false));
     }
     {
         // Frames still in the write queue are in memory.

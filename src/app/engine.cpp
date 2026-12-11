@@ -451,7 +451,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     // The rings are set once by openBuffer, before any channel plays: the loader reads them without the engine lock.
     readAhead_ = std::make_unique<ReadAhead>([this](ReadAhead::Request const& request) {
         auto const* ring = ringOf(request.camera);
-        auto const bytes = ring == nullptr ? 0 : ring->prefetch(request.fromNs, request.toNs);
+        auto const bytes = ring == nullptr ? 0 : request.audioOnly ? ring->prefetchAudio(request.fromNs, request.toNs) : ring->prefetch(request.fromNs, request.toNs);
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(request.channel)}}, static_cast<double>(bytes));
         std::lock_guard lock{readAheadMutex_};
         if (readAheadObserver_)
@@ -5643,7 +5643,15 @@ void Engine::feedPickMeters(int channel, std::unique_lock<std::recursive_mutex>&
                 rings[i] = &cameras_[i].ring;
             }
         }
+        // The output thread never waits for the disk for a meter (1.8.7-lm.29): a camera whose audio there is not
+        // read yet keeps its meter this grain, and the loader reads that camera's audio ahead (only the audio).
+        runtime.pickAudioAhead.resize(n);
+        double const speed = runtime.scheduler.speed;
+        auto const span = static_cast<std::uint64_t>(static_cast<double>(kReadAheadNs) * std::max(1.0, std::fabs(speed)));
+        bool const back = speed < 0;
+        std::vector<bool> fed(n, true);
         lock.unlock();
+        std::vector<std::size_t> unread;
         for (std::size_t i = 0; i < n; ++i)
         {
             if (rings[i] == nullptr)
@@ -5653,10 +5661,45 @@ void Engine::feedPickMeters(int channel, std::unique_lock<std::recursive_mutex>&
             auto const ns = rings[i]->nearestNs(at);
             if (ns != 0 && (ns > at ? ns - at : at - ns) <= house / 2)
             {
-                levels[i] = rings[i]->findNearestAudio(ns);
+                if (rings[i]->resident(ns, false))
+                {
+                    levels[i] = rings[i]->findNearestAudio(ns);
+                }
+                else
+                {
+                    fed[i] = false;
+                    unread.push_back(i);
+                }
             }
         }
         lock.lock();
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            auto& ahead = runtime.pickAudioAhead[i];
+            // Ahead of the position as the channel's own read-ahead, again when half of it is played; at once for a
+            // camera whose audio was not there.
+            bool const unreadHere = std::find(unread.begin(), unread.end(), i) != unread.end();
+            bool const outside = at < ahead.first || at > ahead.second;
+            bool const half = back ? at < ahead.first + span / 2 : at + span / 2 > ahead.second;
+            if (rings[i] != nullptr && (unreadHere || outside || half) && (unreadHere || runtime.scheduler.playing))
+            {
+                auto const from = back ? at - std::min(at, span) : at;
+                auto const to = back ? at : at + span;
+                ahead = {from, to};
+                readAhead_->request({channel, static_cast<int>(i) + 1, from, to, true});
+            }
+        }
+        auto const ac = config_.audioChannels;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (fed[i])
+            {
+                // Frames keep the channels of their time: the meter takes REPLAY_AUDIO_CHANNELS.
+                runtime.pickMeters[i].feed(levels[i].empty() ? levels[i] : fitStoredAudio(levels[i]), ac);
+            }
+        }
+        runtime.pickMetersNs = taiNowNs();
+        return;
     }
     auto const ac = config_.audioChannels;
     for (std::size_t i = 0; i < n; ++i)

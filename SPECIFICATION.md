@@ -209,7 +209,10 @@ of sequences beyond playlists, compressed outputs, HDR.
   audio fading in over two grains. A hold lasts at most `REPLAY_PLAYOUT_DISK_HOLD_MS` (2000; 0:
   never), then the grain waits for the read. Live, black and a channel locked to the first never
   hold. Counted in `playout_disk_holds_total` and `playout_disk_hold_grains_total{channel}`,
-  logged as `playout_disk_hold` at most once per 10 s. When nothing is
+  logged as `playout_disk_hold` at most once per 10 s. The pick meters (an operator's primary
+  channel, every camera's audio at its position) never wait for the disk either (1.8.7-lm.29):
+  a camera whose audio is not read yet keeps its meter that grain, and its audio alone is read
+  ahead. When nothing is
   playing, a channel shows its idle source (configurable: last frame, black, or a
   live input "E2E").
 - A grain that shows the same stored picture as the previous grain (a repeated source frame

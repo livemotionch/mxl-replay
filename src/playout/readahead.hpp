@@ -23,6 +23,8 @@ public:
         int camera = 0;
         std::uint64_t fromNs = 0;
         std::uint64_t toNs = 0;
+        // Only the frames' audio (the pick meters' cameras, 1.8.7-lm.29), not their pictures.
+        bool audioOnly = false;
     };
     // Reads one request's frames on the loader thread.
     using Read = std::function<void(Request const&)>;
@@ -35,7 +37,8 @@ public:
     // Queues the request and returns at once. The oldest requests are dropped when kMaxQueued wait. An urgent
     // request (a frame the output is waiting for) goes before every queued one.
     void request(Request request, bool urgent = false);
-    static constexpr std::size_t kMaxQueued = 16;
+    // 64 since 1.8.7-lm.29 (16 before): the pick meters' audio requests must not push out a channel's own.
+    static constexpr std::size_t kMaxQueued = 64;
     static constexpr int kThreads = 2;
 
 private:

@@ -1342,6 +1342,62 @@ std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) cons
     return read;
 }
 
+std::uint64_t FrameRing::prefetchAudio(std::uint64_t fromNs, std::uint64_t toNs) const
+{
+    auto const& d = *impl_;
+    // Each frame's audio: a few KiB after its JPEG. The descriptors are duplicates, closed at the end.
+    struct Range
+    {
+        int fd = -1;
+        std::uint64_t begin = 0;
+        std::uint64_t end = 0;
+    };
+    std::vector<int> fds;
+    std::vector<Range> ranges;
+    {
+        std::unique_lock lock{d.mutex};
+        std::uint32_t segment = 0;
+        int fd = -1;
+        for (auto it = d.lower(fromNs); it != d.index.end() && it->taiNs <= toNs; ++it)
+        {
+            if (fds.empty() || it->segment != segment)
+            {
+                int const cached = d.readFd(it->segment);
+                segment = it->segment;
+                fd = cached < 0 ? -1 : ::fcntl(cached, F_DUPFD_CLOEXEC, 0);
+                if (fd >= 0)
+                {
+                    fds.push_back(fd);
+                }
+            }
+            if (fd >= 0 && it->audioSamples > 0)
+            {
+                auto const begin = it->offset + kRecordHeaderBytes + it->jpegBytes;
+                ranges.push_back({fd, begin, begin + static_cast<std::uint64_t>(it->audioSamples) * sizeof(float)});
+            }
+        }
+    }
+    for (auto const& range : ranges)
+    {
+        ::posix_fadvise(range.fd, static_cast<off_t>(range.begin), static_cast<off_t>(range.end - range.begin), POSIX_FADV_WILLNEED);
+    }
+    std::uint64_t read = 0;
+    std::vector<char> buffer;
+    for (auto const& range : ranges)
+    {
+        buffer.resize(static_cast<std::size_t>(range.end - range.begin));
+        if (readAll(range.fd, buffer.data(), buffer.size(), range.begin))
+        {
+            read += buffer.size();
+        }
+    }
+    for (int const fd : fds)
+    {
+        ::close(fd);
+    }
+    return read;
+}
+
 bool FrameRing::resident(std::uint64_t taiNs, bool withJpeg) const
 {
     auto const& d = *impl_;
