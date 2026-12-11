@@ -113,7 +113,7 @@ std::vector<sync::Stream> Engine::syncStreams() const
         {"cameras", 25, {"oldest_ns", "newest_ns", "age_s"}, {}},
         {"meters", 25, {"peaks"}, {}},
         {"picks", 25, {"pos_ns", "frame_ns", "offset_ns"}, {}},
-        {"stats", 1, {"frames", "dropped", "phase_missing", "protected_bytes", "disk_bytes", "segments"}, {}},
+        {"stats", 1, {"frames", "dropped", "phase_missing", "protected_bytes", "disk_bytes", "segments", "buffer_s", "space_freed_bytes", "storage_exhausted"}, {}},
         {"storage", 1, {"free_bytes", "storage_bps"}, {}},
     };
 }
@@ -779,7 +779,9 @@ std::vector<std::vector<sync::Row>> Engine::syncRows(bool slow, std::uint64_t st
             auto const index = std::to_string(config_.cameras[i].index);
             syncSlowRows_[0].push_back({index, "[" + index + "," + std::to_string(camera.ring.size()) + "," + std::to_string(camera.dropped) + "," +
                                                    std::to_string(camera.phaseMissing) + "," + std::to_string(camera.ring.protectedBytes()) + "," +
-                                                   std::to_string(camera.ring.diskBytes()) + "," + std::to_string(camera.ring.segmentCount()) + "]"});
+                                                   std::to_string(camera.ring.diskBytes()) + "," + std::to_string(camera.ring.segmentCount()) + "," +
+                                                   num(std::round(camera.ring.bufferSeconds())) + "," + std::to_string(camera.ring.spaceFreedBytes()) + "," +
+                                                   boolean(camera.ring.spaceExhausted()) + "]"});
         }
         syncSlowRows_[1].push_back({"replay", "[\"replay\"," + std::to_string(freeBytes()) + "," + num(storageBps_) + "]"});
     }

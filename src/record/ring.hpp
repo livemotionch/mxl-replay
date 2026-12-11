@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -43,6 +44,15 @@ struct ProtectRange
 // that holds a write up (dirty-page throttling, a network volume) delays only the writer, not the
 // recorder or live playout. A frame that does not fit in the queue is dropped (push() returns false)
 // and counted. 0 writes in push(), on the caller's thread.
+//
+// With a free-space floor (setFreeSpaceFloor, the cameras' rings; 1.8.7-lm.33), the ring also frees
+// space before the retention would: at each new segment it checks the volume of each of its
+// directories and, below the floor, deletes the oldest unprotected segments there (at least as
+// many bytes as its last segment took). The rings with a floor know each other: the oldest
+// unprotected segment on the volume goes first, whichever camera's it is. A write that fails
+// for a full volume (ENOSPC, EDQUOT) frees space the same way and is tried once more. Segments
+// a clip touches are never deleted; when only those are left the ring reports it (spaceExhausted)
+// and a write that does not fit fails as before.
 class FrameRing
 {
 public:
@@ -109,6 +119,39 @@ public:
     [[nodiscard]] std::uint64_t queueDropped() const;
     // The longest single frame write (record header, JPEG and audio) since construction, in seconds.
     [[nodiscard]] double maxWriteSeconds() const;
+
+    // Free space (1.8.7-lm.33). The free bytes each volume keeps: `bytes`, or with 0 1 % of the
+    // volume, at least 1 GiB and at most 20 GiB (never more than a quarter of it). Off until set.
+    void setFreeSpaceFloor(std::uint64_t bytes);
+    struct VolumeSpace
+    {
+        std::uint64_t freeBytes = 0;
+        std::uint64_t totalBytes = 0;
+    };
+    // Tests: the space of a directory's volume (statvfs by default), its volume's name (its st_dev by
+    // default), and a check before each write that returns the errno to fail it with (0: write). Set
+    // before the first push.
+    struct StorageHooks
+    {
+        std::function<std::optional<VolumeSpace>(std::string const& directory)> space;
+        std::function<std::string(std::string const& directory)> volume;
+        std::function<int(std::string const& path, std::uint64_t bytes)> beforeWrite;
+    };
+    void setStorageHooks(StorageHooks hooks);
+    // Segments and bytes of this ring deleted to free space (not by the retention; by any ring on its
+    // volume), and writes that failed for a full volume and went through once space was freed.
+    [[nodiscard]] std::uint64_t spaceFreedSegments() const;
+    [[nodiscard]] std::uint64_t spaceFreedBytes() const;
+    [[nodiscard]] std::uint64_t spaceRetries() const;
+    // True while the volume is below its floor (or full) and only segments a clip keeps are left to
+    // delete: the recording stops when the volume is full.
+    [[nodiscard]] bool spaceExhausted() const;
+    // TAI of the oldest frame of the continuous buffer: the first one after the newest segment the
+    // retention or a lack of space deleted (frames only clips keep are older); oldestNs() when none
+    // was deleted. 0 when the ring is empty.
+    [[nodiscard]] std::uint64_t bufferStartNs() const;
+    // From bufferStartNs() to the newest frame, in seconds: how far the buffer reaches back now.
+    [[nodiscard]] double bufferSeconds() const;
 
 private:
     struct Impl;

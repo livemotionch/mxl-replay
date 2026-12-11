@@ -216,6 +216,7 @@ if(REPLAY_BUILD_TESTS)
     add_executable(unit-tests
         tests/unit/test_main.cpp
         tests/unit/test_replay.cpp
+        tests/unit/test_ring_space.cpp
         tests/unit/test_preview.cpp
         tests/unit/test_flowahead.cpp
         tests/unit/test_tally.cpp

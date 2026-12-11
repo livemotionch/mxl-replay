@@ -527,9 +527,13 @@ void Engine::openBuffer()
     {
         auto const retention = static_cast<std::uint64_t>(camera.bufferHours * 3600.0 * 1e9);
         rings.push_back(std::async(std::launch::async, [dirs = cameraDirs(camera.index), retention, segmentSeconds = config_.segmentSeconds,
-                                                           queue = static_cast<std::uint64_t>(config_.writeQueueMb) << 20]() mutable {
+                                                           queue = static_cast<std::uint64_t>(config_.writeQueueMb) << 20,
+                                                           minFree = static_cast<std::uint64_t>(config_.storageMinFreeMb) << 20]() mutable {
             auto const first = dirs.front();
-            return FrameRing(first, retention, segmentSeconds, queue, std::vector<std::string>(dirs.begin() + 1, dirs.end()));
+            FrameRing ring(first, retention, segmentSeconds, queue, std::vector<std::string>(dirs.begin() + 1, dirs.end()));
+            // A full volume costs the oldest unprotected frames, not the recording (1.8.7-lm.33).
+            ring.setFreeSpaceFloor(minFree);
+            return ring;
         }));
     }
     std::vector<CameraRuntime> cameras;
@@ -5564,6 +5568,12 @@ void Engine::updateMetrics(std::chrono::steady_clock::time_point now)
         metrics_.set("storage_write_max_seconds", labels, static_cast<double>(camera.ring.maxWriteSeconds()));
         metrics_.set("protected_bytes", labels, static_cast<double>(camera.ring.protectedBytes()));
         metrics_.set("disk_bytes", labels, static_cast<double>(camera.ring.diskBytes()));
+        // Free space (1.8.7-lm.33): the buffer as it reaches back now, and what a full volume took from it.
+        metrics_.set("buffer_seconds", labels, camera.ring.bufferSeconds());
+        metrics_.set("storage_space_freed_segments_total", labels, static_cast<double>(camera.ring.spaceFreedSegments()));
+        metrics_.set("storage_space_freed_bytes_total", labels, static_cast<double>(camera.ring.spaceFreedBytes()));
+        metrics_.set("storage_space_retries_total", labels, static_cast<double>(camera.ring.spaceRetries()));
+        metrics_.set("storage_space_exhausted", labels, camera.ring.spaceExhausted() ? 1 : 0);
     }
     // The preview mode, and in WebRTC mode where and how the mosaic is published.
     auto const plan = previewPlan(config_);
@@ -6376,6 +6386,8 @@ std::string Engine::statusJson() const
             << ",\"frames\":" << camera.ring.size() << ",\"dropped\":" << camera.dropped << ",\"phase_missing\":" << camera.phaseMissing
             << ",\"scaled\":" << (camera.scaled ? "true" : "false") << ",\"protected_bytes\":" << camera.ring.protectedBytes()
             << ",\"disk_bytes\":" << camera.ring.diskBytes() << ",\"segments\":" << camera.ring.segmentCount()
+            << ",\"buffer_s\":" << camera.ring.bufferSeconds() << ",\"space_freed_bytes\":" << camera.ring.spaceFreedBytes()
+            << ",\"storage_exhausted\":" << (camera.ring.spaceExhausted() ? "true" : "false")
             << ",\"tally\":" << camera.tally.numeric() << ",\"tally_state\":" << camera.tally.json();
         // The buffer on the timeline; recording: a frame within the last second.
         auto const newest = camera.ring.newestNs();

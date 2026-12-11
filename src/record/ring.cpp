@@ -17,8 +17,9 @@
 #include <mutex>
 #include <optional>
 #include <pthread.h>
-#include <sys/uio.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/uio.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -62,6 +63,7 @@ struct Segment
     std::uint64_t lastNs = 0;
     std::uint64_t bytes = 0;
     int writeFd = -1;
+    std::size_t dir = 0; // index into the ring's directories
 };
 
 std::uint64_t payload(Entry const& entry)
@@ -77,6 +79,23 @@ bool covered(std::vector<ProtectRange> const& ranges, std::uint64_t tai)
 bool overlaps(std::vector<ProtectRange> const& ranges, std::uint64_t first, std::uint64_t last)
 {
     return std::any_of(ranges.begin(), ranges.end(), [&](ProtectRange const& range) { return range.beginNs <= last && range.endNs >= first; });
+}
+
+// A write that failed because the volume (or the quota) is full.
+bool spaceError(int error)
+{
+    return error == ENOSPC || error == EDQUOT;
+}
+
+// A directory as a comparable key: normal form, no trailing separator.
+std::string dirKey(std::filesystem::path const& dir)
+{
+    auto key = dir.lexically_normal().string();
+    while (key.size() > 1 && key.back() == '/')
+    {
+        key.pop_back();
+    }
+    return key;
 }
 
 bool writeAll(int fd, void const* data, std::size_t size)
@@ -324,6 +343,31 @@ struct FrameRing::Impl
     std::uint64_t failedRun = 0;
     double maxWriteSeconds = 0;
 
+    // Free space (1.8.7-lm.33). Settings and hooks are set before the first push. The counters,
+    // `trimmedNs` and `exhausted` are guarded by `mutex`; the log state by `writeMutex` (only the
+    // writer frees space).
+    bool spaceManaged = false;
+    std::uint64_t floorSetting = 0;
+    StorageHooks hooks;
+    std::vector<std::string> dirKeys;
+    std::vector<std::string> dirVolumes; // the volume of each directory (its st_dev, or the hooks')
+
+    // The rings that free space (1.8.7-lm.33): a ring short of space deletes the oldest unprotected segment
+    // on its volume, whichever ring (camera) it belongs to. Lock order: registryMutex, then one ring's
+    // `mutex` at a time; nobody takes registryMutex while holding a ring's `mutex`.
+    static inline std::mutex registryMutex;
+    static inline std::vector<Impl*> registry;
+    std::uint64_t trimmedNs = 0; // the newest frame of a segment the retention or a lack of space deleted
+    std::uint64_t freedSegments = 0;
+    std::uint64_t freedBytes = 0;
+    std::uint64_t spaceRetryCount = 0;
+    bool exhausted = false;
+    std::uint64_t lastSegmentBytes = 0; // the segment closed last
+    std::chrono::steady_clock::time_point spaceLoggedAt{};
+    bool spaceLoggedOnce = false;
+    std::uint64_t spaceLogSegments = 0;
+    std::uint64_t spaceLogBytes = 0;
+
     // The write queue (writeQueueBytes > 0): frames pushed and not yet written, oldest first, all
     // newer than the index. Guarded by `mutex`; the front one stays queued while the writer writes
     // it and leaves the queue in the same locked step that adds it to the index.
@@ -501,6 +545,7 @@ struct FrameRing::Impl
 
     ~Impl()
     {
+        leaveVolumes(); // first: no other ring frees space through this one from now on
         stopWriter();
         if (janitor.joinable())
         {
@@ -731,6 +776,7 @@ struct FrameRing::Impl
         std::uint32_t const seq = nextSegment++;
         Segment segment;
         segment.path = path.string();
+        segment.dir = dirIndexOf(segment.path);
         segment.bytes = kFileHeaderBytes;
         bool any = false;
         auto const add = [&](Entry entry) {
@@ -886,23 +932,293 @@ struct FrameRing::Impl
                 ++it;
                 continue;
             }
-            auto const seq = it->first;
-            auto const first = lower(segment.firstNs);
-            auto const last = upper(segment.lastNs);
-            auto const kept = std::remove_if(first, last, [&](Entry const& entry) {
-                if (entry.segment != seq)
-                {
-                    return false;
-                }
-                payloadTotal -= payload(entry);
-                return true;
-            });
-            index.erase(kept, last);
-            dropReadFd(seq);
-            expired.push_back(segment.path);
-            it = segments.erase(it);
+            expired.push_back(dropSegment(it));
         }
         return expired;
+    }
+
+    // Takes the segment at `it` out of the index with its frames (lock held), moves `it` on and
+    // returns its file, which the caller deletes. The buffer starts after it from now on.
+    std::string dropSegment(std::map<std::uint32_t, Segment>::iterator& it)
+    {
+        auto const seq = it->first;
+        auto const& segment = it->second;
+        auto const first = lower(segment.firstNs);
+        auto const last = upper(segment.lastNs);
+        auto const kept = std::remove_if(first, last, [&](Entry const& entry) {
+            if (entry.segment != seq)
+            {
+                return false;
+            }
+            payloadTotal -= payload(entry);
+            return true;
+        });
+        index.erase(kept, last);
+        dropReadFd(seq);
+        trimmedNs = std::max(trimmedNs, segment.lastNs);
+        auto path = segment.path;
+        it = segments.erase(it);
+        return path;
+    }
+
+    // The first frame after the newest deleted segment (lock held); 0 when there is none.
+    std::uint64_t bufferStart() const
+    {
+        auto const it = trimmedNs == 0 ? index.begin() : upper(trimmedNs);
+        if (it != index.end())
+        {
+            return it->taiNs;
+        }
+        return queue.empty() ? 0 : queue.front()->taiNs;
+    }
+
+    std::optional<VolumeSpace> volumeSpace(std::string const& dir) const
+    {
+        if (hooks.space)
+        {
+            return hooks.space(dir);
+        }
+        struct statvfs st{};
+        if (::statvfs(dir.c_str(), &st) != 0)
+        {
+            return std::nullopt;
+        }
+        auto const unit = static_cast<std::uint64_t>(st.f_frsize);
+        return VolumeSpace{static_cast<std::uint64_t>(st.f_bavail) * unit, static_cast<std::uint64_t>(st.f_blocks) * unit};
+    }
+
+    // The free bytes a volume keeps: the setting, or 1 % of it (1–20 GiB, at most a quarter of it).
+    std::uint64_t floorOf(VolumeSpace const& space) const
+    {
+        if (floorSetting > 0)
+        {
+            return floorSetting;
+        }
+        constexpr std::uint64_t kGiB = 1ull << 30;
+        return std::min(std::clamp(space.totalBytes / 100, kGiB, 20 * kGiB), space.totalBytes / 4);
+    }
+
+    // The index of the directory holding `path` (0 when none matches).
+    std::size_t dirIndexOf(std::string const& path) const
+    {
+        auto const key = dirKey(std::filesystem::path(path).parent_path());
+        for (std::size_t k = 0; k < dirKeys.size(); ++k)
+        {
+            if (dirKeys[k] == key)
+            {
+                return k;
+            }
+        }
+        return 0;
+    }
+
+    std::string volumeOf(std::string const& dir) const
+    {
+        if (hooks.volume)
+        {
+            return hooks.volume(dir);
+        }
+        struct stat st{};
+        return ::stat(dir.c_str(), &st) == 0 ? std::to_string(static_cast<unsigned long long>(st.st_dev)) : "path:" + dirKey(dir);
+    }
+
+    // Joins the registry (again, with the volumes as they are now). writeMutex held.
+    void joinVolumes()
+    {
+        dirVolumes.clear();
+        for (auto const& dir : dirs)
+        {
+            dirVolumes.push_back(volumeOf(dir));
+        }
+        std::lock_guard reg{registryMutex};
+        if (std::find(registry.begin(), registry.end(), this) == registry.end())
+        {
+            registry.push_back(this);
+        }
+    }
+
+    void leaveVolumes()
+    {
+        std::lock_guard reg{registryMutex};
+        registry.erase(std::remove(registry.begin(), registry.end(), this), registry.end());
+    }
+
+    // This ring's oldest finished segment on `volume` that no clip touches (lock held); end() when none.
+    std::map<std::uint32_t, Segment>::iterator oldestFree(std::string const& volume)
+    {
+        for (auto it = segments.begin(); it != segments.end(); ++it)
+        {
+            auto const& segment = it->second;
+            if (segment.writeFd < 0 && segment.dir < dirVolumes.size() && dirVolumes[segment.dir] == volume &&
+                !overlaps(ranges, segment.firstNs, segment.lastNs))
+            {
+                return it;
+            }
+        }
+        return segments.end();
+    }
+
+    // Deletes the oldest finished segments on the volume of dirs[k] that no clip touches, of any ring on
+    // it (the oldest material goes first, whichever camera it is), until `need` bytes are freed, at once
+    // (the caller needs the space now). Returns the bytes freed. writeMutex held.
+    std::uint64_t reclaim(std::size_t k, std::uint64_t need, char const* reason, std::optional<VolumeSpace> space)
+    {
+        std::vector<std::string> paths;
+        std::uint64_t bytes = 0;
+        std::uint64_t start = 0;
+        std::uint64_t newest = 0;
+        bool newlyExhausted = false;
+        bool recoveredNow = false;
+        std::uint64_t kept = 0;
+        {
+            std::lock_guard reg{registryMutex};
+            auto const volume = dirVolumes.at(k);
+            while (bytes < need)
+            {
+                Impl* owner = nullptr;
+                std::uint64_t firstNs = 0;
+                for (auto* ring : registry)
+                {
+                    std::lock_guard lock{ring->mutex};
+                    auto const it = ring->oldestFree(volume);
+                    if (it != ring->segments.end() && (owner == nullptr || it->second.firstNs < firstNs))
+                    {
+                        owner = ring;
+                        firstNs = it->second.firstNs;
+                    }
+                }
+                if (owner == nullptr)
+                {
+                    break;
+                }
+                std::lock_guard lock{owner->mutex};
+                auto it = owner->oldestFree(volume);
+                if (it == owner->segments.end())
+                {
+                    continue; // gone meanwhile (its retention): look again
+                }
+                auto const segmentBytes = it->second.bytes;
+                bytes += segmentBytes;
+                paths.push_back(owner->dropSegment(it));
+                owner->freedSegments += 1;
+                owner->freedBytes += segmentBytes;
+            }
+        }
+        {
+            std::lock_guard lock{mutex};
+            newlyExhausted = paths.empty() && !exhausted;
+            recoveredNow = !paths.empty() && exhausted;
+            exhausted = paths.empty();
+            start = bufferStart();
+            newest = index.empty() ? 0 : index.back().taiNs;
+            for (auto const& [seq, segment] : segments)
+            {
+                (void)seq;
+                kept += segment.bytes;
+            }
+        }
+        for (auto const& path : paths)
+        {
+            ::unlink(indexPathOf(path).c_str());
+            ::unlink(path.c_str());
+        }
+        std::vector<std::pair<std::string, std::string>> fields{{"directory", dirs[k]}, {"reason", reason}};
+        if (space)
+        {
+            fields.emplace_back("free_bytes", std::to_string(space->freeBytes));
+            fields.emplace_back("floor_bytes", std::to_string(floorOf(*space)));
+        }
+        if (newlyExhausted)
+        {
+            fields.emplace_back("kept_bytes", std::to_string(kept));
+            logError("storage_space_exhausted", fields); // only segments clips keep are left: the recording stops when the volume is full
+        }
+        else if (recoveredNow)
+        {
+            logInfo("storage_space_recovered", {{"directory", dirs[k]}});
+        }
+        if (!paths.empty())
+        {
+            spaceLogSegments += paths.size();
+            spaceLogBytes += bytes;
+            auto const now = std::chrono::steady_clock::now();
+            if (!spaceLoggedOnce || now - spaceLoggedAt >= std::chrono::minutes(1))
+            {
+                fields.emplace_back("segments", std::to_string(spaceLogSegments));
+                fields.emplace_back("bytes", std::to_string(spaceLogBytes));
+                fields.emplace_back("buffer_s", std::to_string(newest > start && start != 0 ? (newest - start) / 1000000000ull : 0));
+                fields.emplace_back("retention_s", std::to_string(retentionNs / 1000000000ull));
+                logWarn("storage_space_freed", fields); // the buffer is shorter than set
+                spaceLoggedAt = now;
+                spaceLoggedOnce = true;
+                spaceLogSegments = 0;
+                spaceLogBytes = 0;
+            }
+        }
+        return bytes;
+    }
+
+    // At each new segment: every volume below its floor gets its shortfall back, and at least what the
+    // segment closed last took (the oldest segments on the volume, of any ring). writeMutex held.
+    void keepFloor()
+    {
+        if (!spaceManaged)
+        {
+            return;
+        }
+        bool low = false;
+        for (std::size_t k = 0; k < dirs.size(); ++k)
+        {
+            auto const space = volumeSpace(dirs[k]);
+            if (!space)
+            {
+                continue;
+            }
+            auto const floor = floorOf(*space);
+            if (space->freeBytes >= floor)
+            {
+                continue;
+            }
+            low = true;
+            reclaim(k, std::max(floor - space->freeBytes, lastSegmentBytes), "floor", space);
+        }
+        if (!low)
+        {
+            bool wasExhausted = false;
+            {
+                std::lock_guard lock{mutex};
+                wasExhausted = exhausted;
+                exhausted = false;
+            }
+            if (wasExhausted)
+            {
+                logInfo("storage_space_recovered", {{"directory", directory}});
+            }
+        }
+    }
+
+    // A write of `bytes` into `path` failed for a full volume: frees what it needs, the floor and at
+    // least a segment's worth. Returns the bytes freed. writeMutex held.
+    std::uint64_t makeRoom(std::string const& path, std::uint64_t bytes)
+    {
+        if (!spaceManaged)
+        {
+            return 0;
+        }
+        auto const key = dirKey(std::filesystem::path(path).parent_path());
+        std::size_t k = 0;
+        while (k + 1 < dirs.size() && dirKeys[k] != key)
+        {
+            ++k;
+        }
+        auto const space = volumeSpace(dirs[k]);
+        auto need = std::max(lastSegmentBytes, bytes);
+        if (space)
+        {
+            auto const want = floorOf(*space) + bytes;
+            need = std::max(need, want > space->freeBytes ? want - space->freeBytes : 0);
+        }
+        return reclaim(k, need, "full", space);
     }
 
     // Starts a new segment at `tai`. Called with writeMutex held; takes the lock only
@@ -917,6 +1233,7 @@ struct FrameRing::Impl
             {
                 previous = open->writeFd;
                 open->writeFd = -1;
+                lastSegmentBytes = open->bytes;
                 job = indexJob(segments.rbegin()->first);
             }
         }
@@ -927,6 +1244,7 @@ struct FrameRing::Impl
             job->write();
             handOver(previous, {});
         }
+        keepFloor();
         char name[48];
         std::snprintf(name, sizeof(name), "seg-%020llu.bin", static_cast<unsigned long long>(tai));
         std::uint32_t seq = 0;
@@ -940,33 +1258,42 @@ struct FrameRing::Impl
         for (std::size_t k = 0; k < dirs.size() && fd < 0; ++k)
         {
             path = dirs[(seq + k) % dirs.size()] + "/" + name;
-            fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
-            if (fd < 0)
+            // A full volume gets one more try once space is freed (1.8.7-lm.33).
+            for (int attempt = 0; attempt < 2 && fd < 0; ++attempt)
             {
-                int const error = errno;
+                char const* event = "segment_open_failed";
+                int error = 0;
+                fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+                if (fd < 0)
+                {
+                    error = errno;
+                }
+                else if (int const injected = hooks.beforeWrite ? hooks.beforeWrite(path, kFileHeaderBytes) : 0;
+                         injected != 0 || !writeAll(fd, kMagic, sizeof(kMagic)) || !writeAll(fd, &kVersion, sizeof(kVersion)))
+                {
+                    error = injected != 0 ? injected : errno;
+                    event = "segment_write_failed";
+                    ::close(fd);
+                    fd = -1;
+                    // On a full disk every frame would otherwise leave an empty file behind.
+                    ::unlink(path.c_str());
+                }
+                if (fd >= 0)
+                {
+                    break;
+                }
+                if (attempt == 0 && spaceError(error) && makeRoom(path, kFileHeaderBytes) > 0)
+                {
+                    continue;
+                }
                 std::lock_guard lock{mutex};
                 if (k + 1 == dirs.size())
                 {
-                    failed("segment_open_failed", path, error);
+                    failed(event, path, error);
                     return false;
                 }
                 logWarn("segment_stripe_skipped", {{"path", path}, {"error", std::strerror(error)}});
-                continue;
-            }
-            if (!writeAll(fd, kMagic, sizeof(kMagic)) || !writeAll(fd, &kVersion, sizeof(kVersion)))
-            {
-                int const error = errno;
-                ::close(fd);
-                fd = -1;
-                // On a full disk every frame would otherwise leave an empty file behind.
-                ::unlink(path.c_str());
-                std::lock_guard lock{mutex};
-                if (k + 1 == dirs.size())
-                {
-                    failed("segment_write_failed", path, error);
-                    return false;
-                }
-                logWarn("segment_stripe_skipped", {{"path", path}, {"error", std::strerror(error)}});
+                break;
             }
         }
         Segment segment;
@@ -975,6 +1302,7 @@ struct FrameRing::Impl
         segment.lastNs = tai;
         segment.bytes = kFileHeaderBytes;
         segment.writeFd = fd;
+        segment.dir = dirIndexOf(path);
         std::vector<std::string> expired;
         {
             std::lock_guard lock{mutex};
@@ -998,6 +1326,10 @@ FrameRing::FrameRing(std::string directory, std::uint64_t retentionNs, int segme
         {
             impl_->dirs.push_back(std::move(stripe));
         }
+    }
+    for (auto const& dir : impl_->dirs)
+    {
+        impl_->dirKeys.push_back(dirKey(dir));
     }
     impl_->retentionNs = retentionNs;
     impl_->segmentNs = static_cast<std::uint64_t>(std::max(1, segmentSeconds)) * 1000000000ull;
@@ -1112,12 +1444,35 @@ bool FrameRing::Impl::write(StoredFrame const& frame, StoredFrame const* queued)
     std::memcpy(record + 8, &entry.jpegBytes, 4);
     std::memcpy(record + 12, &entry.audioSamples, 4);
     auto const started = std::chrono::steady_clock::now();
-    bool const ok = writeAll(fd, record, sizeof(record)) && writeAll(fd, frame.jpeg.data(), frame.jpeg.size()) &&
-                    writeAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float));
-    int const error = ok ? 0 : errno;
+    auto const recordBytes = kRecordHeaderBytes + payload(entry);
+    int error = 0;
+    auto const writeRecord = [&] {
+        if (d.hooks.beforeWrite)
+        {
+            if (int const injected = d.hooks.beforeWrite(path, recordBytes); injected != 0)
+            {
+                error = injected;
+                return false;
+            }
+        }
+        bool const done = writeAll(fd, record, sizeof(record)) && writeAll(fd, frame.jpeg.data(), frame.jpeg.size()) &&
+                          writeAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float));
+        error = done ? 0 : errno;
+        return done;
+    };
+    bool ok = writeRecord();
+    bool retried = false;
+    // A full volume (1.8.7-lm.33): cut the partial record off, free space and write it once more.
+    if (!ok && spaceError(error) && d.spaceManaged && ::ftruncate(fd, static_cast<off_t>(entry.offset)) == 0 &&
+        ::lseek(fd, static_cast<off_t>(entry.offset), SEEK_SET) >= 0 && d.makeRoom(path, recordBytes) > 0)
+    {
+        ok = writeRecord();
+        retried = ok;
+    }
     auto const took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::lock_guard lock{d.mutex};
     d.maxWriteSeconds = std::max(d.maxWriteSeconds, took);
+    d.spaceRetryCount += retried ? 1 : 0;
     auto& segment = d.segments.at(entry.segment);
     if (!ok)
     {
@@ -1597,6 +1952,63 @@ double FrameRing::maxWriteSeconds() const
 {
     std::lock_guard lock{impl_->mutex};
     return impl_->maxWriteSeconds;
+}
+
+void FrameRing::setFreeSpaceFloor(std::uint64_t bytes)
+{
+    std::lock_guard writer{impl_->writeMutex};
+    impl_->spaceManaged = true;
+    impl_->floorSetting = bytes;
+    impl_->joinVolumes();
+}
+
+void FrameRing::setStorageHooks(StorageHooks hooks)
+{
+    std::lock_guard writer{impl_->writeMutex};
+    impl_->hooks = std::move(hooks);
+    if (impl_->spaceManaged)
+    {
+        impl_->joinVolumes();
+    }
+}
+
+std::uint64_t FrameRing::spaceFreedSegments() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->freedSegments;
+}
+
+std::uint64_t FrameRing::spaceFreedBytes() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->freedBytes;
+}
+
+std::uint64_t FrameRing::spaceRetries() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->spaceRetryCount;
+}
+
+bool FrameRing::spaceExhausted() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->exhausted;
+}
+
+std::uint64_t FrameRing::bufferStartNs() const
+{
+    std::lock_guard lock{impl_->mutex};
+    return impl_->bufferStart();
+}
+
+double FrameRing::bufferSeconds() const
+{
+    auto const& d = *impl_;
+    std::lock_guard lock{d.mutex};
+    auto const start = d.bufferStart();
+    auto const newest = !d.queue.empty() ? d.queue.back()->taiNs : d.index.empty() ? 0 : d.index.back().taiNs;
+    return start != 0 && newest > start ? static_cast<double>(newest - start) / 1e9 : 0.0;
 }
 
 std::uint64_t segmentBytes(std::string const& directory)

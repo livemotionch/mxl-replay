@@ -167,6 +167,24 @@ of sequences beyond playlists, compressed outputs, HDR.
   message. Sizing formula and measured bitrates per format documented in the README
   (expected order of magnitude: 1080p50 at quality 92 ≈ 150 Mbit/s ≈ 70 GB/h per
   camera; HFR scales with frame rate).
+- **A full volume shortens the buffer, it does not stop the recording** (1.8.7-lm.33).
+  The start check uses an estimate; cameras can write more (on Infomaniak 8 cameras
+  1080p50 wrote about 740 GB/h and filled a 3 TB volume in 3.8 h of a 5 h buffer).
+  Each camera storage volume keeps a free-space floor (`REPLAY_STORAGE_MIN_FREE_MB`;
+  default 1 % of the volume, 1–20 GiB): at each new segment a camera whose volume is
+  below it deletes the oldest segments on that volume that no clip touches, of
+  whichever camera (so the cameras' buffers stay equal), at least as much as its last
+  segment took, before the retention would. A write that still fails for lack of space (`ENOSPC`, `EDQUOT`) frees space
+  the same way and is written once more. Logged as `storage_space_freed` (at most once
+  a minute per camera, with the buffer's length then), counted per camera
+  (`storage_space_freed_segments_total`, `storage_space_freed_bytes_total`,
+  `storage_space_retries_total`); `buffer_seconds` and the `stats` stream's
+  `buffer_s` say how far the buffer reaches back now. Segments a clip touches are
+  never deleted: when only they are left, `storage_space_exhausted` is logged (an
+  error, once until space is back), the metric `storage_space_exhausted` and `stats`'
+  `storage_exhausted` are 1/true, and a frame that does not fit is lost as before
+  (`segment_write_failed`, `storage_write_failed_total`) until a clip is deleted or
+  space is freed.
 - **Protected ranges**: frames referenced by clips are never overwritten; the ring
   skips them. If protected ranges fill the storage beyond `REPLAY_PROTECT_MAX_PCT`
   (default 50 %), new clip creation warns and requires export or deletion.
@@ -1201,6 +1219,7 @@ grain's wait for the recorder).
 | `REPLAY_FORMAT` | `1080p50` (interlaced: `1080i25`, `1080i2997`; §5.1) |
 | `REPLAY_INPUTS` / `REPLAY_CHANNELS` | 4 / 2 |
 | `REPLAY_STORAGE_DIR` | `/data/replay` (local NVMe) |
+| `REPLAY_STORAGE_MIN_FREE_MB` | 0: 1 % of each camera storage volume, at least 1 GiB, at most 20 GiB. Free space a volume keeps; below it the cameras delete their oldest unprotected segments (§4.3, 1.8.7-lm.33) |
 | `REPLAY_BUFFER_HOURS` | 2 (per camera, overridable) |
 | `REPLAY_JPEG_QUALITY` | 92 |
 | `REPLAY_UPLOAD_MAX_MB` | 8192 (largest upload body, 413 above; 0: no limit) |
@@ -1281,8 +1300,11 @@ Metrics (prefix `mxl_replay_`): per camera `record_fps`, `record_dropped_total`
 (grains the source wrote that were not recorded; grains it never wrote, before it
 started or while it stopped, do not count),
 `storage_write_failed_total` (frames lost to a full disk or an I/O error),
+`storage_space_freed_segments_total`, `storage_space_freed_bytes_total`,
+`storage_space_retries_total` and `storage_space_exhausted` (a full volume, §4.3, 1.8.7-lm.33),
 `phase_missing_total`, `record_unsupported_total{camera,reason}` (a routed flow that
-cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds`, `jpeg_encode_seconds`,
+cannot be recorded, once per flow: `interlaced`, 1.7.1; `interlaced_bff`, `interlaced_rate`, `rate`, `raster`, 1.8.0), `buffer_seconds` (how far the buffer reaches back now: from the first frame after the
+newest segment the retention or a full volume deleted to the newest frame; frames only clips keep do not count; 1.8.7-lm.33), `jpeg_encode_seconds`,
 `record_last_frame_age_seconds` (since the newest recorded frame, counted from the
 process start at most; also `last_frame_age_s` per camera in the status); per channel
 `channel_state`, `speed`, `motion_mode` (info), `late_grains_total`,
@@ -1770,7 +1792,7 @@ or nothing.
 | `cameras` | 25/s | the camera | `oldest_ns`, `newest_ns`, `age_s` | none |
 | `meters` | 25/s | `channel:<n>`, `camera:<n>`, `pick:<o>:<c>` | `peaks` | none |
 | `picks` | 25/s | `<o>:<c>` (operator, camera) | `pos_ns`, `frame_ns`, `offset_ns` | none |
-| `stats` | 1/s | the camera | `frames`, `dropped`, `phase_missing`, `protected_bytes`, `disk_bytes`, `segments` | none |
+| `stats` | 1/s | the camera | `frames`, `dropped`, `phase_missing`, `protected_bytes`, `disk_bytes`, `segments`, `buffer_s`, `space_freed_bytes`, `storage_exhausted` (the last three 1.8.7-lm.33, §4.3) | none |
 | `storage` | 1/s | `"replay"` | `free_bytes`, `storage_bps` | none |
 
 - `channels`: `pos_ns` the position (was `position_ns`). `pos_rate` how

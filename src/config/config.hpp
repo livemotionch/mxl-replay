@@ -168,6 +168,9 @@ struct Config
     double storageMinMbps = 100;
     // Per camera: frames queued in memory for the ring's writer thread (MiB); 0 writes on the recorder's thread.
     int writeQueueMb = 128;
+    // Free space each camera storage volume keeps (MiB): below it a camera's ring deletes its oldest
+    // unprotected segments before the retention would. 0: 1 % of the volume, 1–20 GiB (1.8.7-lm.33).
+    int storageMinFreeMb = 0;
     bool odirect = false;
     bool synthetic = false;
     // REPLAY_SYNTHETIC_FILE: raw v210 pictures of the house raster, looped as every camera's input
