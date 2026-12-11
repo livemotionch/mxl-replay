@@ -1,7 +1,5 @@
 #include "tally/state.hpp"
 
-#include "tally/tsl.hpp"
-
 namespace replay
 {
 char const* tallyLinkName(TallyLink link)
@@ -47,17 +45,6 @@ bool TallySlot::applyIs07(TallyKind kind, bool value, TallyLink link)
     return rising;
 }
 
-bool TallySlot::applyTsl(int lh, int rh, int text)
-{
-    bool const wasRed = tslSeen_ && (tslLh_ == 1 || tslText_ == 1);
-    tslSeen_ = true;
-    tslLh_ = lh;
-    tslRh_ = rh;
-    tslText_ = text;
-    bool const red = lh == 1 || text == 1;
-    return !is07() && red && !wasRed;
-}
-
 bool TallySlot::is07() const
 {
     return program_.active || preview_.active;
@@ -65,22 +52,12 @@ bool TallySlot::is07() const
 
 bool TallySlot::program() const
 {
-    if (is07())
-    {
-        return program_.link == TallyLink::Ok && program_.value;
-    }
-    int const tally = effectiveTally(tslLh_, tslRh_, tslText_);
-    return tally == 1 || tally == 3;
+    return program_.link == TallyLink::Ok && program_.value;
 }
 
 bool TallySlot::preview() const
 {
-    if (is07())
-    {
-        return preview_.link == TallyLink::Ok && preview_.value;
-    }
-    int const tally = effectiveTally(tslLh_, tslRh_, tslText_);
-    return tally == 2 || tally == 3;
+    return preview_.link == TallyLink::Ok && preview_.value;
 }
 
 std::string TallySlot::link() const
@@ -91,25 +68,17 @@ std::string TallySlot::link() const
         bool const lost = (program_.active && program_.link == TallyLink::Lost) || (preview_.active && preview_.link == TallyLink::Lost);
         return lost ? "lost" : "ok";
     }
-    return tslSeen_ ? "ok" : "none";
+    return "none";
 }
 
 std::string TallySlot::path() const
 {
-    if (is07())
-    {
-        return "is07";
-    }
-    return tslSeen_ ? "tsl" : "none";
+    return is07() ? "is07" : "none";
 }
 
 int TallySlot::numeric() const
 {
-    if (is07())
-    {
-        return program() ? 1 : preview() ? 2 : 0;
-    }
-    return effectiveTally(tslLh_, tslRh_, tslText_);
+    return program() ? 1 : preview() ? 2 : 0;
 }
 
 std::string TallySlot::json() const

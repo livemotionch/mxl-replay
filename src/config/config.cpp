@@ -299,7 +299,16 @@ std::vector<std::string> configKeys()
         "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "NMOS_DNS_SD", "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_TAGS", "NMOS_HOST_ADDRESS", "WEB_ENABLE",
         "WEB_PORT", "LOG_LEVEL", "LOG_FORMAT", "REPLAY_CONFIG_FILE", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
         "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS", "TSL_ENABLE", "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MOSAIC_OUTPUT", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "PREVIEW_MULTIVIEW_STREAMS"};
+}
+
+bool retiredConfigKey(std::string const& key)
+{
+    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16; the operator mosaics' tile ring,
+    // 1.8.7-lm.22; the TSL tally receiver, 1.8.7-lm.27): ignored where they are still set.
+    static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK", "PREVIEW_OPERATOR_MOSAIC_RING_MB", "TSL_ENABLE",
+        "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+    return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; });
 }
 
 std::string hostnameString()
@@ -597,10 +606,7 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     std::map<std::string, std::string> const& state)
 {
     auto const known = configKeys();
-    // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16; the operator mosaics' tile ring,
-    // 1.8.7-lm.22): ignored where they are still set.
-    static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK", "PREVIEW_OPERATOR_MOSAIC_RING_MB"};
-    auto const isRetired = [](std::string const& key) { return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; }); };
+    auto const isRetired = retiredConfigKey;
     auto rejectUnknown = [&](std::map<std::string, std::string> const& source, char const* origin) {
         for (auto const& [key, value] : source)
         {
@@ -618,6 +624,8 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     {
         values[key] = value;
     }
+    // A retired setting goes no further: not into the settings exported nor into the state file written next.
+    std::erase_if(values, [&](auto const& item) { return isRetired(item.first); });
     auto const platformKey = [&](std::string const& key) {
         return file.count(key) != 0 || (env.count(key) != 0 && (std::find(known.begin(), known.end(), key) != known.end() || knownIndexed(key)));
     };
@@ -632,6 +640,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     // The state file holds what the UI set (1.8.2); a key the platform sets (env, config file) is its.
     for (auto const& [key, value] : state)
     {
+        if (isRetired(key))
+        {
+            continue;
+        }
         if (platformKey(key))
         {
             loaded.droppedStateKeys.push_back(key);
@@ -1073,27 +1085,6 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     if (std::string problem; !Operators::parse(values, cfg.channels, cfg.operators, problem))
     {
         throw ConfigError(problem);
-    }
-    if (!parseBool(take(values, "TSL_ENABLE", "false"), &cfg.tslEnable))
-    {
-        throw ConfigError("TSL_ENABLE must be a boolean");
-    }
-    cfg.tslUdpPort = parseInt("TSL_UDP_PORT", take(values, "TSL_UDP_PORT", "8914"), 1, 65535);
-    cfg.tslTcpPort = parseInt("TSL_TCP_PORT", take(values, "TSL_TCP_PORT", "8915"), 1, 65535);
-    cfg.tslScreen = parseInt("TSL_SCREEN", take(values, "TSL_SCREEN", "-1"), -1, 65535);
-    cfg.tslMap = take(values, "TSL_MAP", "");
-    // display:channel pairs, display 0..65535, channel 1..REPLAY_CHANNELS.
-    std::stringstream map(cfg.tslMap);
-    std::string item;
-    while (std::getline(map, item, ','))
-    {
-        auto const colon = item.find(':');
-        if (colon == std::string::npos)
-        {
-            throw ConfigError("TSL_MAP entries must look like display:channel");
-        }
-        parseInt("TSL_MAP display", item.substr(0, colon), 0, 65535);
-        parseInt("TSL_MAP channel", item.substr(colon + 1), 1, cfg.channels);
     }
     loaded.flat = values;
     return loaded;

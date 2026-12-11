@@ -89,7 +89,6 @@ add_library(replay-core STATIC
     src/playout/shotbox.cpp
     src/playout/transition.cpp
     src/playout/multiview.cpp
-    src/tally/tsl.cpp
     src/tally/state.cpp
     src/library/catalog.cpp
     src/library/tags.cpp

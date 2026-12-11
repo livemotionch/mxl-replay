@@ -964,10 +964,13 @@ The contract of mxl-webrtc-monitor 1.3.0 §6.6.
 - The page posts `{type: "widget-ready"}` once it shows the replay's status, and
   `{type: "widget-size", w, h}` then and on every resize, to `window.parent`.
 
-### 8.8 Tally (NMOS IS-07; TSL UMD 5.0, 1.5.0)
+### 8.8 Tally (NMOS IS-07)
 
-Two paths feed one tally per channel (and per camera, IS-07 only); the engine plays on red
-with what the status shows. The contract is the Livemotion stack's `docs/tally-is07.md`
+IS-07 feeds one tally per channel and per camera; the engine plays on red with what the
+status shows. The replay's own TSL UMD 5.0 receiver (1.5.0) is gone (1.8.7-lm.27): the
+stack imports TSL and ATEM tally and hands it on over IS-07. `TSL_ENABLE`, `TSL_UDP_PORT`,
+`TSL_TCP_PORT`, `TSL_SCREEN` and `TSL_MAP` are accepted and ignored wherever they are still
+set (environment, config file, state file, an imported export) and are not kept. The contract is the Livemotion stack's `docs/tally-is07.md`
 §4.2.1 (lm-mxl-stack).
 
 - **IS-07 (the stack's tally).** Per channel two boolean IS-07 receivers `<channel label>
@@ -984,23 +987,13 @@ with what the status shows. The contract is the Livemotion stack's `docs/tally-i
     after 12 s too.
   - Not connected (IS-05 `master_enable: false`): off, link `none`.
   - Numeric `tally`: Program 1 (red), Preview only 2 (green), both 1, else 0.
-  - While a channel's IS-07 receivers are activated, its TSL tally is ignored (kept, and
-    used again when they are disconnected).
-- **TSL** (the replay without the stack):
-
-- The receiver of mxl-webrtc-monitor 1.2.0 (a port of mxl-multiviewer's): `TSL_ENABLE`
-  (default false), UDP on `TSL_UDP_PORT` (8914) and TCP with DLE/STX framing on
-  `TSL_TCP_PORT` (8915), UTF-16 or ASCII text, `TSL_SCREEN` (-1: every screen) and
-  `TSL_MAP` (`display:channel,…`; empty: display `i` is channel `i+1`). The ports sit next
-  to the multiviewer's (8910/8911) and the monitor's (8912/8913). A port that cannot be
-  bound exits 75. The source is the platform's tally controller.
-- On the rising edge of red (LH, or the text tally) on a channel whose shot is cued or
+- On the rising edge of red (Program) on a channel whose shot is cued or
   paused, the channel plays (the path of `POST /api/v1/control {"action":"play"}`), when
   `CH<n>_PLAY_ON_TALLY` is true (default; Settings, `POST
   /api/v1/channels/{n}/play-on-tally {"enable": bool}`, kept in the state directory and
   the config export). A steady red does not play again; live, playing, ended and idle
   channels are not touched. Each play logs `tally_play` with its `path`.
-- With IS-07 only a red that rises on a live link plays: Program going from off to on
+- Only a red that rises on a live link plays: Program going from off to on
   between two states of one connection. The first state after an activation or after a
   lost link is the baseline and never plays (a reconnect that reports red again, or red
   that rose while the link was lost, does not play); a lost link never plays. Preview
@@ -1008,15 +1001,13 @@ with what the status shows. The contract is the Livemotion stack's `docs/tally-i
 - Status `lists_version` (1.8.7-lm.13): counts up at every change of the lists a client shows (clips, playlists,
   tags, marks, audio items; a successful write to their API, an import, a render's clip). A client reads its lists
   again when it changes, from the status the events WebSocket pushes, instead of polling them.
-- Status (and the `/api/v1/events` WebSocket, which sends the status): `tsl_enable`; per
-  channel `play_on_tally`, `tsl_lh`, `tsl_rh`, `tsl_text_tally`, `tally` (IS-07 as above;
-  TSL: text, else RH, else LH), `tally_play_ns` (TAI of the last red-light play) and
+- Status (and the `/api/v1/events` WebSocket, which sends the status): per channel
+  `play_on_tally`, `tally` (as above), `tally_play_ns` (TAI of the last red-light play) and
   `tally_state` `{"program": bool, "preview": bool, "link": "ok"|"lost"|"none", "path":
-  "is07"|"tsl"|"none"}`; per camera `tally` and `tally_state` (IS-07). Link changes log
-  `tally_link`.
-- Metrics: `tsl_packets_total`, `tsl_errors_total`, `tally_plays_total{channel,path}`
-  (`path` `is07` or `tsl`), `tally_latency_seconds` (histogram: receipt − the state's
-  `creation_timestamp`, IS-07).
+  "is07"|"none"}`; per camera `tally` and `tally_state`. Link changes log `tally_link`.
+  (`tsl_enable`, `tsl_lh`, `tsl_rh` and `tsl_text_tally` are gone with the TSL receiver.)
+- Metrics: `tally_plays_total{channel,path}` (`path` `is07`), `tally_latency_seconds`
+  (histogram: receipt − the state's `creation_timestamp`).
 
 ### 8.9 Operators and multiview
 
@@ -1093,7 +1084,7 @@ grain's wait for the recorder).
   tile whose `(camera, frame)` did not change is not decoded or scaled again.
 - Overlays (a port of mxl-multiviewer's overlay; Blend2D and DejaVu Sans, an 8×8 bitmap
   font in a build without Blend2D), redrawn only when their text changes:
-  - channel tile: the TSL tally border and a *controlled* outline (thicker on the primary)
+  - channel tile: the tally border and a *controlled* outline (thicker on the primary)
     on the picture's edge; in the caption band its state (LIVE, PLAY with speed, PAUSE,
     CUE, …), label and output timecode;
   - camera tile: a thin border and NO FRAME on the picture; in the caption band its colour
@@ -1230,8 +1221,6 @@ grain's wait for the recorder).
 | `PREVIEW_MOSAIC_SCALE` | 1 (2: twice the mosaic tiles) |
 | `PREVIEW_OPERATOR_MOSAIC` | false (true: a mosaic per operator, camera tiles at its synced pick) |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` |
-| `TSL_ENABLE` / `TSL_UDP_PORT` / `TSL_TCP_PORT` | false / 8914 / 8915 (§8.8) |
-| `TSL_SCREEN` / `TSL_MAP` | -1 / empty (display `i` is channel `i+1`) |
 | `CH<n>_PLAY_ON_TALLY` | true |
 | `CH<n>_IDLE_PLAYLIST` | empty (none; §7) |
 | `REPLAY_OPERATORS` | 1 (1–8; §8.9) |
@@ -1286,7 +1275,7 @@ and in WebRTC mode `preview_publish_mode{mode}` (own, shared),
 `preview_encode_seconds` (histogram: copy, encode, send of one picture), per multiview stream
 `preview_publish_state{stream,state}`, `preview_multiview_frames_total{operator}` and
 `preview_multiview_encode_seconds{operator}` (histogram: scale, convert, encode, send), and in own mode
-`preview_mediamtx_restarts_total`; tally `tsl_packets_total`, `tsl_errors_total`, per
+`preview_mediamtx_restarts_total`; tally per
 channel `tally_plays_total{channel,path}` and the histogram `tally_latency_seconds` (§8.8); multiview `multiview_tiles_total{operator,result}`,
 `multiview_compose_seconds{operator}` (histogram), `multiview_late_total{operator}` and
 `multiview_compose_skipped_total{operator}` (§8.9); jobs `jobs_held_seconds_total{kind}` (`render`,
@@ -1337,7 +1326,7 @@ Deployment:
   activation of an input before the flow exists.
 - NMOS conformance: AMWA IS-04-01, IS-05-01, IS-05-02, BCP-007-03-01.
 - Tally over IS-07: unit tests for the mapping, the rising edge, a reconnect that does not
-  replay, a lost link that never plays and TSL ignored while IS-07 is connected, and for
+  replay, a lost link that never plays, the retired TSL settings ignored, and for
   the receivers' resources; `tests/integration/tally_is07.sh` runs the replay against a
   fake IS-07 source (`is07_fake_source.py`): activation over IS-05, subscription, state,
   play on a rising red, lost (source gone, 12 s silent), reconnect, deactivation.
@@ -1570,7 +1559,6 @@ the field of `GET /api/v1/status` or the list it comes from.
 | `nvof_grid` | int | | same |
 | `jpeg`, `codec` | str | picture backend and codec | same |
 | `jpeg_bit_depth` | int | | same |
-| `tsl_enable` | bool | | same |
 | `audio_channels` | int | per camera and channel | same |
 | `local_jobs` | str | `fallback` or `never` | same |
 | `preview` | object | the status's `preview` without `frames` (in every stream too): `mode`, `publish`, `publish_url`, `path_prefix`, `path`, `state`, `error`, `encoder`, `mediamtx` `{running, restarts}`, `streams` `[{kind, operator?, path, state, error, encoder, width?, height?}]`; set whole when it changes | `preview` |
@@ -1608,9 +1596,8 @@ are in the `channels` stream, the meters in `meters`.
 | `lock` | bool | locked to the first channel | `lock` |
 | `play_on_tally` | bool | | same |
 | `idle_playlist` | str | | same |
-| `tally` | int | 0 off, 1 red, 2 green, 3 amber | `tally` |
+| `tally` | int | 0 off, 1 red, 2 green | `tally` |
 | `tally_state` | object | `{program, preview, link, path}` | same |
-| `tsl_lh`, `tsl_rh`, `tsl_text_tally` | int | | same |
 | `tally_play_ns` | int | when red last played it | same |
 | `own_audio` | bool | the entry's own audio | `own_audio` |
 | `transition` | object\|null | the transition into the entry: `{kind: "cut"\|"mix", frames, audio_frames}`; null when none runs | `transition` without `done` |
@@ -2165,7 +2152,7 @@ for every client, in the command's batch.
 | `POST /api/v1/uploads` (written to a file as it arrives, one at a time, admitted by size) | `POST /api/v2/uploads`, the same |
 | WHEP and HLS of the own MediaMTX (`MEDIAMTX_WHEP_PORT`, `MEDIAMTX_HLS_PORT`, ICE) | unchanged (not on `WEB_PORT`) |
 | NMOS Node API and IS-05 (`NMOS_PORT`), IS-07 events WebSocket (`NMOS_PORT + 1`) | unchanged |
-| TSL UMD 5.0 (`TSL_UDP_PORT`, `TSL_TCP_PORT`) | unchanged |
+| TSL UMD 5.0 (`TSL_UDP_PORT`, `TSL_TCP_PORT`) | removed in 1.8.7-lm.27 (the stack imports TSL; tally over IS-07) |
 | The worker protocol (`mxl-replay-worker`'s `/v1/…`, docs/worker-protocol.md; the replay is its client) | unchanged |
 | `/` | a plain text line: `mxl-replay <version>: API at /api/v2` |
 

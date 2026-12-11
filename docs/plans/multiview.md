@@ -99,7 +99,7 @@ live delay).
 - Overlays drawn into the picture: port of mxl-multiviewer's `src/media/overlay.{hpp,cpp}` (Apache-2.0,
   Blend2D 0.21.2 via FetchContent, DejaVu Sans, font8x8 fallback); credit in `NOTICE`. RGBA overlay
   blended onto v210; redrawn only when its text changes (timecodes at the tile rate).
-  - Channel tile: label, state (LIVE/PLAY/PAUSE/CUE/…) and speed, output timecode, TSL tally border, a
+  - Channel tile: label, state (LIVE/PLAY/PAUSE/CUE/…) and speed, output timecode, tally border, a
     "controlled" outline on controlled channels (thicker on the primary).
   - Camera tile: label and colour swatch, timecode of the frame shown, `NO FRAME`, a strip in each
     playing channel's colour for every channel showing this camera (any operator; red when that channel's

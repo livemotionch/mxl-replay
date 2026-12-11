@@ -205,9 +205,6 @@ std::vector<sync::Entity> Engine::syncChannels()
         f.add("idle_playlist", str(cfg.idlePlaylist));
         f.add("tally", integer(channel.tally.numeric()));
         f.add("tally_state", channel.tally.json());
-        f.add("tsl_lh", integer(channel.tally.tslLh()));
-        f.add("tsl_rh", integer(channel.tally.tslRh()));
-        f.add("tsl_text_tally", integer(channel.tally.tslText()));
         f.add("tally_play_ns", integer(channel.tallyPlayNs));
         f.add("own_audio", boolean(channel.ownAudio));
         f.add("transition", channel.mix.active ? std::string("{\"kind\":\"") + (channel.mix.videoFrames > 0 ? "mix" : "cut") +
@@ -323,7 +320,6 @@ sync::Entity Engine::syncConfig()
     f.add("jpeg", str(jpegRuntimeBackend()));
     f.add("codec", str(pictureCodecName(config_.codec)));
     f.add("jpeg_bit_depth", integer(jpegStorageBitDepth()));
-    f.add("tsl_enable", boolean(config_.tslEnable));
     f.add("audio_channels", integer(config_.audioChannels));
     f.add("local_jobs", str(localJobsName(config_.localJobs)));
     f.add("preview", previewStatusJson(config_, previewStatus_ ? previewStatus_() : PreviewStatus{}, false));

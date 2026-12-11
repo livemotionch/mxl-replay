@@ -82,7 +82,7 @@ struct ChannelConfig
     FlowModuleKind flow = FlowModuleKind::DisCuda;
     int atmosCamera = 0;
     bool lockToFirst = false;
-    // A rising red tally (TSL) plays the channel's Cued or Paused shot (CH<n>_PLAY_ON_TALLY).
+    // A rising red tally (IS-07 Program) plays the channel's Cued or Paused shot (CH<n>_PLAY_ON_TALLY).
     bool playOnTally = true;
     // The playlist the channel loops when nothing else plays (CH<n>_IDLE_PLAYLIST; empty: none).
     std::string idlePlaylist;
@@ -227,13 +227,6 @@ struct Config
     int mediamtxWhepPort = 8689;
     int mediamtxHlsPort = 8688;
     int mediamtxIcePort = 8489;
-    // TSL UMD 5.0 tally (SPECIFICATION.md §8.8). The ports are next to the multiviewer's (8910/8911) and the
-    // monitor's (8912/8913), so all three can share a host network.
-    bool tslEnable = false;
-    int tslUdpPort = 8914;
-    int tslTcpPort = 8915;
-    int tslScreen = -1;
-    std::string tslMap;
     std::string logLevel = "info";
     std::string logFormat = "json";
     std::string configFile;
@@ -256,6 +249,8 @@ struct LoadedConfig
 };
 
 [[nodiscard]] std::vector<std::string> configKeys();
+// A setting of something removed (TSL_ENABLE, …): accepted wherever it is still set, and ignored.
+[[nodiscard]] bool retiredConfigKey(std::string const& key);
 [[nodiscard]] LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<std::string, std::string> const& file,
     std::map<std::string, std::string> const& state = {});
 [[nodiscard]] std::map<std::string, std::string> readConfigFile(std::string const& path);

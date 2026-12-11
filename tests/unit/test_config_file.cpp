@@ -55,7 +55,7 @@ TEST_CASE("config.json round trip keeps quotes, backslashes, unicode and JSON in
         {"CAM1_LABEL", R"(C:\cams\one \" two)"},
         {"CH2_LABEL", "Zürich – 東京 🎥"},
         {"NMOS_LABEL", "tab\there\nnew line, comma: colon {brace} [bracket]"},
-        {"TSL_MAP", ""},
+        {"CH1_IDLE_PLAYLIST", ""},
     };
     auto const path = dir / "config.json";
     writeText(path, configFileJson(values));

@@ -174,8 +174,8 @@ The pair's **control mode**:
 
 ### 4.5 Tally
 
-- PGM gets the channel's TSL tally as today. PRV is not on air, and the UI shows it green
-  (the preview colour) whatever TSL says.
+- PGM gets the channel's tally (IS-07) as today. PRV is not on air, and the UI shows it green
+  (the preview colour) whatever the tally says.
 - **Take on red** (`CH<n>_TAKE_ON_TALLY`, default false, Settings): on the rising edge of red
   on PGM with a PRV shot that is cued or paused, the replay takes with the pair's defaults
   and plays. It replaces *play on red* (§8.8) for that channel while the pair exists. A

@@ -2,7 +2,8 @@
 # IS-07 tally (SPECIFICATION.md §8.8) against a fake IS-07 source (is07_fake_source.py): the receivers as the
 # stack's contract has them (lm-mxl-stack docs/tally-is07.md §4.2.1), activation over IS-05, the subscription,
 # state to the channel's and the camera's tally, play on a rising red, a lost link (connection gone, and 12 s
-# without a message), reconnect without a replay, deactivation.
+# without a message), reconnect without a replay, deactivation. The retired TSL settings of an older instance are
+# set (1.8.7-lm.27): the replay starts, ignores them and binds no TSL port.
 set -euo pipefail
 BIN=${1:-./build/mxl-replay}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -64,7 +65,10 @@ MXL_OUTPUT_DOMAIN_ID=44444444-4444-4444-4444-444444444447 \
 MXL_CLEANUP_ON_EXIT=true \
 SHUTDOWN_TIMEOUT_S=10 \
 HOST_ID=ci-replay \
-TSL_ENABLE=false \
+TSL_ENABLE=true \
+TSL_UDP_PORT=18914 \
+TSL_TCP_PORT=18915 \
+TSL_MAP=0:1 \
 "$BIN" >"$DIR/log.txt" 2>&1 &
 PID=$!
 
@@ -77,6 +81,11 @@ for _ in $(seq 1 200); do
   fi
   sleep 0.1
 done
+if grep -q -E "TSL_|tsl_" "$DIR/log.txt"; then
+  echo "the retired TSL settings were not ignored"
+  grep -E "TSL_|tsl_" "$DIR/log.txt"
+  exit 1
+fi
 
 if ! python3 "$ROOT/tests/integration/tally_is07_driver.py" "http://127.0.0.1:${PORT}" "http://127.0.0.1:${NMOS_PORT_VALUE}" "$SOURCE_PORT" \
   "$ROOT/tests/integration/is07_fake_source.py"; then

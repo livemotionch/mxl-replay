@@ -1,8 +1,7 @@
 #pragma once
 
-// The tally of one slot (a channel or a camera), from either path: NMOS IS-07 (the stack's tally, two boolean
-// receivers per slot) or TSL UMD 5.0 (a channel only, the replay without the stack). Source-neutral: the engine
-// acts on what this reports, and the status shows the same (SPECIFICATION.md §8.8).
+// The tally of one slot (a channel or a camera) over NMOS IS-07: the stack's tally, two boolean receivers per slot.
+// The engine acts on what this reports, and the status shows the same (SPECIFICATION.md §8.8).
 
 #include <string>
 
@@ -30,9 +29,6 @@ public:
     // went from off to on between two states of one live connection. The first state after an activation or a
     // lost link is the baseline and never plays; a lost link never plays.
     bool applyIs07(TallyKind kind, bool value, TallyLink link);
-    // A TSL display for this slot. True on a rising red (LH or the text tally) while no IS-07 receiver is
-    // activated; with one activated the TSL tally is kept but ignored.
-    bool applyTsl(int lh, int rh, int text);
 
     // An IS-07 receiver is activated (connected over IS-05): IS-07 is the slot's path.
     [[nodiscard]] bool is07() const;
@@ -40,16 +36,12 @@ public:
     [[nodiscard]] bool preview() const;
     // "ok", "lost" or "none".
     [[nodiscard]] std::string link() const;
-    // "is07", "tsl" or "none".
+    // "is07" or "none".
     [[nodiscard]] std::string path() const;
-    // 0 off, 1 red, 2 green, 3 amber. IS-07: Program 1, Preview only 2 (both: 1). TSL: the display's tally.
+    // 0 off, 1 red, 2 green: Program 1, Preview only 2 (both: 1).
     [[nodiscard]] int numeric() const;
     // {"program":…,"preview":…,"link":…,"path":…}
     [[nodiscard]] std::string json() const;
-
-    [[nodiscard]] int tslLh() const { return tslLh_; }
-    [[nodiscard]] int tslRh() const { return tslRh_; }
-    [[nodiscard]] int tslText() const { return tslText_; }
 
 private:
     struct Receiver
@@ -61,10 +53,6 @@ private:
     };
     Receiver program_;
     Receiver preview_;
-    bool tslSeen_ = false;
-    int tslLh_ = 0;
-    int tslRh_ = 0;
-    int tslText_ = 0;
 };
 
 [[nodiscard]] char const* tallyLinkName(TallyLink link);

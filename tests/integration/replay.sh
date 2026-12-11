@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the replay, wait until it is ready (including NMOS registration when a
-# registry is configured), check the API (transport, TSL, operators and the
+# registry is configured), check the API (transport, operators and the
 # multiview of OP1_MULTIVIEW), then SIGTERM it. With MXL_CLEANUP_ON_EXIT the
 # process removes only its own output domain, and the registry sees a DELETE.
 set -euo pipefail
@@ -11,8 +11,6 @@ PORT=${REPLAY_TEST_PORT:-18150}
 NMOS_PORT_VALUE=${REPLAY_TEST_NMOS_PORT:-18152}
 REG_PORT=${REPLAY_TEST_REG_PORT:-18160}
 QUERY_PORT=${REPLAY_TEST_QUERY_PORT:-18161}
-TSL_UDP=${REPLAY_TEST_TSL_UDP_PORT:-18914}
-TSL_TCP=${REPLAY_TEST_TSL_TCP_PORT:-18915}
 PID=""
 REGPID=""
 cleanup() {
@@ -69,9 +67,6 @@ MXL_OUTPUT_DOMAIN_ID=44444444-4444-4444-4444-444444444444 \
 MXL_CLEANUP_ON_EXIT=true \
 SHUTDOWN_TIMEOUT_S=10 \
 HOST_ID=ci-replay \
-TSL_ENABLE=true \
-TSL_UDP_PORT="$TSL_UDP" \
-TSL_TCP_PORT="$TSL_TCP" \
 "$BIN" >"$DIR/log.txt" 2>&1 &
 PID=$!
 
@@ -106,19 +101,6 @@ curl -sf "http://127.0.0.1:${PORT}/api/v2/state" | grep -q cameras
 curl -sf "http://127.0.0.1:${PORT}/api/v2/nmos" | grep -q "$HOST_ADDRESS"
 curl -sf -X POST "http://127.0.0.1:${PORT}/api/v2/channels/1/transport" \
   -H 'content-type: application/json' -d '{"command":"pause"}' | grep -q '"rev":' 
-# TSL: LH red on display 0 (channel 1) plays the paused channel over UDP; off, pause and red again over TCP.
-tsl() {
-  python3 - "$@" <<'EOF'
-import socket, struct, sys
-proto, port, control = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-packet = struct.pack("<HBBHHHH", 10, 0, 0, 0, 0, control, 0)
-if proto == "udp":
-    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(packet, ("127.0.0.1", port))
-else:
-    with socket.create_connection(("127.0.0.1", port)) as s:
-        s.sendall(b"\xfe\x02" + packet + b"\xfe\x03")
-EOF
-}
 shot_is() {
   for _ in $(seq 1 40); do
     if curl -sf "http://127.0.0.1:${PORT}/api/v2/state/channels/1" | grep -q "\"shot\":\"$1\""; then
@@ -131,15 +113,17 @@ shot_is() {
   return 1
 }
 shot_is paused
-tsl udp "$TSL_UDP" 16
+# Play, pause and play again over the API (play on a red tally: tests/integration/tally_is07.sh).
+transport() {
+  curl -sf -X POST "http://127.0.0.1:${PORT}/api/v2/channels/1/transport" \
+    -H 'content-type: application/json' -d "{\"command\":\"$1\"}" | grep -q '"rev":'
+}
+transport play
 shot_is playing
-tsl tcp "$TSL_TCP" 0
-curl -sf -X POST "http://127.0.0.1:${PORT}/api/v2/channels/1/transport" \
-  -H 'content-type: application/json' -d '{"command":"pause"}' | grep -q '"rev":' 
-tsl tcp "$TSL_TCP" 16
+transport pause
+shot_is paused
+transport play
 shot_is playing
-curl -sf "http://127.0.0.1:${PORT}/metrics" | grep -q 'mxl_replay_tally_plays_total{channel="1",path="tsl"} 2'
-test "$(grep -c '"tally_play"' "$DIR/log.txt")" = 2
 # Operators (docs/plans/multiview.md): one operator owns both channels and controls channel 1.
 API="http://127.0.0.1:${PORT}/api/v2"
 # jq-free JSON checks: `json_ok <url> <python expression on d>`.

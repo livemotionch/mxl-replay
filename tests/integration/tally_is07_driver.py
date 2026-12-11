@@ -132,7 +132,9 @@ try:
     assert channel("tally") == 1
     wait("camera red", tally_is({"program": True, "preview": False, "link": "ok", "path": "is07"}, camera=True))
     assert metric('mxl_replay_tally_plays_total{channel="1",path="is07"}') == 1
-    assert metric('mxl_replay_tally_plays_total{channel="1",path="tsl"}') == 0
+    # No TSL path any more (1.8.7-lm.27).
+    text = urllib.request.urlopen(API + "/metrics", timeout=5).read().decode()
+    assert "tsl_" not in text and 'path="tsl"' not in text
     assert metric("mxl_replay_tally_latency_seconds_count") >= 3
 
     # Health commands every 5 s.

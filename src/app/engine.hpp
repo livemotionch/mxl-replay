@@ -25,7 +25,6 @@
 #include "sync/hub.hpp"
 #include "sync/store.hpp"
 #include "tally/state.hpp"
-#include "tally/tsl.hpp"
 
 #include <array>
 #include <atomic>
@@ -112,7 +111,7 @@ struct MultiviewState
         std::string state; // LIVE, PLAY, PAUSE, CUE, END, BLACK
         double speed = 1;
         std::string timecode; // of its last output grain
-        int tally = 0;        // 0 off, 1 red, 2 green, 3 amber (IS-07, else TSL)
+        int tally = 0;        // 0 off, 1 red, 2 green (IS-07)
         bool controlled = false;
         bool primary = false;
         bool hasPicture = false;
@@ -228,15 +227,11 @@ public:
     void setLock(int channel, bool enabled);
     // CH<n>_PLAY_ON_TALLY, kept in the state directory's config.json. False with `error` when it cannot be written.
     bool setPlayOnTally(int channel, bool enabled, std::string& error);
-    // A TSL UMD 5.0 message (SPECIFICATION.md §8.8): the displays of TSL_SCREEN set the tally of the channels TSL_MAP
-    // gives them. A rising red (LH or the text tally) on a channel with CH<n>_PLAY_ON_TALLY plays its Cued or Paused
-    // shot, as `transport` `play` does. Counts the packet and its errors.
-    void applyTally(TslMessage const& message);
     // A report from an IS-07 tally receiver (SPECIFICATION.md §8.8; the stack's docs/tally-is07.md): channel `index`
     // (`camera` false) or camera `index`, its Program or Preview receiver, the value and the receiver's link, and the
-    // state's origin and creation timestamps (TAI ns, 0 when not known). While a channel's IS-07 receivers are
-    // activated its TSL tally is ignored. A rising red seen on a live link plays as a TSL red does; the first state
-    // after an activation or a lost link never plays. Observes tally_latency_seconds (receipt - creation).
+    // state's origin and creation timestamps (TAI ns, 0 when not known). A rising red seen on a live link plays the
+    // channel's Cued or Paused shot (CH<n>_PLAY_ON_TALLY), as `transport` `play` does; the first state after an
+    // activation or a lost link never plays. Observes tally_latency_seconds (receipt - creation).
     void applyTallyInput(bool camera, int index, TallyKind kind, bool value, TallyLink link, std::int64_t originNs, std::int64_t creationNs);
 
     // Operators (docs/plans/multiview.md §1): only this changes what an operator controls (no channel command, tally,
@@ -749,7 +744,7 @@ private:
         std::uint64_t diskHoldSinceNs = 0;
         std::uint64_t diskHoldAskedNs = 0;
         LogLimit diskHoldLog;
-        // The channel's tally (IS-07 or the last TSL display) and when red last played the channel (TAI ns).
+        // The channel's tally (IS-07) and when red last played the channel (TAI ns).
         TallySlot tally;
         std::uint64_t tallyPlayNs = 0;
         // The channel plays its idle playlist (looped, every entry plays on).

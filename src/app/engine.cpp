@@ -423,7 +423,6 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         metrics_.inc("interpolation_fallbacks_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("live_raw_pictures_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}, {"path", "is07"}}, 0);
-        metrics_.inc("tally_plays_total", {{"channel", std::to_string(index)}, {"path", "tsl"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "cut"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "mix"}}, 0);
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(index)}}, 0);
@@ -436,11 +435,6 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     metrics_.inc("jobs_held_seconds_total", {{"kind", "export"}}, 0);
     // IS-07 tally: creation_timestamp to receipt (the stack's docs/tally-is07.md §4.3).
     metrics_.setBounds("tally_latency_seconds", {0.001, 0.002, 0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.5, 1});
-    if (config_.tslEnable)
-    {
-        metrics_.inc("tsl_packets_total", {}, 0);
-        metrics_.inc("tsl_errors_total", {}, 0);
-    }
     if (effective_.empty())
     {
         std::istringstream lines(exportKeyValue(config_));
@@ -3363,45 +3357,6 @@ bool Engine::saveSettings(std::string& error) const
     return writeConfigFile(config_.stateDir + "/config.json", settings_, error);
 }
 
-void Engine::applyTally(TslMessage const& message)
-{
-    metrics_.inc("tsl_packets_total");
-    if (!message.error.empty())
-    {
-        metrics_.inc("tsl_errors_total");
-        return;
-    }
-    bool played = false;
-    {
-        std::lock_guard lock{mutex_};
-        for (auto const& display : message.displays)
-        {
-            if (config_.tslScreen >= 0 && display.screen != config_.tslScreen)
-            {
-                continue;
-            }
-            int const channel = channelForDisplay(config_.tslMap, display.index);
-            if (channel < 1 || channel > static_cast<int>(channels_.size()))
-            {
-                continue;
-            }
-            auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
-            // Only the rising edge: a red that stays on (the controller repeats it) never plays again. Ignored while
-            // the channel's IS-07 receivers are activated (the TSL tally is still kept).
-            if (!runtime.tally.applyTsl(display.lh, display.rh, display.text))
-            {
-                continue;
-            }
-            played = playOnTally(channel, "tsl", "display", std::to_string(display.index)) || played;
-        }
-    }
-    // As after an API command: the flows of the next grains start now.
-    if (played && bufferReady_)
-    {
-        planFlows();
-    }
-}
-
 bool Engine::playOnTally(int channel, char const* path, char const* key, std::string const& value)
 {
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
@@ -4959,6 +4914,10 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
             for (auto const& [key, value] : object.members)
             {
+                if (retiredConfigKey(key))
+                {
+                    continue; // an older export's setting of something removed (TSL_ENABLE, …)
+                }
                 // An export has no worker tokens: a worker listed with the same name and URL keeps its own.
                 auto const text = key == "REPLAY_WORKERS" && effective_.count(key) ? keepWorkerTokens(value.text, effective_.at(key)) : value.text;
                 merged[key] = text;
@@ -4970,8 +4929,8 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_PORT", "NMOS_SEED", "NMOS_LABEL", "NMOS_HOST_ADDRESS", "MXL_OUTPUT_DOMAIN_DIR", "MXL_OUTPUT_DOMAIN_ID", "NMOS_REGISTRY_ADDRESS",
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
-            "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
-            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_WORKER_TOKEN_FILE", "REPLAY_WORKER_TOKENS", "REPLAY_WORKER_TOKENS_FILE", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
+            "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT",
+            "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_WORKER_TOKEN_FILE", "REPLAY_WORKER_TOKENS", "REPLAY_WORKER_TOKENS_FILE", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};
@@ -5028,8 +4987,6 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
                 config_.channelList[i].idlePlaylist = loaded.config.channelList[i].idlePlaylist;
             }
         }
-        config_.tslScreen = loaded.config.tslScreen;
-        config_.tslMap = loaded.config.tslMap;
         if (!saveSettings(result.error))
         {
             return result;
@@ -6092,7 +6049,7 @@ std::string Engine::statusJson() const
                return list;
            }() << "]"
         << ",\"storage_bps\":" << storageBps_ << ",\"free_bytes\":" << freeBytes() << ",\"jpeg\":\"" << jpegRuntimeBackend()
-        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"gpu_flows\":" << gpuFlowsStatus().json() << ",\"tsl_enable\":" << (config_.tslEnable ? "true" : "false") << ",\"audio_channels\":" << config_.audioChannels
+        << "\",\"jpeg_bit_depth\":" << jpegStorageBitDepth() << ",\"codec\":\"" << pictureCodecName(config_.codec) << "\"" << ",\"gpu_flows\":" << gpuFlowsStatus().json() << ",\"audio_channels\":" << config_.audioChannels
         << ",\"cameras\":[";
     for (std::size_t i = 0; i < cameras_.size(); ++i)
     {
@@ -6143,7 +6100,6 @@ std::string Engine::statusJson() const
             << ",\"in_tc\":" << tc(static_cast<std::int64_t>(channel.inNs)) << ",\"out_tc\":" << tc(static_cast<std::int64_t>(channel.outNs))
             << ",\"shot_id\":" << jsonString(channel.shot.clipId) << ",\"playlist\":" << jsonString(channel.playlistId)
             << ",\"playlist_index\":" << (channel.entryGone ? -1 : channel.playlistIndex) << ",\"play_on_tally\":" << (cfg.playOnTally ? "true" : "false")
-            << ",\"tsl_lh\":" << channel.tally.tslLh() << ",\"tsl_rh\":" << channel.tally.tslRh() << ",\"tsl_text_tally\":" << channel.tally.tslText()
             << ",\"tally\":" << channel.tally.numeric() << ",\"tally_state\":" << channel.tally.json() << ",\"tally_play_ns\":" << channel.tallyPlayNs
             << ",\"idle_playlist\":" << jsonString(cfg.idlePlaylist) << ",\"idle\":" << (channel.idle ? "true" : "false");
         auto const owner = operators_.ownerOf(cfg.index);
