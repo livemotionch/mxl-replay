@@ -1720,3 +1720,46 @@ TEST_CASE("review B1: a production saved under 1.8.7-lm.15 (export version 1 wit
     engine.reset();
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("review 1.8.7-lm.31: a scrub or a slow speed right after live starts from the live picture, also before the channel's next grain")
+{
+    // The Infomaniak test: two channels stood far back in the buffer (in a gap); each got live, then a scrub of
+    // -N s about a second later, then speed 0.5 and play. Channel 2 stayed far back: its scrub started from where it
+    // stood before live, as no grain of it had made the live position its position yet.
+    auto const dir = v2Dir("live-scrub");
+    auto engine = v2Engine(dir, 2, 600);
+    auto const delay = static_cast<std::uint64_t>(engine->config().liveDelayFrames) * 20000000ull;
+    auto const now = at(599) + delay; // the grain whose live picture is frame 599
+    for (int channel = 1; channel <= 2; ++channel)
+    {
+        auto const path = "/channels/" + std::to_string(channel);
+        REQUIRE(v2(*engine, "POST", path + "/position", "{\"tai_ns\":" + std::to_string(at(50)) + "}").status == 200);
+        (void)engine->render(channel, now - 20000000ull);
+    }
+    auto const pos = [&](int channel) { return std::stoll(channelRow(*engine, channel).items[1].text); };
+    CHECK(pos(1) == static_cast<std::int64_t>(at(50)));
+    CHECK(pos(2) == static_cast<std::int64_t>(at(50)));
+    // Channel 1: a grain goes by between live and the scrub; channel 2: none.
+    REQUIRE(v2(*engine, "POST", "/channels/1/transport", R"({"command":"live"})").status == 200);
+    (void)engine->render(1, now);
+    REQUIRE(v2(*engine, "POST", "/channels/1/position", R"({"seconds":-2})").status == 200);
+    REQUIRE(v2(*engine, "POST", "/channels/2/transport", R"({"command":"live"})").status == 200);
+    REQUIRE(v2(*engine, "POST", "/channels/2/position", R"({"seconds":-2})").status == 200);
+    for (int channel = 1; channel <= 2; ++channel)
+    {
+        auto const path = "/channels/" + std::to_string(channel);
+        REQUIRE(v2(*engine, "POST", path + "/speed", R"({"speed":0.5})").status == 200);
+        REQUIRE(v2(*engine, "POST", path + "/transport", R"({"command":"play"})").status == 200);
+    }
+    // Both 2 s behind live (frame 499), give or take the grain between the commands.
+    auto const back = static_cast<std::int64_t>(at(499));
+    CHECK(std::llabs(pos(1) - back) <= 20000000);
+    CHECK(std::llabs(pos(2) - back) <= 20000000);
+    // Speed 0.5 straight after live (no grain between): plays from the live picture, not from where it stood.
+    REQUIRE(v2(*engine, "POST", "/channels/2/position", "{\"tai_ns\":" + std::to_string(at(50)) + "}").status == 200);
+    REQUIRE(v2(*engine, "POST", "/channels/2/transport", R"({"command":"live"})").status == 200);
+    REQUIRE(v2(*engine, "POST", "/channels/2/speed", R"({"speed":0.5})").status == 200);
+    CHECK(std::llabs(pos(2) - static_cast<std::int64_t>(at(599))) <= 20000000);
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}

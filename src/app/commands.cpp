@@ -298,6 +298,8 @@ Engine::Answer Engine::setSpeedV2(int channel, double speed, bool play)
         // Below 100 % a live channel leaves live and plays from the live picture, ramping from 100 %.
         if (speed < 1.0)
         {
+            // From the live picture of the next grain, also when no grain came since live.
+            followLive(runtime);
             runtime.liveMode = false;
             runtime.black = false;
             runtime.idle = false;

@@ -2095,7 +2095,11 @@ for every client, in the command's batch.
   (the same range on that angle; `clip_id`). At the protection cap: 409
   `protect_cap`, the angle stays; again with `force: true`.
 - **Speed.** `speed` below 1 on a live channel: it leaves live and plays
-  from the live picture at that speed (ramping from 100 %). `play: true` and
+  from the live picture at that speed (ramping from 100 %). Live is the
+  channel's position as soon as `live` is answered: a scrub (`position`
+  with `frames` or `seconds`) or a speed right after it starts from the
+  live picture, also when the channel's output has rendered no grain since
+  (1.8.7-lm.31). `play: true` and
   a speed above 0: a cued, paused or ended channel plays as well (an LSM's
   lever). An `ended` shot with its clip (or entry) loaded is loaded again at
   IN and plays from there at the fader's speed (at OUT it would end again).

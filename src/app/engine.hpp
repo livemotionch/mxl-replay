@@ -921,6 +921,11 @@ private:
     AheadFlow computeFlow(FlowAhead::Pair const& pair, int channel);
     // Back to live on the channel (lock held). Uploads have no live picture: live follows camera 1.
     void goLive(ChannelRuntime& runtime);
+    // A live channel's position is the live picture of its next grain (the grain after the last rendered, minus
+    // REPLAY_LIVE_DELAY_FRAMES; before its first grain the camera's newest stored frame). Set by live itself and by
+    // a scrub or speed from live, not only by the channel's next grain: a command that came before that grain started
+    // from where the channel stood before live (1.8.7-lm.31; lock held). Nothing when not live.
+    void followLive(ChannelRuntime& runtime) const;
     static void clearMarks(ChannelRuntime& runtime);
     // Lets go of the channel's clip or playlist, its IN and OUT too (uncue, post-roll; lock held).
     static void letGo(ChannelRuntime& runtime);

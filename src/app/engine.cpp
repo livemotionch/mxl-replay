@@ -2846,6 +2846,24 @@ void Engine::goLive(ChannelRuntime& runtime)
     runtime.clipId.clear();
     runtime.playlistId.clear();
     runtime.playlistIndex = -1;
+    followLive(runtime);
+}
+
+void Engine::followLive(ChannelRuntime& runtime) const
+{
+    auto const period = runtime.scheduler.framePeriodNs;
+    if (!runtime.liveMode || period <= 0)
+    {
+        return;
+    }
+    if (runtime.grainNs != 0)
+    {
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.grainNs) + period - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
+    }
+    else if (auto const* ring = ringOf(runtime.scheduler.camera); ring != nullptr && ring->newestNs() != 0)
+    {
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(ring->newestNs());
+    }
 }
 
 bool Engine::protectionFull() const
@@ -2871,7 +2889,9 @@ void Engine::setSpeed(int channel, double speed)
     {
         return;
     }
-    channels_[static_cast<std::size_t>(channel - 1)].scheduler.setTargetSpeed(speed, config_.rampFrames);
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    followLive(runtime);
+    runtime.scheduler.setTargetSpeed(speed, config_.rampFrames);
 }
 
 void Engine::scrubFrames(int channel, int frames)
@@ -2884,6 +2904,7 @@ void Engine::scrubFrames(int channel, int frames)
         return;
     }
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    followLive(runtime);
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubFrames(frames);
@@ -2901,6 +2922,7 @@ void Engine::scrubSeconds(int channel, double seconds)
         return;
     }
     auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    followLive(runtime);
     runtime.liveMode = false;
     runtime.scheduler.playing = false;
     runtime.scheduler.scrubSeconds(seconds);
