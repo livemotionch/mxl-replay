@@ -118,8 +118,8 @@ Process state (the SQLite catalog, imported settings, and IS-05 routes) lives in
 | `REPLAY_RENDER_ENGINES` | `rife` (default): clip renders with RIFE only, and `nvof` not offered live; `all`: also `nvof` (live and renders) and `dis` renders, for comparison |
 | `REPLAY_JOBS_ON_AIR` | `throttle` (default): while a channel plays a clip or a playlist, local renders are paced to `REPLAY_RENDER_MAX_FPS` and exports to real time; `pause`: they wait (the RIFE helper is stopped); `run`: no change. Playing a render's own clip does not hold that render |
 | `REPLAY_RENDER_MAX_FPS` | 4. Output pictures a second of a throttled render (0: no cap) |
-| `REPLAY_WORKERS` | empty: every render and export runs here. `name=http://host:port,…`: `mxl-replay-worker`s that run RIFE renders (plain HTTP, same LAN or host) |
-| `REPLAY_WORKER_TOKEN` | the bearer token for the workers (required with `REPLAY_WORKERS`; must match one in the worker's `WORKER_TOKENS`). Secret: never logged, not in the config export |
+| `REPLAY_WORKERS` | empty: every render and export runs here. `name=http://host:port,…`: `mxl-replay-worker`s that run RIFE renders (plain HTTP, same LAN or host). `name=http://host:port#token`: that worker with its own bearer token (one of its `WORKER_TOKENS`; secret, as below) |
+| `REPLAY_WORKER_TOKEN` | the bearer token for the workers without their own (required while one has none; must match one in the worker's `WORKER_TOKENS`). Secret: never logged, not in the config export |
 | `REPLAY_LOCAL_JOBS` | `fallback` (default): a job no worker can take runs here; `never`: it waits for a worker (protects the outputs), and a render whose worker is lost fails |
 | `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). The upload rate to workers in Mbit/s (400 is a good value on a shared 1 GbE link) |
 | `REPLAY_RIFE_MODEL` | the RIFE ONNX model for clip renders (default `/usr/local/share/mxl-replay/rife.onnx`, in images built with `ORT_VERSION`) |

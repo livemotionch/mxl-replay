@@ -89,16 +89,25 @@ enum class LocalJobs
 [[nodiscard]] char const* localJobsName(LocalJobs mode);
 [[nodiscard]] LocalJobs parseLocalJobs(std::string const& text, bool* ok = nullptr);
 
-// One entry of REPLAY_WORKERS (`name=url`).
+// One entry of REPLAY_WORKERS (`name=url` or `name=url#token`).
 struct WorkerEndpoint
 {
     std::string name;
     std::string url;
+    // This worker's bearer token (a secret); empty: REPLAY_WORKER_TOKEN.
+    std::string token;
     bool operator==(WorkerEndpoint const&) const = default;
 };
-// "name=url,name=url" (empty: none). A name is 1–64 of A–Z a–z 0–9 _ -, unique, not "auto" or "local"; a URL is
-// http://host[:port][/path]. False and `error` otherwise.
+// "name=url,name=url#token" (empty: none). A name is 1–64 of A–Z a–z 0–9 _ -, unique, not "auto" or "local"; a URL is
+// http://host[:port][/path]; a token (after `#`, optional) is 1–4096 printable characters without spaces, commas or
+// `#`. False and `error` otherwise; no error names a token.
 [[nodiscard]] bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
+// A REPLAY_WORKERS value without its tokens (each entry's `#…` cut), for exports and logs. Also for a value that
+// does not parse.
+[[nodiscard]] std::string workerListWithoutTokens(std::string const& text);
+// An imported REPLAY_WORKERS value (an export has no tokens): an entry without a token takes the token of the
+// entry in `current` with the same name and URL, so importing a replay's own export keeps its workers paired.
+[[nodiscard]] std::string keepWorkerTokens(std::string const& imported, std::string const& current);
 
 // What the replay knows of one worker from its health poll.
 struct WorkerHealth

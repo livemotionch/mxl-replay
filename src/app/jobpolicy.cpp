@@ -191,7 +191,19 @@ bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, 
             error = "REPLAY_WORKERS entries must look like name=http://host:port";
             return false;
         }
-        WorkerEndpoint endpoint{trimmed(item.substr(0, eq)), trimmed(item.substr(eq + 1))};
+        WorkerEndpoint endpoint{trimmed(item.substr(0, eq)), trimmed(item.substr(eq + 1)), {}};
+        if (auto const hash = endpoint.url.find('#'); hash != std::string::npos)
+        {
+            endpoint.token = endpoint.url.substr(hash + 1);
+            endpoint.url = trimmed(endpoint.url.substr(0, hash));
+            // The token is never part of an error message.
+            if (endpoint.token.empty() || endpoint.token.size() > 4096 || endpoint.token.find_first_of(" \t#") != std::string::npos ||
+                std::any_of(endpoint.token.begin(), endpoint.token.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+            {
+                error = "REPLAY_WORKERS: " + endpoint.name + ": the token after # must be 1-4096 characters without spaces, commas, # or control characters";
+                return false;
+            }
+        }
         if (endpoint.name.empty() || endpoint.name.size() > 64 ||
             endpoint.name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
         {
@@ -222,6 +234,81 @@ bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, 
     }
     out = std::move(list);
     return true;
+}
+
+namespace
+{
+std::vector<std::string> splitWorkerItems(std::string const& text)
+{
+    std::vector<std::string> items;
+    std::size_t at = 0;
+    while (at <= text.size())
+    {
+        auto const comma = text.find(',', at);
+        auto item = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        auto const first = item.find_first_not_of(" \t");
+        auto const last = item.find_last_not_of(" \t");
+        items.push_back(first == std::string::npos ? std::string{} : item.substr(first, last - first + 1));
+        at = comma == std::string::npos ? text.size() + 1 : comma + 1;
+    }
+    return items;
+}
+
+std::string withoutToken(std::string const& item)
+{
+    auto const hash = item.find('#');
+    if (hash == std::string::npos)
+    {
+        return item;
+    }
+    auto const last = item.find_last_not_of(" \t", hash == 0 ? 0 : hash - 1);
+    return hash == 0 || last == std::string::npos ? std::string{} : item.substr(0, last + 1);
+}
+} // namespace
+
+std::string workerListWithoutTokens(std::string const& text)
+{
+    if (text.find('#') == std::string::npos)
+    {
+        return text;
+    }
+    std::string out;
+    bool first = true;
+    for (auto const& item : splitWorkerItems(text))
+    {
+        out += (first ? "" : ",") + withoutToken(item);
+        first = false;
+    }
+    return out;
+}
+
+std::string keepWorkerTokens(std::string const& imported, std::string const& current)
+{
+    if (current.find('#') == std::string::npos)
+    {
+        return imported;
+    }
+    auto const known = splitWorkerItems(current);
+    std::string out;
+    bool first = true;
+    for (auto const& item : splitWorkerItems(imported))
+    {
+        auto kept = item;
+        if (item.find('#') == std::string::npos)
+        {
+            for (auto const& other : known)
+            {
+                if (other.find('#') != std::string::npos && withoutToken(other) == item)
+                {
+                    kept = other;
+                    break;
+                }
+            }
+        }
+        out += (first ? "" : ",") + kept;
+        first = false;
+    }
+    return out;
 }
 
 bool WorkerHealth::offers(worker::JobKind kind, std::string const& format) const

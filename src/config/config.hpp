@@ -133,8 +133,8 @@ struct Config
     JobsOnAir jobsOnAir = JobsOnAir::Throttle;
     double renderMaxFps = 4;
     // Render and export workers (docs/plans/remote-workers.md, docs/worker-protocol.md). REPLAY_WORKERS: name=url,…
-    // (empty: every job runs here, as without workers). REPLAY_WORKER_TOKEN: the bearer token for every worker (a
-    // secret: write-only, never logged or exported). REPLAY_LOCAL_JOBS: fallback (run here when no worker can) or
+    // or name=url#token,… (empty: every job runs here, as without workers). REPLAY_WORKER_TOKEN: the bearer token for
+    // every worker without its own (a secret: write-only, never logged or exported, as the tokens in REPLAY_WORKERS). REPLAY_LOCAL_JOBS: fallback (run here when no worker can) or
     // never. REPLAY_WORKER_MAX_MBPS: the upload cap to workers in Mbit/s (0: none).
     std::vector<WorkerEndpoint> workers;
     std::string workerToken;

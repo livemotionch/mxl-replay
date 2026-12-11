@@ -4724,7 +4724,8 @@ std::string Engine::exportConfigJson() const
             out << ',';
         }
         first = false;
-        out << '"' << jsonEscape(key) << "\":\"" << jsonEscape(value) << '"';
+        // The tokens of REPLAY_WORKERS (name=url#token) are secrets too.
+        out << '"' << jsonEscape(key) << "\":\"" << jsonEscape(key == "REPLAY_WORKERS" ? workerListWithoutTokens(value) : value) << '"';
     }
     out << "},\"clips\":[";
     first = true;
@@ -4810,8 +4811,10 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             }
             for (auto const& [key, value] : object.members)
             {
-                merged[key] = value.text;
-                state[key] = value.text;
+                // An export has no worker tokens: a worker listed with the same name and URL keeps its own.
+                auto const text = key == "REPLAY_WORKERS" && effective_.count(key) ? keepWorkerTokens(value.text, effective_.at(key)) : value.text;
+                merged[key] = text;
+                state[key] = text;
             }
         }
         auto const loaded = loadConfig({}, {}, merged);

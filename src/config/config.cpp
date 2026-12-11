@@ -778,9 +778,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     {
         throw ConfigError("REPLAY_WORKER_TOKEN must not contain spaces, commas or control characters");
     }
-    if (!cfg.workers.empty() && cfg.workerToken.empty())
+    if (cfg.workerToken.empty() &&
+        std::any_of(cfg.workers.begin(), cfg.workers.end(), [](WorkerEndpoint const& endpoint) { return endpoint.token.empty(); }))
     {
-        throw ConfigError("REPLAY_WORKER_TOKEN is required with REPLAY_WORKERS");
+        throw ConfigError("REPLAY_WORKER_TOKEN is required with REPLAY_WORKERS entries without their own token (name=url#token)");
     }
     bool localJobsOk = false;
     cfg.localJobs = parseLocalJobs(lower(take(values, "REPLAY_LOCAL_JOBS", "fallback")), &localJobsOk);
@@ -1107,7 +1108,7 @@ std::string exportKeyValue(Config const& config)
     out << "REPLAY_RENDER_ENGINES=" << (config.offerNvof ? "all" : "rife") << "\n";
     out << "REPLAY_JOBS_ON_AIR=" << jobsOnAirName(config.jobsOnAir) << "\n";
     out << "REPLAY_RENDER_MAX_FPS=" << config.renderMaxFps << "\n";
-    // REPLAY_WORKER_TOKEN is a secret: never exported.
+    // REPLAY_WORKER_TOKEN and the tokens in REPLAY_WORKERS are secrets: never exported.
     if (!config.workers.empty())
     {
         std::string list;

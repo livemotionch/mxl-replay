@@ -94,7 +94,7 @@ void WorkerPool::pollOne(std::size_t index)
     auto clientOptions = options_.client;
     // A poll is short: it must not hold the next one up.
     clientOptions.ioTimeoutMs = std::min(clientOptions.ioTimeoutMs, 3000);
-    WorkerClient client(endpoint.name, url, options_.token, clientOptions);
+    WorkerClient client(endpoint.name, url, endpoint.token.empty() ? options_.token : endpoint.token, clientOptions);
     worker::WorkerStatus status;
     auto const call = client.status(status);
     std::lock_guard lock{mutex_};
@@ -190,7 +190,7 @@ std::unique_ptr<WorkerClient> WorkerPool::client(std::string const& name)
         (void)parseHttpUrl(endpoint.url, url, error);
         auto options = options_.client;
         options.maxUploadBytesPerSecond = options_.maxUploadBytesPerSecond;
-        auto client = std::make_unique<WorkerClient>(endpoint.name, url, options_.token, options);
+        auto client = std::make_unique<WorkerClient>(endpoint.name, url, endpoint.token.empty() ? options_.token : endpoint.token, options);
         client->setByteCounter([this, name](bool up, std::uint64_t bytes) {
             metrics_.inc("worker_bytes_total", {{"worker", name}, {"direction", up ? "up" : "down"}}, static_cast<double>(bytes));
         });

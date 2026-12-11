@@ -769,8 +769,9 @@ retained segments are indexed: `/livez` answers at once, while `/readyz` and the
 503 until the index is built and, when a registry address is set, until the node is
 visible on the Query API.
 `GET /api/v1/config/export` and `POST /api/v1/config/import` exchange one JSON
-document. The one secret setting is `REPLAY_WORKER_TOKEN` (below): it can be set (environment, config file,
-import) but is never read back, logged or exported.
+document. The secret settings are `REPLAY_WORKER_TOKEN` and the tokens in `REPLAY_WORKERS` (`#token`, below): they
+can be set (environment, config file, import) but are never read back, logged or exported. The export lists each
+worker without its token; importing it keeps the token of a worker with the same name and URL.
 
 **Render and export workers** (`docs/plans/remote-workers.md`, protocol `docs/worker-protocol.md`). With
 `REPLAY_WORKERS` set, RIFE clip renders and clip exports run on an `mxl-replay-worker`; without it everything runs
@@ -1201,8 +1202,8 @@ grain's wait for the recorder).
 | `REPLAY_GPU_FLOWS` | `auto` (GPU copies of MXL flows, below; `off`: none) |
 | `REPLAY_JOBS_ON_AIR` | `throttle`: local clip renders and exports while a channel plays a clip or a playlist; `run` (as fast as they go), `throttle` (renders paced to `REPLAY_RENDER_MAX_FPS`, exports to real time) or `pause` (they wait). Playing a render's own clip does not hold that render |
 | `REPLAY_RENDER_MAX_FPS` | 4 (output pictures a second of a throttled render; 0: no cap) |
-| `REPLAY_WORKERS` | empty (every job here). `name=http://host:port,…`: render and export workers (§8.5); a name is 1–64 of `A–Z a–z 0–9 _ -`, not `auto` or `local`; plain HTTP only |
-| `REPLAY_WORKER_TOKEN` | empty; required with `REPLAY_WORKERS`. The bearer token for the workers. Secret: never logged or exported |
+| `REPLAY_WORKERS` | empty (every job here). `name=http://host:port,…`: render and export workers (§8.5); a name is 1–64 of `A–Z a–z 0–9 _ -`, not `auto` or `local`; plain HTTP only. An entry may carry its own bearer token, `name=http://host:port#token` (1–4096 characters without spaces, commas, `#` or control characters; a secret like `REPLAY_WORKER_TOKEN`) |
+| `REPLAY_WORKER_TOKEN` | empty; required while an entry of `REPLAY_WORKERS` has no token of its own. The bearer token for those workers. Secret: never logged or exported |
 | `REPLAY_LOCAL_JOBS` | `fallback`: a job no worker can take runs here; `never`: it waits for a worker, and a render whose worker is lost fails |
 | `REPLAY_WORKER_MAX_MBPS` | 0 (no cap). Uploads to workers in Mbit/s |
 | `REPLAY_STATE_DIR` | `/config` (catalog, imported settings, IS-05 routes) |

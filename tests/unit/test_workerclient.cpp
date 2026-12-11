@@ -479,6 +479,46 @@ TEST_CASE("worker settings: REPLAY_WORKERS, REPLAY_WORKER_TOKEN, REPLAY_LOCAL_JO
     }
 }
 
+TEST_CASE("worker settings: a token per worker (name=url#token)")
+{
+    std::map<std::string, std::string> env{{"NMOS_HOST_ADDRESS", "10.0.0.1"},
+        {"REPLAY_WORKERS", "io1=http://10.20.0.21:8160#tok-io1, here=http://127.0.0.1:8161"}, {"REPLAY_WORKER_TOKEN", "tok-shared"}};
+    auto const set = loadConfig(env, {});
+    REQUIRE(set.config.workers.size() == 2);
+    CHECK(set.config.workers[0] == WorkerEndpoint{"io1", "http://10.20.0.21:8160", "tok-io1"});
+    CHECK(set.config.workers[1] == WorkerEndpoint{"here", "http://127.0.0.1:8161", ""});
+    auto const exported = exportKeyValue(set.config);
+    CHECK(exported.find("REPLAY_WORKERS=io1=http://10.20.0.21:8160,here=http://127.0.0.1:8161\n") != std::string::npos);
+    CHECK(exported.find("tok-") == std::string::npos);
+
+    // Every worker with its own token: no REPLAY_WORKER_TOKEN needed.
+    std::map<std::string, std::string> own{{"NMOS_HOST_ADDRESS", "10.0.0.1"}, {"REPLAY_WORKERS", "io1=http://10.20.0.21:8160#tok-io1"}};
+    CHECK(loadConfig(own, {}).config.workerToken.empty());
+    own["REPLAY_WORKERS"] = "io1=http://10.20.0.21:8160#tok-io1,io2=http://10.20.0.22:8160";
+    CHECK_THROWS_AS((void)loadConfig(own, {}), ConfigError);
+
+    for (char const* bad : {"io1=http://x:1#", "io1=http://x:1#a b", "io1=http://x:1#a#b", "io1=http://x:99999#tok-secret"})
+    {
+        CAPTURE(bad);
+        own["REPLAY_WORKERS"] = bad;
+        try
+        {
+            (void)loadConfig(own, {});
+            FAIL("accepted");
+        }
+        catch (ConfigError const& ex)
+        {
+            CHECK(std::string(ex.what()).find("tok-secret") == std::string::npos);
+        }
+    }
+
+    CHECK(workerListWithoutTokens("a=http://x:1#t1, b=http://y:2,c=http://z:3 #t3") == "a=http://x:1,b=http://y:2,c=http://z:3");
+    CHECK(workerListWithoutTokens("a=http://x:1") == "a=http://x:1");
+    CHECK(keepWorkerTokens("a=http://x:1,b=http://y:2,c=http://z:3", "a=http://x:1#t1,b=http://other:2#t2") == "a=http://x:1#t1,b=http://y:2,c=http://z:3");
+    CHECK(keepWorkerTokens("a=http://x:1#new", "a=http://x:1#t1") == "a=http://x:1#new");
+    CHECK(keepWorkerTokens("", "a=http://x:1#t1").empty());
+}
+
 TEST_CASE("the config export leaves the worker token out")
 {
     auto const dir = freshDir("mxl-replay-worker-token");
@@ -497,6 +537,30 @@ TEST_CASE("the config export leaves the worker token out")
         CHECK(status.find("tok-very-secret") == std::string::npos);
         CHECK(status.find("\"local_jobs\":\"fallback\"") != std::string::npos);
         CHECK(engine.workersJson().find("tok-very-secret") == std::string::npos);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("the config export leaves the tokens in REPLAY_WORKERS out, its import keeps them")
+{
+    auto const dir = freshDir("mxl-replay-worker-own-token");
+    auto const workers = "w1=http://127.0.0.1:" + std::to_string(closedPort()) + "#tok-own-secret";
+    std::map<std::string, std::string> const env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
+        {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}, {"REPLAY_WORKERS", workers}};
+    auto const loaded = loadConfig(env, {});
+    {
+        Engine engine(loaded.config, loaded.flat, {});
+        auto const exported = engine.exportConfigJson();
+        CHECK(exported.find("tok-own-secret") == std::string::npos);
+        CHECK(exported.find("\"REPLAY_WORKERS\":\"w1=http://127.0.0.1:") != std::string::npos);
+        CHECK(engine.statusJson().find("tok-own-secret") == std::string::npos);
+        CHECK(engine.workersJson().find("tok-own-secret") == std::string::npos);
+        // Importing the export: the worker keeps its token (no error for a missing REPLAY_WORKER_TOKEN, no restart).
+        auto const result = engine.importConfigJson(exported);
+        CHECK(result.error.empty());
+        CHECK_FALSE(result.restartRequired);
+        CHECK(engine.exportConfigJson().find("tok-own-secret") == std::string::npos);
     }
     std::filesystem::remove_all(dir);
 }
@@ -610,6 +674,16 @@ TEST_CASE("worker pool: health over HTTP, the JSON and the metrics")
     WorkerPool unauthorized(wrong, metrics);
     unauthorized.pollNow();
     CHECK(unauthorized.health()[0].state == "unauthorized");
+
+    // A worker's own token (name=url#token) goes before REPLAY_WORKER_TOKEN.
+    WorkerPool::Options own = wrong;
+    own.workers = {{"paired", "http://127.0.0.1:" + std::to_string(live.port), "secret-b"},
+        {"shared", "http://127.0.0.1:" + std::to_string(live.port), ""}};
+    WorkerPool mixed(own, metrics);
+    mixed.pollNow();
+    CHECK(mixed.health()[0].state == "ok");
+    CHECK(mixed.health()[1].state == "unauthorized");
+    CHECK(mixed.json().find("secret-b") == std::string::npos);
 }
 
 // -------------------------------------------------------------------------------------------- remote render
