@@ -6,12 +6,14 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace replay
 {
 // Stored frames a channel needs soon, read on a loader thread before the playout does (SPECIFICATION.md §5.3):
 // the frames ahead of the position and the first frames of the item after the current one, so the output
-// thread does not wait for the disk at a playlist transition or a cued clip's start.
+// thread does not wait for the disk at a playlist transition or a cued clip's start. kThreads loaders, so a slow
+// read (a network volume's) for one channel does not hold up another's (1.8.7-lm.26).
 class ReadAhead
 {
 public:
@@ -30,9 +32,11 @@ public:
     ReadAhead(ReadAhead const&) = delete;
     ReadAhead& operator=(ReadAhead const&) = delete;
 
-    // Queues the request and returns at once. The oldest requests are dropped when kMaxQueued wait.
-    void request(Request request);
+    // Queues the request and returns at once. The oldest requests are dropped when kMaxQueued wait. An urgent
+    // request (a frame the output is waiting for) goes before every queued one.
+    void request(Request request, bool urgent = false);
     static constexpr std::size_t kMaxQueued = 16;
+    static constexpr int kThreads = 2;
 
 private:
     void run();
@@ -42,6 +46,6 @@ private:
     std::condition_variable wake_;
     std::deque<Request> queue_;
     bool stop_ = false;
-    std::thread thread_;
+    std::vector<std::thread> threads_;
 };
 } // namespace replay

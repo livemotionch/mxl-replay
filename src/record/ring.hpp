@@ -74,7 +74,13 @@ public:
     // Reads the frames from `fromNs` to `toNs` (both included) from their segments and drops the bytes: the
     // page cache then has them, and their segments are open, so a reader of those frames later does not
     // wait for the disk. Blocks for the reads (a loader thread calls it). Returns the bytes read.
+    // The whole range is first handed to the kernel to read (POSIX_FADV_WILLNEED), so its reads are in flight
+    // together and one slow read of a network volume does not hold up the others (1.8.7-lm.26).
     std::uint64_t prefetch(std::uint64_t fromNs, std::uint64_t toNs) const;
+    // Whether the frame nearest `taiNs` can be read without waiting for the disk: queued for writing, or its
+    // record (with its JPEG, or only its audio) in the page cache. Never reads; true when no frame is near, or
+    // when the cache cannot be asked (1.8.7-lm.26: the playout does not wait for a frame that is not, §5.1).
+    [[nodiscard]] bool resident(std::uint64_t taiNs, bool withJpeg = true) const;
     // Waits up to `timeout` until a frame at or after `taiNs` is stored; true when one is.
     bool waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) const;
     [[nodiscard]] std::size_t size() const;

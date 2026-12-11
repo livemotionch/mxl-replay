@@ -427,6 +427,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "cut"}}, 0);
         metrics_.inc("transitions_total", {{"channel", std::to_string(index)}, {"kind", "mix"}}, 0);
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("playout_disk_holds_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("playout_disk_hold_grains_total", {{"channel", std::to_string(index)}}, 0);
         (void)channel;
         channels_.push_back(std::move(runtime));
     }
@@ -1246,6 +1248,12 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
         runtime.scheduler.positionNs = static_cast<std::int64_t>(outputTaiNs) - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
         runtime.scheduler.speed = 1;
     }
+    // A frame this grain needs that the disk still reads (1.8.7-lm.26): the channel holds where it is and shows its
+    // last picture again, silent, instead of waiting for the read and jumping ahead after it (a resync).
+    if (holdForDisk(channel, outputTaiNs))
+    {
+        return heldGrain(channel, outputTaiNs, audioReady, lock);
+    }
     // Where this grain steps from (a backward play that crosses IN stops there, below).
     std::int64_t const stepFrom = runtime.scheduler.positionNs;
     if (!runtime.liveMode && runtime.scheduler.playing)
@@ -1871,23 +1879,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     rendered.motion = mixed ? "mix" : motionName(exact && motion == MotionMode::Interpolate ? MotionMode::Repeat : motion);
     rendered.exact = exact;
     rendered.camera = camera;
-    auto const tcTai = cfg.timecode == TcMode::Source ? position : outputTaiNs;
-    auto const tc = timecodeFromTai(tcTai, config_.format.rateNum, config_.format.rateDen, false);
-    rendered.timecode = tc.format();
-    runtime.timecode = rendered.timecode;
-    AncPacket packet;
-    packet.tc = tc;
-    rendered.anc = encodeAncGrain(packet);
-    if (config_.format.interlaced)
-    {
-        // One grain per field at the field rate, F bits 0b10 and 0b11, the same timecode in both.
-        packet.interlaced = true;
-        packet.thirtyFrame = config_.format.rateNum == 30000 && config_.format.rateDen == 1001;
-        rendered.anc = encodeAncGrain(packet);
-        packet.tc.field = 1;
-        packet.line = 572;
-        rendered.ancSecond = encodeAncGrain(packet);
-    }
+    stampTimecode(rendered, runtime, cfg, position, outputTaiNs);
 
     if (runtime.mix.active && runtime.scheduler.playing)
     {
@@ -1910,6 +1902,157 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
             mosaic_->drawV210Later(channel - 1, rendered.v210.data(), config_.format.width, config_.format.height);
         }
     }
+    return rendered;
+}
+
+void Engine::stampTimecode(RenderedFrame& rendered, ChannelRuntime& runtime, ChannelConfig const& cfg, std::uint64_t position, std::uint64_t outputTaiNs) const
+{
+    auto const tcTai = cfg.timecode == TcMode::Source ? position : outputTaiNs;
+    auto const tc = timecodeFromTai(tcTai, config_.format.rateNum, config_.format.rateDen, false);
+    rendered.timecode = tc.format();
+    runtime.timecode = rendered.timecode;
+    AncPacket packet;
+    packet.tc = tc;
+    rendered.anc = encodeAncGrain(packet);
+    if (config_.format.interlaced)
+    {
+        // One grain per field at the field rate, F bits 0b10 and 0b11, the same timecode in both.
+        packet.interlaced = true;
+        packet.thirtyFrame = config_.format.rateNum == 30000 && config_.format.rateDen == 1001;
+        rendered.anc = encodeAncGrain(packet);
+        packet.tc.field = 1;
+        packet.line = 572;
+        rendered.ancSecond = encodeAncGrain(packet);
+    }
+}
+
+bool Engine::holdForDisk(int channel, std::uint64_t outputTaiNs)
+{
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    auto const stopHolding = [&] {
+        runtime.diskHoldSinceNs = 0;
+        return false;
+    };
+    // Live, black and a channel locked to the first (it takes channel 1's position) never hold; nor does a channel
+    // without a picture to show again (its first grain), or a clip still being rendered ahead (it plays its source).
+    if (config_.playoutDiskHoldMs <= 0 || runtime.liveMode || runtime.black || (cfg.lockToFirst && channel > 1) || !runtime.lastV210 ||
+        runtime.lastV210->empty() || (runtime.scheduler.camera == kLibraryCamera && renderLinks_.count(runtime.clipId) != 0))
+    {
+        return stopHolding();
+    }
+    // Where the grain will be after its step, on a copy: the frames it shows and the audio it plays there.
+    Scheduler next = runtime.scheduler;
+    if (next.playing)
+    {
+        (void)next.step();
+    }
+    int const camera = next.camera;
+    auto const period = std::max<std::int64_t>(1, next.framePeriodNs);
+    auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, next.positionNs));
+    struct Wanted
+    {
+        int camera = 0;
+        std::uint64_t taiNs = 0;
+    };
+    std::vector<Wanted> missing;
+    auto const check = [&](int cam, std::uint64_t tai, bool withJpeg) {
+        if (auto const* ring = ringOf(cam); ring != nullptr && !ring->resident(tai, withJpeg))
+        {
+            missing.push_back({cam, tai});
+        }
+    };
+    MotionMode motion = motionOf(channel);
+    if (motion == MotionMode::Interpolate && !gpuInterpolate())
+    {
+        motion = MotionMode::Blend;
+    }
+    auto const pick = pickSource(static_cast<std::int64_t>(position), 0, period, hfrFactor(camera), config_.hfrSnap, motion);
+    auto const periodSrc = sourcePeriod(camera);
+    check(camera, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameA)) * periodSrc, true);
+    if (pick.kind != SourcePick::Kind::Exact && pick.kind != SourcePick::Kind::Repeat)
+    {
+        check(camera, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameB)) * periodSrc, true);
+    }
+    int const audioCamera = cfg.atmosCamera > 0 ? cfg.atmosCamera : camera;
+    auto const house = static_cast<std::uint64_t>(period);
+    check(audioCamera, (position + house / 2) / house * house, false);
+    if (runtime.mix.active)
+    {
+        Scheduler out = runtime.mix.scheduler;
+        if (out.playing)
+        {
+            (void)out.step();
+        }
+        auto const outNs = static_cast<std::int64_t>(runtime.mix.outNs);
+        check(out.camera, static_cast<std::uint64_t>(std::clamp<std::int64_t>(out.positionNs, 0, std::max<std::int64_t>(0, outNs))), true);
+    }
+    if (missing.empty())
+    {
+        return stopHolding();
+    }
+    if (runtime.diskHoldSinceNs == 0)
+    {
+        runtime.diskHoldSinceNs = outputTaiNs;
+        runtime.diskHoldAskedNs = 0;
+        metrics_.inc("playout_disk_holds_total", {{"channel", std::to_string(channel)}});
+        ++runtime.diskHoldLog.unlogged;
+        if (auto const count = runtime.diskHoldLog.toLog(taiNowNs()); count != 0)
+        {
+            logWarn("playout_disk_hold", {{"channel", std::to_string(channel)}, {"holds", std::to_string(count)}, {"camera", std::to_string(missing.front().camera)}});
+        }
+    }
+    // Held long enough: the grain reads as before (waits for the disk). The hold stays started, so the grains after
+    // it read too until the frames are in memory.
+    if (outputTaiNs - runtime.diskHoldSinceNs >= static_cast<std::uint64_t>(config_.playoutDiskHoldMs) * 1'000'000ull)
+    {
+        return false;
+    }
+    // The missing frames and the frames after them, before anything queued; again every 250 ms while it holds.
+    if (runtime.diskHoldAskedNs == 0 || outputTaiNs - runtime.diskHoldAskedNs >= 250'000'000ull)
+    {
+        runtime.diskHoldAskedNs = outputTaiNs;
+        auto const reach = static_cast<std::uint64_t>(static_cast<double>(kReadAheadNs) * std::max(1.0, std::fabs(next.speed)));
+        bool const back = next.speed < 0;
+        for (auto const& wanted : missing)
+        {
+            auto const from = back ? wanted.taiNs - std::min(wanted.taiNs, reach) : wanted.taiNs;
+            auto const to = back ? wanted.taiNs : wanted.taiNs + reach;
+            readAhead_->request({channel, wanted.camera, from, to}, true);
+        }
+    }
+    return true;
+}
+
+RenderedFrame Engine::heldGrain(int channel, std::uint64_t outputTaiNs, AudioReady const& audioReady, std::unique_lock<std::recursive_mutex>& lock)
+{
+    auto& runtime = channels_[static_cast<std::size_t>(channel - 1)];
+    auto const& cfg = config_.channelList[static_cast<std::size_t>(channel - 1)];
+    RenderedFrame rendered;
+    metrics_.inc("playout_disk_hold_grains_total", {{"channel", std::to_string(channel)}});
+    // Silent; the audio fades in again over two grains when the channel moves on.
+    int const samples = audioSamplesForFrame(timestampToIndex(config_.format.rateNum, config_.format.rateDen, outputTaiNs), config_.format.rateNum,
+        config_.format.rateDen, 48000);
+    auto const ac = config_.audioChannels;
+    std::vector<float> pcm(static_cast<std::size_t>(samples) * static_cast<std::size_t>(ac), 0.f);
+    runtime.fadeFramesLeft = 2;
+    runtime.meter.feed(pcm, ac);
+    runtime.meterNs = taiNowNs();
+    if (audioReady)
+    {
+        lock.unlock();
+        audioReady(pcm);
+        lock.lock();
+    }
+    rendered.v210 = *runtime.lastV210;
+    auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
+    rendered.positionNs = position;
+    rendered.speed = runtime.scheduler.speed;
+    rendered.motion = motionName(MotionMode::Repeat);
+    rendered.exact = true;
+    rendered.camera = runtime.renderedCamera;
+    stampTimecode(rendered, runtime, cfg, position, outputTaiNs);
+    rendered.audio = std::move(pcm);
     return rendered;
 }
 

@@ -159,6 +159,9 @@ struct Config
     std::string timezone = "TAI";
     // A channel's output may run this many grains late and catch up before it resyncs (PlayoutGrid::slack).
     int outputSlackGrains = 2;
+    // How long a channel's output holds on its last picture, silent, for a frame the disk still reads, before it
+    // waits for the read as before (Engine::holdForDisk, 1.8.7-lm.26). 0: never holds.
+    int playoutDiskHoldMs = 2000;
     // A connected camera input that records nothing for this long logs recording_stopped.
     double inputStallS = 2;
     bool allowCpuInterp = false;

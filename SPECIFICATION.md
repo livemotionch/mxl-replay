@@ -199,10 +199,17 @@ of sequences beyond playlists, compressed outputs, HDR.
   two grains late continues at the current grain (a resync): counted per channel in
   `output_resyncs_total`, logged as `output_resync` at most once per 10 s (1.4.0). The playout
   never waits for an optical flow (§5.3, 1.4.1), and its GPU work goes before the recording's,
-  which goes before the flows'. Nor does it wait for the disk at a transition (1.8.3): a loader
-  thread reads the stored frames a channel needs soon (1 s ahead of its position, the first
-  second of a cued shot, and from 2 s before OUT the first second of the clip it plays after OUT)
-  into the page cache, counted in `read_ahead_bytes_total{channel}`. When nothing is
+  which goes before the flows'. Nor does it wait for the disk at a transition (1.8.3): two loader
+  threads read the stored frames a channel needs soon (3 s ahead of its position, the first
+  3 s of a cued shot, and from 2 s before OUT the first 3 s of the clip it plays after OUT;
+  1 s before 1.8.7-lm.26) into the page cache, each range handed to the kernel at once, counted in
+  `read_ahead_bytes_total{channel}`. A grain whose frames (picture or audio) are still not in
+  memory holds (1.8.7-lm.26): the channel shows its last picture again, silent, does not move,
+  and its frames are read before anything queued; it plays on from there once they are in, the
+  audio fading in over two grains. A hold lasts at most `REPLAY_PLAYOUT_DISK_HOLD_MS` (2000; 0:
+  never), then the grain waits for the read. Live, black and a channel locked to the first never
+  hold. Counted in `playout_disk_holds_total` and `playout_disk_hold_grains_total{channel}`,
+  logged as `playout_disk_hold` at most once per 10 s. When nothing is
   playing, a channel shows its idle source (configurable: last frame, black, or a
   live input "E2E").
 - A grain that shows the same stored picture as the previous grain (a repeated source frame

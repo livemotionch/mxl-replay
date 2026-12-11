@@ -584,7 +584,8 @@ public:
     // How far ahead the stored frames a channel plays are read (SPECIFICATION.md §5.3): kReadAheadNs of frames
     // ahead of its position (times the speed above 1), and the first kReadAheadNs of the clip it plays after OUT
     // once OUT is kReadAheadLeadNs (plus the playlist's longest transition) away.
-    static constexpr std::uint64_t kReadAheadNs = 1'000'000'000;
+    // 3 s since 1.8.7-lm.26 (1 s before): a network volume's slow reads (300–500 ms) no longer reach the output.
+    static constexpr std::uint64_t kReadAheadNs = 3'000'000'000;
     static constexpr std::uint64_t kReadAheadLeadNs = 2'000'000'000;
     // An upload waits this long for a render that the on-air policy holds, then gives up with 409 (kUploadBusy).
     static constexpr std::chrono::seconds kUploadHeldWait{5};
@@ -743,6 +744,11 @@ private:
         // The flows of the next grains (SPECIFICATION.md §5.3) and the grains blended without one.
         std::unique_ptr<FlowAhead> ahead;
         LogLimit fallbackLog;
+        // The output holds for the disk (holdForDisk): since when (TAI of the first held grain; 0: not holding), when
+        // the frames it waits for were last asked for, and the holds logged at most every 10 s.
+        std::uint64_t diskHoldSinceNs = 0;
+        std::uint64_t diskHoldAskedNs = 0;
+        LogLimit diskHoldLog;
         // The channel's tally (IS-07 or the last TSL display) and when red last played the channel (TAI ns).
         TallySlot tally;
         std::uint64_t tallyPlayNs = 0;
@@ -855,6 +861,15 @@ private:
     void storeMarks(std::vector<Mark> const& marks);
     // Posts the stored frames the channel needs soon to the loader thread (lock held, no reads).
     void readAhead(int channel);
+    // Whether the grain at `outputTaiNs` holds because a frame it needs (picture or audio, the outgoing entry's in a
+    // transition) is not in memory yet (1.8.7-lm.26): it asks the loader for it first and holds at most
+    // REPLAY_PLAYOUT_DISK_HOLD_MS, then reads as before. Lock held, no reads.
+    bool holdForDisk(int channel, std::uint64_t outputTaiNs);
+    // A held grain: the last picture again, silent, at the position the channel holds (lock held; released for
+    // `audioReady`).
+    RenderedFrame heldGrain(int channel, std::uint64_t outputTaiNs, AudioReady const& audioReady, std::unique_lock<std::recursive_mutex>& lock);
+    // The grain's timecode and ANC at `position` (lock held).
+    void stampTimecode(RenderedFrame& rendered, ChannelRuntime& runtime, ChannelConfig const& cfg, std::uint64_t position, std::uint64_t outputTaiNs) const;
     // The shotbox countdowns of a channel on `list` (SPECIFICATION.md §8.1): the time to the playlist's end, and to
     // OUT in `clipLeft`; -1 for none (lock held).
     std::int64_t countdowns(ChannelRuntime const& channel, Catalog::Playlist const& list, std::int64_t& clipLeft) const;

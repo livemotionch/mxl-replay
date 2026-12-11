@@ -17,6 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -96,6 +97,28 @@ bool writeAll(int fd, void const* data, std::size_t size)
         size -= static_cast<std::size_t>(n);
     }
     return true;
+}
+
+// Whether the bytes [begin, end) of `fd` are all in the page cache (mincore on a mapping that is never touched,
+// so nothing is read). True when they cannot be asked about: a caller that waits for them is no worse off.
+bool pagesResident(int fd, std::uint64_t begin, std::uint64_t end)
+{
+    static auto const page = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
+    if (fd < 0 || end <= begin || page == 0)
+    {
+        return true;
+    }
+    auto const start = begin / page * page;
+    auto const length = static_cast<std::size_t>(end - start);
+    void* const map = ::mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, static_cast<off_t>(start));
+    if (map == MAP_FAILED)
+    {
+        return true;
+    }
+    std::vector<unsigned char> pages((length + page - 1) / page);
+    bool const asked = ::mincore(map, length, pages.data()) == 0;
+    ::munmap(map, length);
+    return !asked || std::all_of(pages.begin(), pages.end(), [](unsigned char p) { return (p & 1u) != 0; });
 }
 
 bool readAll(int fd, void* data, std::size_t size, std::uint64_t offset)
@@ -1266,6 +1289,15 @@ std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) cons
             ranges.push_back({cached < 0 ? -1 : ::fcntl(cached, F_DUPFD_CLOEXEC, 0), it->offset, end});
         }
     }
+    // All of it to the kernel first: its reads go out together (a network volume's latency is paid about once, not
+    // once per MiB), then the reads below wait for what is still in flight.
+    for (auto const& range : ranges)
+    {
+        if (range.fd >= 0)
+        {
+            ::posix_fadvise(range.fd, static_cast<off_t>(range.begin), static_cast<off_t>(range.end - range.begin), POSIX_FADV_WILLNEED);
+        }
+    }
     std::uint64_t read = 0;
     std::vector<char> buffer(1u << 20);
     for (auto const& range : ranges)
@@ -1292,6 +1324,20 @@ std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) cons
         ::close(range.fd);
     }
     return read;
+}
+
+bool FrameRing::resident(std::uint64_t taiNs, bool withJpeg) const
+{
+    auto const& d = *impl_;
+    std::unique_lock lock{d.mutex};
+    auto const it = d.nearest(taiNs);
+    if (auto const queued = d.queuedNearest(taiNs); d.queuedIsNearer(queued, it, taiNs) || it == d.index.end())
+    {
+        return true;
+    }
+    auto const begin = it->offset + kRecordHeaderBytes + (withJpeg ? 0 : it->jpegBytes);
+    auto const end = it->offset + kRecordHeaderBytes + payload(*it);
+    return pagesResident(d.readFd(it->segment), begin, end);
 }
 
 bool FrameRing::waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) const

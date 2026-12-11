@@ -4,8 +4,12 @@
 
 namespace replay
 {
-ReadAhead::ReadAhead(Read read) : read_(std::move(read)), thread_([this] { run(); })
+ReadAhead::ReadAhead(Read read) : read_(std::move(read))
 {
+    for (int i = 0; i < kThreads; ++i)
+    {
+        threads_.emplace_back([this] { run(); });
+    }
 }
 
 ReadAhead::~ReadAhead()
@@ -14,18 +18,32 @@ ReadAhead::~ReadAhead()
         std::lock_guard lock{mutex_};
         stop_ = true;
     }
-    wake_.notify_one();
-    thread_.join();
+    wake_.notify_all();
+    for (auto& thread : threads_)
+    {
+        thread.join();
+    }
 }
 
-void ReadAhead::request(Request request)
+void ReadAhead::request(Request request, bool urgent)
 {
     {
         std::lock_guard lock{mutex_};
-        queue_.push_back(request);
-        while (queue_.size() > kMaxQueued)
+        if (urgent)
         {
-            queue_.pop_front();
+            queue_.push_front(request);
+            while (queue_.size() > kMaxQueued)
+            {
+                queue_.pop_back();
+            }
+        }
+        else
+        {
+            queue_.push_back(request);
+            while (queue_.size() > kMaxQueued)
+            {
+                queue_.pop_front();
+            }
         }
     }
     wake_.notify_one();

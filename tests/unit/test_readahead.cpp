@@ -6,8 +6,14 @@
 #include "config/config.hpp"
 #include "record/ring.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <fcntl.h>
 #include <filesystem>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -57,6 +63,40 @@ std::string clipOf(Engine& engine, int in, int out)
     auto id = engine.createClip(1, "", false, false, error);
     REQUIRE(error.empty());
     return id;
+}
+
+// Drops the files under `dir` from the page cache (written to disk first). False when the file system keeps them
+// (tmpfs): the tests that need a frame off the cache then skip.
+bool evict(std::filesystem::path const& dir)
+{
+    bool evicted = true;
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(dir))
+    {
+        if (!entry.is_regular_file() || entry.file_size() == 0)
+        {
+            continue;
+        }
+        int const fd = ::open(entry.path().c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            continue;
+        }
+        ::fdatasync(fd);
+        ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+        auto const size = static_cast<std::size_t>(entry.file_size());
+        if (void* map = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0); map != MAP_FAILED)
+        {
+            auto const page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+            std::vector<unsigned char> pages((size + page - 1) / page);
+            if (::mincore(map, size, pages.data()) == 0 && std::any_of(pages.begin(), pages.end(), [](unsigned char p) { return (p & 1u) != 0; }))
+            {
+                evicted = false;
+            }
+            ::munmap(map, size);
+        }
+        ::close(fd);
+    }
+    return evicted;
 }
 
 // The read-aheads the loader did, as the observer saw them.
@@ -127,6 +167,155 @@ TEST_CASE("a ring prefetch reads the records of the frames in the range, across 
     CHECK(ring.prefetch(20 * kSecond, 30 * kSecond) == 0);
     CHECK(ring.prefetch(3 * kSecond / 2 + 1, 3 * kSecond / 2 + 2) == 0);
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a frame is resident while queued or cached, not after it left the page cache, and again after a prefetch")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-resident";
+    std::filesystem::remove_all(dir);
+    constexpr std::uint64_t kSecond = 1000000000ull;
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1);
+        CHECK(ring.resident(kSecond)); // no frame: nothing to wait for
+        for (int i = 0; i < 10; ++i)
+        {
+            StoredFrame frame;
+            frame.taiNs = static_cast<std::uint64_t>(i + 1) * kSecond / 2;
+            frame.jpeg.assign(64 * 1024, static_cast<std::uint8_t>(i));
+            frame.audio.assign(1920, 0.25F);
+            REQUIRE(ring.push(std::move(frame)));
+        }
+        CHECK(ring.resident(2 * kSecond));
+        if (!evict(dir))
+        {
+            MESSAGE("the file system keeps the pages: skipped");
+            return;
+        }
+        CHECK_FALSE(ring.resident(2 * kSecond));
+        CHECK_FALSE(ring.resident(2 * kSecond, false));
+        CHECK(ring.prefetch(2 * kSecond, 3 * kSecond) > 0);
+        CHECK(ring.resident(2 * kSecond));
+        CHECK(ring.resident(3 * kSecond, false));
+        CHECK_FALSE(ring.resident(4 * kSecond));
+    }
+    {
+        // Frames still in the write queue are in memory.
+        FrameRing queued((dir / "q").string(), 3600 * kSecond, 1, 64ull << 20);
+        StoredFrame frame;
+        frame.taiNs = kSecond;
+        frame.jpeg.assign(1000, 1);
+        REQUIRE(queued.push(std::move(frame)));
+        CHECK(queued.resident(kSecond));
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("the loaders read an urgent request before the queued ones")
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool release = false;
+    int started = 0;
+    std::vector<std::uint64_t> order;
+    ReadAhead loader([&](ReadAhead::Request const& request) {
+        std::unique_lock lock{mutex};
+        order.push_back(request.fromNs);
+        ++started;
+        changed.notify_all();
+        changed.wait(lock, [&] { return release; });
+    });
+    // Both loaders busy, then two queued requests and an urgent one.
+    loader.request({1, 1, 1, 1});
+    loader.request({1, 1, 2, 2});
+    {
+        std::unique_lock lock{mutex};
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(2), [&] { return started == ReadAhead::kThreads; }));
+    }
+    loader.request({1, 1, 3, 3});
+    loader.request({1, 1, 4, 4});
+    loader.request({1, 1, 9, 9}, true);
+    {
+        std::unique_lock lock{mutex};
+        release = true;
+        changed.notify_all();
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(2), [&] { return started == 5; }));
+        REQUIRE(order.size() == 5);
+        CHECK(order[2] == 9);
+    }
+}
+
+TEST_CASE("a channel whose next frame is not in memory holds on its last picture, silent, and plays on from there")
+{
+    for (int const holdMs : {2000, 0})
+    {
+        CAPTURE(holdMs);
+        auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-hold";
+        std::filesystem::remove_all(dir);
+        auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+                                           {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+                                           {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_WRITE_QUEUE_MB", "0"}, {"CH1_MOTION", "repeat"},
+                                           {"REPLAY_PLAYOUT_DISK_HOLD_MS", std::to_string(holdMs)}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+            {});
+        auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
+        engine->openBuffer();
+        for (int i = 0; i < 300; ++i)
+        {
+            engine->ingestAudio(1, at(i), std::vector<float>(960 * 2, 0.5F), 2);
+            Frame10 frame;
+            frame.allocate(64, 32);
+            frame.fill(static_cast<std::uint16_t>(100 + 2 * i), 512, 512);
+            engine->ingestVideo(1, 1, at(i), std::move(frame));
+        }
+        engine->setPosition(1, at(10));
+        engine->play(1);
+        std::uint64_t out = at(5000);
+        auto const grain = [&] {
+            auto frame = engine->render(1, out);
+            out += kPeriod;
+            return frame;
+        };
+        auto const before = grain();
+        REQUIRE(before.positionNs >= at(10));
+        // Far from the read-ahead: the frames from 200 on, off the page cache.
+        engine->setPosition(1, at(200));
+        (void)grain();
+        engine->pause(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        if (!evict(dir / "media"))
+        {
+            MESSAGE("the file system keeps the pages: skipped");
+            return;
+        }
+        engine->setPosition(1, at(250));
+        engine->play(1);
+        auto const first = grain();
+        if (holdMs == 0)
+        {
+            CHECK(first.positionNs > at(250));
+            CHECK(std::any_of(first.audio.begin(), first.audio.end(), [](float v) { return v != 0.F; }));
+        }
+        else
+        {
+            // Held: the position before the cue's step, the last picture again, silence.
+            CHECK(first.positionNs == at(250));
+            CHECK(std::all_of(first.audio.begin(), first.audio.end(), [](float v) { return v == 0.F; }));
+            // The urgent read brings the frames in; the channel then plays on from where it held, one frame a grain.
+            bool moved = false;
+            for (int i = 0; i < 100 && !moved; ++i)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                auto const next = grain();
+                moved = next.positionNs > at(250);
+                if (moved)
+                {
+                    CHECK(next.positionNs == at(251));
+                }
+            }
+            CHECK(moved);
+        }
+        engine.reset();
+        std::filesystem::remove_all(dir);
+    }
 }
 
 TEST_CASE("the next playlist entry's first frames are read before OUT; the frames ahead of a cued clip at the cue")
