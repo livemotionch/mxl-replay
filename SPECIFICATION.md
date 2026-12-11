@@ -212,7 +212,8 @@ of sequences beyond playlists, compressed outputs, HDR.
   logged as `playout_disk_hold` at most once per 10 s. The pick meters (an operator's primary
   channel, every camera's audio at its position) never wait for the disk either (1.8.7-lm.29):
   a camera whose audio is not read yet keeps its meter that grain, and its audio alone is read
-  ahead. When nothing is
+  ahead. Nor does the aux track (§5.4, 1.8.7-lm.30): its samples are read ahead and a grain
+  whose samples are not read yet holds the aux. When nothing is
   playing, a channel shows its idle source (configurable: last frame, black, or a
   live input "E2E").
 - A grain that shows the same stored picture as the previous grain (a repeated source frame
@@ -346,6 +347,15 @@ Per channel, `motion_mode`. A clip can have its own (empty: the channel's), whic
   not end, so it does not fade); the **edges** are 5 ms fades at the source's start, end and loop point. Paused, cued or
   stopped the aux pauses with the channel (2-frame fades). CPU only: per grain one read (a ring
   frame's audio or a `pread` of the item's file) and a few operations per sample.
+  The output thread never waits for the disk for the aux (1.8.7-lm.30): it reads its samples
+  from memory only, and two loader threads read them ahead (3 s from the aux position; an
+  item's file is opened at start and after its upload). A grain whose samples are not read yet
+  **holds the aux**: silent, its position kept, the samples read before anything queued; it plays
+  on from there once they are in, so nothing of the aux is skipped. The grain before missing
+  samples fades the aux out and the first grain after fades it in (no click). A hold lasts at
+  most `REPLAY_PLAYOUT_DISK_HOLD_MS` (0: none); after it the aux goes on silent from where it
+  would be and plays again when its samples are in. Counted in `playout_aux_holds_total` and
+  `playout_aux_hold_grains_total{channel}`, logged as `playout_aux_hold` at most once per 10 s.
 
 ### 5.5 Timecode
 

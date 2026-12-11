@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -428,6 +429,8 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("playout_disk_holds_total", {{"channel", std::to_string(index)}}, 0);
         metrics_.inc("playout_disk_hold_grains_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("playout_aux_holds_total", {{"channel", std::to_string(index)}}, 0);
+        metrics_.inc("playout_aux_hold_grains_total", {{"channel", std::to_string(index)}}, 0);
         (void)channel;
         channels_.push_back(std::move(runtime));
     }
@@ -450,8 +453,38 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     }
     // The rings are set once by openBuffer, before any channel plays: the loader reads them without the engine lock.
     readAhead_ = std::make_unique<ReadAhead>([this](ReadAhead::Request const& request) {
-        auto const* ring = ringOf(request.camera);
-        auto const bytes = ring == nullptr ? 0 : request.audioOnly ? ring->prefetchAudio(request.fromNs, request.toNs) : ring->prefetch(request.fromNs, request.toNs);
+        std::uint64_t bytes = 0;
+        if (!request.file.empty())
+        {
+            // An audio item (the aux track, 1.8.7-lm.30): opened here, not on the output thread, and its bytes read
+            // into the page cache.
+            auto const file = openAuxFile(request.file);
+            if (file->fd >= 0 && request.toNs > request.fromNs)
+            {
+                auto const length = request.toNs - request.fromNs;
+                ::posix_fadvise(file->fd, static_cast<off_t>(request.fromNs), static_cast<off_t>(length), POSIX_FADV_WILLNEED);
+                std::vector<char> buffer(static_cast<std::size_t>(std::min<std::uint64_t>(length, 1u << 20)));
+                for (std::uint64_t at = request.fromNs; at < request.toNs;)
+                {
+                    auto const want = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), request.toNs - at));
+                    auto const got = ::pread(file->fd, buffer.data(), want, static_cast<off_t>(at));
+                    if (got < 0 && errno == EINTR)
+                    {
+                        continue;
+                    }
+                    if (got <= 0)
+                    {
+                        break;
+                    }
+                    at += static_cast<std::uint64_t>(got);
+                    bytes += static_cast<std::uint64_t>(got);
+                }
+            }
+        }
+        else if (auto const* ring = ringOf(request.camera); ring != nullptr)
+        {
+            bytes = request.audioOnly ? ring->prefetchAudio(request.fromNs, request.toNs) : ring->prefetch(request.fromNs, request.toNs);
+        }
         metrics_.inc("read_ahead_bytes_total", {{"channel", std::to_string(request.channel)}}, static_cast<double>(bytes));
         std::lock_guard lock{readAheadMutex_};
         if (readAheadObserver_)
@@ -595,6 +628,8 @@ void Engine::continueSerial()
     for (auto const& item : catalog_.audioItems())
     {
         clipSerial_ = std::max(clipSerial_, serialOf(item.id) + 1);
+        // Opened now: the aux track reads it on the output thread, which must not wait for an open (1.8.7-lm.30).
+        (void)openAuxFile(audioItemPath(item.id));
     }
 }
 
@@ -4505,6 +4540,7 @@ std::string Engine::storeUpload(UploadSource const& source, std::string const& n
             error = "audio could not be stored";
             return {};
         }
+        (void)openAuxFile(audioPath);
         Catalog::AudioItem item;
         item.id = audioId;
         item.name = name.empty() ? audioId : name;
@@ -4604,6 +4640,7 @@ bool Engine::deleteAudioItem(std::string const& id)
         }
     }
     ++catalogVersion_;
+    closeAuxFile(audioItemPath(id));
     std::error_code ec;
     std::filesystem::remove(audioItemPath(id), ec);
     return true;
@@ -5844,31 +5881,114 @@ std::int64_t Engine::auxLength(std::string const& source) const
                                      audioSamplesUntil(first, config_.format.rateNum, config_.format.rateDen));
 }
 
-std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count) const
+Engine::AuxFile::~AuxFile()
+{
+    if (fd >= 0)
+    {
+        ::close(fd);
+    }
+}
+
+std::shared_ptr<Engine::AuxFile> Engine::openAuxFile(std::string const& path)
+{
+    {
+        std::lock_guard lock{auxFilesMutex_};
+        if (auto const it = auxFiles_.find(path); it != auxFiles_.end() && it->second->fd >= 0)
+        {
+            return it->second;
+        }
+    }
+    // Opened without the lock: an open on a network volume can take a while, the output thread looks files up.
+    auto file = std::make_shared<AuxFile>(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
+    std::lock_guard lock{auxFilesMutex_};
+    auto& kept = auxFiles_[path];
+    if (!kept || kept->fd < 0)
+    {
+        kept = file;
+    }
+    return kept;
+}
+
+std::shared_ptr<Engine::AuxFile> Engine::auxFile(std::string const& path, bool& known) const
+{
+    std::lock_guard lock{auxFilesMutex_};
+    auto const it = auxFiles_.find(path);
+    known = it != auxFiles_.end();
+    return known ? it->second : nullptr;
+}
+
+void Engine::closeAuxFile(std::string const& path)
+{
+    std::lock_guard lock{auxFilesMutex_};
+    auxFiles_.erase(path); // closed when the last reader lets go of it
+}
+
+namespace
+{
+// Reads `size` bytes at `offset` from the page cache only (RWF_NOWAIT): false when a page is not read from the disk
+// yet. Past the end the rest stays as it is (zeros). A kernel that cannot be asked (EOPNOTSUPP) reads as before.
+bool readCached(int fd, char* data, std::size_t size, std::uint64_t offset)
+{
+    std::size_t done = 0;
+    while (done < size)
+    {
+        iovec io{data + done, size - done};
+        auto n = ::preadv2(fd, &io, 1, static_cast<off_t>(offset + done), RWF_NOWAIT);
+        if (n < 0 && errno == EOPNOTSUPP)
+        {
+            n = ::pread(fd, data + done, size - done, static_cast<off_t>(offset + done));
+        }
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0)
+        {
+            return errno != EAGAIN;
+        }
+        if (n == 0)
+        {
+            return true;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+} // namespace
+
+bool Engine::readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count, float* out) const
 {
     // Called without the engine lock: the caller read the clip from the catalog; the rings have their own lock.
-    std::vector<float> out(static_cast<std::size_t>(std::max<std::int64_t>(0, count)) * 2, 0.f);
     if (count <= 0 || position < 0)
     {
-        return out;
+        return true;
     }
     if (source.rfind(kAudioItemPrefix, 0) == 0)
     {
-        auto const path = audioItemPath(source);
-        int const fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd >= 0)
+        bool known = false;
+        auto const file = auxFile(audioItemPath(source), known);
+        if (!known)
         {
-            auto const bytes = static_cast<std::size_t>(count) * 2 * sizeof(float);
-            auto const got = ::pread(fd, out.data(), bytes, static_cast<off_t>(position) * 2 * static_cast<off_t>(sizeof(float)));
-            (void)got; // a short read leaves zeros
-            ::close(fd);
+            return false; // not opened yet: the loader opens it
         }
-        return out;
+        if (file->fd < 0)
+        {
+            return true; // could not be opened: silence, as a short read
+        }
+        auto const bytes = static_cast<std::size_t>(count) * 2 * sizeof(float);
+        thread_local std::vector<float> scratch;
+        float* into = out;
+        if (into == nullptr)
+        {
+            scratch.resize(static_cast<std::size_t>(count) * 2);
+            into = scratch.data();
+        }
+        return readCached(file->fd, reinterpret_cast<char*>(into), bytes, static_cast<std::uint64_t>(position) * 2 * sizeof(float));
     }
     auto const* ring = clip.id.empty() ? nullptr : ringOf(clip.camera);
     if (ring == nullptr)
     {
-        return out;
+        return true;
     }
     // The clip's frames carry the audio of their house frame (audioSamplesForFrame); sample frame `s` of the clip
     // is in clip frame f with U(f) <= s < U(f+1), U counted from the clip's IN frame.
@@ -5889,6 +6009,20 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
     {
         ++f;
     }
+    // First whether every frame's audio is in memory: nothing is read when one is not.
+    auto const firstFrame = f;
+    for (auto g = f; g < frames && until(g) < position + count; ++g)
+    {
+        if (!ring->resident(clip.inNs + static_cast<std::uint64_t>(g) * period, false))
+        {
+            return false;
+        }
+    }
+    if (out == nullptr)
+    {
+        return true;
+    }
+    f = firstFrame;
     std::int64_t done = 0;
     while (done < count && f < frames)
     {
@@ -5906,7 +6040,38 @@ std::vector<float> Engine::readAuxSamples(std::string const& source, ClipRef con
         }
         ++f;
     }
-    return out;
+    return true;
+}
+
+void Engine::requestAuxAhead(int channel, std::string const& source, ClipRef const& clip, std::int64_t from, std::int64_t to, bool urgent)
+{
+    if (to <= from || from < 0)
+    {
+        return;
+    }
+    ReadAhead::Request request;
+    request.channel = channel;
+    if (source.rfind(kAudioItemPrefix, 0) == 0)
+    {
+        request.file = audioItemPath(source);
+        request.fromNs = static_cast<std::uint64_t>(from) * 2 * sizeof(float);
+        request.toNs = static_cast<std::uint64_t>(to) * 2 * sizeof(float);
+    }
+    else
+    {
+        if (clip.id.empty())
+        {
+            return;
+        }
+        // The frames whose audio holds the samples: a frame early (a frame's samples start before its time).
+        auto const period = static_cast<std::uint64_t>(framePeriodNs(config_.format.rateNum, config_.format.rateDen));
+        auto const ns = [](std::int64_t samples) { return static_cast<std::uint64_t>(static_cast<double>(samples) * 1e9 / 48000.0); };
+        request.camera = clip.camera;
+        request.audioOnly = true;
+        request.fromNs = clip.inNs + ns(from) - std::min(clip.inNs + ns(from), period);
+        request.toNs = std::min(clip.outNs, clip.inNs + ns(to) + period);
+    }
+    readAhead_->request(std::move(request), urgent);
 }
 
 void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, std::vector<float>& pcm, bool still, bool ownAudible, std::uint64_t outputTaiNs)
@@ -5921,6 +6086,8 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
         runtime.auxPosition = 0;
         runtime.auxRun = 0;
         runtime.duck = {};
+        runtime.auxGate = 1;
+        runtime.auxHoldSinceNs = 0;
     }
     runtime.auxRestart = false;
     if (onList)
@@ -5931,6 +6098,7 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
     if ((!wanted && runtime.auxRun <= 0) || runtime.aux.source.empty())
     {
         runtime.auxRun = 0;
+        runtime.auxHoldSinceNs = 0;
         runtime.auxGainDb = -120;
         if (!onList)
         {
@@ -5952,30 +6120,108 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
     auto const fadeNs = static_cast<std::int64_t>(aux.fadeOutFrames) * framePeriodNs(config_.format.rateNum, config_.format.rateDen);
     auto const ac = static_cast<std::size_t>(config_.audioChannels);
     auto const frames = static_cast<std::int64_t>(pcm.size() / ac);
-    auto position = runtime.auxPosition;
+    auto const start = runtime.auxPosition;
+    // The samples read ahead (1.8.7-lm.30): kReadAheadNs from the position, again when half of it is played, from
+    // the start too when the aux loops past its end.
+    auto const span = static_cast<std::int64_t>(kReadAheadNs / 1000000ull) * 48;
+    if (length > 0 && (runtime.auxAheadSource != aux.source || start < runtime.auxAheadFrom || start + span / 2 > runtime.auxAheadTo))
+    {
+        runtime.auxAheadSource = aux.source;
+        runtime.auxAheadFrom = start;
+        runtime.auxAheadTo = start + span;
+        requestAuxAhead(channel, aux.source, clip, start, std::min(length, start + span), false);
+        if (aux.loop && start + span > length)
+        {
+            requestAuxAhead(channel, aux.source, clip, 0, std::min(length, start + span - length), false);
+        }
+    }
     lock.unlock();
-    // The samples of this grain, from the source's start again when it loops.
+    // `count` samples from `from`, from the source's start again when it loops: part(position, n, offset) for each
+    // piece, false as soon as one is.
+    auto const walk = [&](std::int64_t from, std::int64_t count, auto&& part) {
+        std::int64_t done = 0;
+        while (done < count && length > 0 && (from < length || aux.loop))
+        {
+            if (from >= length)
+            {
+                from = 0;
+            }
+            auto const n = std::min(count - done, length - from);
+            if (!part(from, n, done))
+            {
+                return false;
+            }
+            done += n;
+            from += n;
+        }
+        return true;
+    };
+    // The samples of this grain, read from memory only: the output thread never waits for the disk for them.
     std::vector<float> samples(static_cast<std::size_t>(frames) * 2, 0.f);
     std::vector<std::int64_t> where(static_cast<std::size_t>(frames), -1);
-    std::int64_t done = 0;
-    while (done < frames && length > 0 && (position < length || aux.loop))
-    {
-        if (position >= length)
+    auto position = start;
+    bool const read = walk(start, frames, [&](std::int64_t at, std::int64_t n, std::int64_t offset) {
+        if (!readAuxSamples(aux.source, clip, at, n, samples.data() + offset * 2))
         {
-            position = 0;
+            return false;
         }
-        auto const n = std::min(frames - done, length - position);
-        auto const part = readAuxSamples(aux.source, clip, position, n);
-        std::copy(part.begin(), part.end(), samples.begin() + done * 2);
         for (std::int64_t i = 0; i < n; ++i)
         {
-            where[static_cast<std::size_t>(done + i)] = position + i;
+            where[static_cast<std::size_t>(offset + i)] = at + i;
         }
-        done += n;
-        position += n;
+        position = at + n;
+        return true;
+    });
+    // And whether the next grain's are there: when not, this grain fades the aux out, so a hold starts silent.
+    bool const nextRead = read && walk(position, frames, [&](std::int64_t at, std::int64_t n, std::int64_t) { return readAuxSamples(aux.source, clip, at, n, nullptr); });
+    if (!read)
+    {
+        std::fill(samples.begin(), samples.end(), 0.f);
+        std::fill(where.begin(), where.end(), -1);
     }
     lock.lock();
     auto& rt = channels_[static_cast<std::size_t>(channel - 1)];
+    // Samples not read yet: the aux holds its position (silent) and asks for them before anything queued, as the
+    // played frames do (holdForDisk). After REPLAY_PLAYOUT_DISK_HOLD_MS (0: at once) it goes on silent instead, so
+    // it does not fall behind the playlist; it never waits for the read.
+    if (!read && length > 0)
+    {
+        position = start;
+        if (rt.auxHoldSinceNs == 0)
+        {
+            rt.auxHoldSinceNs = outputTaiNs;
+            rt.auxHoldAskedNs = 0;
+            metrics_.inc("playout_aux_holds_total", {{"channel", std::to_string(channel)}});
+            ++rt.auxHoldLog.unlogged;
+            if (auto const count = rt.auxHoldLog.toLog(taiNowNs()); count != 0)
+            {
+                logWarn("playout_aux_hold", {{"channel", std::to_string(channel)}, {"holds", std::to_string(count)}, {"source", aux.source}});
+            }
+        }
+        // Again every 250 ms while it holds (a queued request can be pushed out).
+        if (rt.auxHoldAskedNs == 0 || outputTaiNs - rt.auxHoldAskedNs >= 250'000'000ull)
+        {
+            rt.auxHoldAskedNs = outputTaiNs;
+            requestAuxAhead(channel, aux.source, clip, start, std::min(length, start + span), true);
+        }
+        metrics_.inc("playout_aux_hold_grains_total", {{"channel", std::to_string(channel)}});
+        if (outputTaiNs - rt.auxHoldSinceNs >= static_cast<std::uint64_t>(config_.playoutDiskHoldMs) * 1'000'000ull)
+        {
+            position = start;
+            (void)walk(start, frames, [&](std::int64_t at, std::int64_t n, std::int64_t) {
+                position = at + n;
+                return true;
+            });
+            rt.auxAheadSource.clear(); // read ahead from where it goes on
+        }
+    }
+    else
+    {
+        rt.auxHoldSinceNs = 0;
+    }
+    double const gateFrom = read ? rt.auxGate : 0.0;
+    double const gateTo = read && nextRead ? 1.0 : 0.0;
+    rt.auxGate = gateTo;
     double const level = dbToGain(aux.levelDb);
     double const runStep = 1.0 / (2.0 * static_cast<double>(std::max<std::int64_t>(1, frames)));
     double const attack = aux.attackMs * 48.0;
@@ -5989,7 +6235,8 @@ void Engine::mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, s
         end = endFadeGain(remaining < 0 ? -1 : std::max<std::int64_t>(0, remaining - i * 1000000000 / 48000), fadeNs);
         auto const at = where[static_cast<std::size_t>(i)];
         double const edge = at < 0 ? 0.0 : edgeGain(at, length);
-        auto const gain = static_cast<float>(level * duckGain * end * edge * rt.auxRun);
+        double const gate = gateFrom + (gateTo - gateFrom) * static_cast<double>(i + 1) / static_cast<double>(frames);
+        auto const gain = static_cast<float>(level * duckGain * end * edge * gate * rt.auxRun);
         auto const l = samples[static_cast<std::size_t>(2 * i)] * gain;
         auto const r = samples[static_cast<std::size_t>(2 * i + 1)] * gain;
         auto* o = pcm.data() + static_cast<std::size_t>(i) * ac;

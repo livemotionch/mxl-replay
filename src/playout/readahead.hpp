@@ -5,6 +5,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -25,6 +26,9 @@ public:
         std::uint64_t toNs = 0;
         // Only the frames' audio (the pick meters' cameras, 1.8.7-lm.29), not their pictures.
         bool audioOnly = false;
+        // A file instead of a camera's frames (an audio item played as a playlist's aux track, 1.8.7-lm.30):
+        // fromNs and toNs are then byte offsets in it.
+        std::string file;
     };
     // Reads one request's frames on the loader thread.
     using Read = std::function<void(Request const&)>;

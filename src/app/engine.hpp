@@ -784,6 +784,16 @@ private:
         DuckRamp duck;
         bool auxRestart = false;
         double auxGainDb = -120;
+        // The aux samples the output thread never waits for (1.8.7-lm.30): the gate (0 … 1) that fades them out in
+        // the grain before samples that are not read yet and in again after; since when the aux holds its position
+        // for them (TAI of the first held grain, 0: not holding); the samples read ahead (source, from, to).
+        double auxGate = 1;
+        std::uint64_t auxHoldSinceNs = 0;
+        std::uint64_t auxHoldAskedNs = 0;
+        std::string auxAheadSource;
+        std::int64_t auxAheadFrom = 0;
+        std::int64_t auxAheadTo = 0;
+        LogLimit auxHoldLog;
         // The frames read ahead of the position (camera -1: none), and what the clip after OUT was read for.
         int readAheadCamera = -1;
         std::uint64_t readAheadFrom = 0;
@@ -879,8 +889,14 @@ private:
     void maybeStartTransition(int channel);
     // The aux track mixed into one grain's `pcm` (lock held, released for the reads).
     void mixAux(int channel, std::unique_lock<std::recursive_mutex>& lock, std::vector<float>& pcm, bool still, bool ownAudible, std::uint64_t outputTaiNs);
-    // `count` stereo sample frames of an aux source from `position` (zeros past its end); its length in sample frames.
-    std::vector<float> readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count) const;
+    // `count` stereo sample frames of an aux source from `position` into `out` (zeros past its end), from memory only
+    // (1.8.7-lm.30): false, without waiting, when some of them are not read from the disk yet (an audio item's file
+    // not open yet, its pages or a clip frame's audio not in the page cache). Without `out` it only checks.
+    // Called on the output thread without the engine lock: the caller read the clip from the catalog.
+    bool readAuxSamples(std::string const& source, ClipRef const& clip, std::int64_t position, std::int64_t count, float* out) const;
+    // Asks the loader for the aux source's samples [from, to) (a clip frame's audio, an audio item's bytes; urgent:
+    // before anything queued).
+    void requestAuxAhead(int channel, std::string const& source, ClipRef const& clip, std::int64_t from, std::int64_t to, bool urgent);
     [[nodiscard]] std::int64_t auxLength(std::string const& source) const;
     [[nodiscard]] std::string audioItemPath(std::string const& id) const;
     // The 48 kHz samples of one house frame (1920 at 25p, 1601.6 at 29.97).
@@ -1090,6 +1106,23 @@ private:
     std::function<PreviewStatus()> previewStatus_;
     std::mutex readAheadMutex_;
     std::function<void(ReadAhead::Request const&, std::uint64_t)> readAheadObserver_;
+    // The audio items' files, opened off the output thread (at start, after an upload, by the loader) so the aux
+    // track reads them without waiting for an open (1.8.7-lm.30). Path → file (a null file: could not be opened).
+    struct AuxFile
+    {
+        int fd = -1;
+        explicit AuxFile(int f) : fd(f) {}
+        ~AuxFile();
+        AuxFile(AuxFile const&) = delete;
+        AuxFile& operator=(AuxFile const&) = delete;
+    };
+    mutable std::mutex auxFilesMutex_;
+    std::map<std::string, std::shared_ptr<AuxFile>> auxFiles_;
+    // Opens `path` (not on the output thread) and keeps it; the kept one when it is open already.
+    std::shared_ptr<AuxFile> openAuxFile(std::string const& path);
+    // The kept file of `path`; `known` false when it was not opened yet (never opens it).
+    std::shared_ptr<AuxFile> auxFile(std::string const& path, bool& known) const;
+    void closeAuxFile(std::string const& path);
     // Last: its thread reads the rings and ends before they are destroyed.
     std::unique_ptr<ReadAhead> readAhead_;
 };

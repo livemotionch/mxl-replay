@@ -1,14 +1,20 @@
 // The read-ahead of stored frames (SPECIFICATION.md §5.3, 1.8.3): the frames ahead of a channel's position and the
-// first frames of the clip it plays after OUT are read on a loader thread before the output needs them.
+// first frames of the clip it plays after OUT are read on a loader thread before the output needs them; the aux
+// track's samples too (1.8.7-lm.30).
 #include <doctest/doctest.h>
 
 #include "app/engine.hpp"
 #include "config/config.hpp"
+#include "media/audio.hpp"
+#include "ops/api.hpp"
+#include "ops/httpserver.hpp"
 #include "record/ring.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <functional>
 #include <condition_variable>
 #include <fcntl.h>
 #include <filesystem>
@@ -404,4 +410,158 @@ TEST_CASE("the next playlist entry's first frames are read before OUT; the frame
     engine->setReadAheadObserver({});
     engine.reset();
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("the aux track never waits for the disk: an audio item not in memory holds the aux, silent, until the loader read it")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-aux-nowait";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+                                       {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"},
+                                       {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+        {});
+    auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
+    engine->openBuffer();
+    for (int i = 0; i < 300; ++i)
+    {
+        engine->ingestAudio(1, at(i), std::vector<float>(960 * 2, 0.F), 2);
+        Frame10 frame;
+        frame.allocate(64, 32);
+        frame.fill(static_cast<std::uint16_t>(100 + 2 * i), 512, 512);
+        engine->ingestVideo(1, 1, at(i), std::move(frame));
+    }
+    // A 4 s audio item at 0.4.
+    std::vector<float> tone(48000 * 4 * 2, 0.4F);
+    auto const wav = writeWav(tone, 2, 48000);
+    HttpRequest upload;
+    upload.method = "POST";
+    upload.path = "/api/v2/uploads";
+    upload.body.assign(wav.begin(), wav.end());
+    upload.query = "name=bed";
+    REQUIRE(handleApi(*engine, upload).status == 201);
+    auto const item = engine->audioItems().at(0);
+
+    // The loaders are held busy, so nothing reads the aux for the output: the first camera read waits in the
+    // observer, which runs under the engine's observer lock, so the loader that finishes the next read waits for
+    // that lock (seen in read_ahead_bytes_total, counted before it).
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool release = false;
+    int blocked = 0;
+    std::uint64_t blockedBytes = 0;
+    engine->setReadAheadObserver([&](ReadAhead::Request const& request, std::uint64_t bytes) {
+        if (!request.file.empty())
+        {
+            return;
+        }
+        std::unique_lock lock{mutex};
+        ++blocked;
+        blockedBytes += bytes;
+        changed.notify_all();
+        changed.wait(lock, [&] { return release; });
+    });
+    auto const freeLoaders = [&] {
+        {
+            std::lock_guard lock{mutex};
+            release = true;
+        }
+        changed.notify_all();
+    };
+    // Whatever happens below, the loaders are let go and the engine ends before the observer's state does.
+    struct Guard
+    {
+        std::function<void()> done;
+        ~Guard() { done(); }
+    } const guard{[&] {
+        freeLoaders();
+        engine->setReadAheadObserver({});
+        engine.reset();
+        std::filesystem::remove_all(dir);
+    }};
+    std::uint64_t out = at(5000);
+    auto const grain = [&] {
+        auto frame = engine->render(1, out);
+        out += kPeriod;
+        return frame;
+    };
+    auto const readBytes = [&] {
+        auto const text = engine->metrics().render();
+        auto const key = std::string("mxl_replay_read_ahead_bytes_total{channel=\"1\"} ");
+        auto const at = text.find(key);
+        return at == std::string::npos ? 0.0 : std::stod(text.substr(at + key.size()));
+    };
+    engine->setPosition(1, at(0));
+    engine->play(1);
+    (void)grain();
+    {
+        std::unique_lock lock{mutex};
+        REQUIRE(changed.wait_for(lock, std::chrono::seconds(2), [&] { return blocked >= 1; }));
+    }
+    engine->setPosition(1, at(200));
+    (void)grain();
+    engine->pause(1);
+    bool bothBusy = false;
+    for (int i = 0; i < 200 && !bothBusy; ++i)
+    {
+        std::uint64_t first = 0;
+        {
+            std::lock_guard lock{mutex};
+            first = blockedBytes;
+        }
+        bothBusy = readBytes() > static_cast<double>(first);
+        if (!bothBusy)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    REQUIRE(bothBusy);
+    if (!evict(dir / "media" / "library" / "audio"))
+    {
+        MESSAGE("the file system keeps the pages: skipped");
+        return;
+    }
+    auto const a = clipOf(*engine, 10, 290);
+    PlaylistEntry entry{a, 1, EndAction::Freeze, true};
+    entry.ownAudio = false;
+    AuxTrack aux;
+    aux.source = item.id;
+    aux.fadeOutFrames = 0;
+    engine->playPlaylist(1, engine->createPlaylist("bed", {entry}, false, aux));
+    // Rendered at once, silent: the aux holds at its start for the samples the loader has not read.
+    std::vector<float> left;
+    auto const keep = [&](RenderedFrame const& frame) {
+        for (std::size_t s = 0; s < frame.audio.size(); s += 2)
+        {
+            left.push_back(frame.audio[s]);
+        }
+    };
+    for (int i = 0; i < 5; ++i)
+    {
+        auto const started = std::chrono::steady_clock::now();
+        auto const frame = grain();
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(200));
+        CHECK(std::all_of(frame.audio.begin(), frame.audio.end(), [](float v) { return v == 0.F; }));
+        keep(frame);
+    }
+    auto const metrics = engine->metrics().render();
+    CHECK(metrics.find("mxl_replay_playout_aux_holds_total{channel=\"1\"} 1") != std::string::npos);
+    CHECK(metrics.find("mxl_replay_playout_aux_hold_grains_total{channel=\"1\"} 5") != std::string::npos);
+    // The loaders free: the aux is read and plays from its start (where it held), faded in, without a click.
+    freeLoaders();
+    bool playing = false;
+    for (int i = 0; i < 100 && !playing; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        auto const frame = grain();
+        keep(frame);
+        playing = frame.audio.back() > 0.39F;
+    }
+    CHECK(playing);
+    float maxStep = 0;
+    for (std::size_t i = 1; i < left.size(); ++i)
+    {
+        maxStep = std::max(maxStep, std::fabs(left[i] - left[i - 1]));
+    }
+    CHECK(maxStep < 0.01F);
 }
