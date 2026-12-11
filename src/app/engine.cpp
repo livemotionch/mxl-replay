@@ -358,7 +358,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
     loadRoutes();
-    if (!config_.workers.empty() || !config_.workersFile.empty())
+    if (!config_.workers.empty() || !config_.workersFile.empty() || !config_.workerTokensFile.empty() || !config_.workerTokenFile.empty())
     {
         // Render and export workers (REPLAY_WORKERS, REPLAY_WORKERS_FILE): their health from here on. Without any,
         // nothing of this runs.
@@ -366,6 +366,9 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         workers.workers = config_.workers;
         workers.file = config_.workersFile;
         workers.token = config_.workerToken;
+        workers.tokens = config_.workerTokens;
+        workers.tokensFile = config_.workerTokensFile;
+        workers.tokenFile = config_.workerTokenFile;
         workers.maxUploadBytesPerSecond = config_.workerMaxMbps * 1e6 / 8;
         workers_ = std::make_unique<WorkerPool>(std::move(workers), metrics_);
         workers_->start();
@@ -4717,9 +4720,9 @@ std::string Engine::exportConfigJson() const
     bool first = true;
     for (auto const& [key, value] : effective_)
     {
-        if (key == "REPLAY_WORKER_TOKEN")
+        if (key == "REPLAY_WORKER_TOKEN" || key == "REPLAY_WORKER_TOKENS")
         {
-            continue; // a secret: write-only (docs/plans/remote-workers.md §6.4)
+            continue; // secrets: write-only (docs/plans/remote-workers.md §6.4)
         }
         if (!first)
         {
@@ -4825,7 +4828,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
             "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
-            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
+            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_WORKER_TOKEN_FILE", "REPLAY_WORKER_TOKENS", "REPLAY_WORKER_TOKENS_FILE", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};

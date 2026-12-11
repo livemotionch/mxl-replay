@@ -9,6 +9,7 @@
 #include "ops/workerclient.hpp"
 
 #include <condition_variable>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,7 +28,14 @@ public:
         // read at start and again whenever the file changes (checked every second): workers are added, changed and
         // dropped without a restart. A name REPLAY_WORKERS has already is left out.
         std::string file;
+        // The shared token (REPLAY_WORKER_TOKEN) and the tokens by worker name (REPLAY_WORKER_TOKENS); an entry's
+        // own #token goes first, then its name's, then the shared one.
         std::string token;
+        std::map<std::string, std::string> tokens;
+        // REPLAY_WORKER_TOKENS_FILE, REPLAY_WORKER_TOKEN_FILE: the same from files read again when they change; a
+        // file's content replaces its variable's (the tokens file adds to and overrides REPLAY_WORKER_TOKENS by name).
+        std::string tokensFile;
+        std::string tokenFile;
         // REPLAY_WORKER_MAX_MBPS in bytes a second (0: no cap).
         double maxUploadBytesPerSecond = 0;
         int pollMs = 5000;
@@ -48,7 +56,7 @@ public:
     // The workers in use: REPLAY_WORKERS, then the file's. A worker whose URL or token changed starts over as
     // unreachable until polled; one that is gone is dropped (its jobs lose it as when it stops answering).
     void setWorkers(std::vector<WorkerEndpoint> workers);
-    // Reads the file again when it changed since the last read. True when the workers changed.
+    // Reads the files again when one changed since the last read. True when the workers or their tokens changed.
     bool reloadFile(bool force = false);
     [[nodiscard]] bool has(std::string const& name) const;
     [[nodiscard]] std::vector<WorkerHealth> health() const;
@@ -66,7 +74,13 @@ private:
     Options options_;
     // From REPLAY_WORKERS (options_.workers is the list in use).
     std::vector<WorkerEndpoint> fixed_;
-    std::string fileStamp_;
+    // What each file had when last read (size, mtime, inode; "-" missing).
+    std::map<std::string, std::string> stamps_;
+    // The last good reads (a file that does not parse keeps them).
+    std::vector<WorkerEndpoint> fromFile_;
+    std::map<std::string, std::string> tokensFromFile_;
+    std::string tokenFromFile_;
+    bool tokenFileSet_ = false;
     Metrics& metrics_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;

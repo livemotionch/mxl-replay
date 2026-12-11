@@ -267,6 +267,72 @@ std::string withoutToken(std::string const& item)
 }
 } // namespace
 
+bool parseWorkerTokenList(std::string const& text, std::map<std::string, std::string>& out, std::string& error)
+{
+    std::map<std::string, std::string> list;
+    std::string joined;
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line))
+    {
+        auto const first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#')
+        {
+            continue;
+        }
+        joined += (joined.empty() ? "" : ",") + line;
+    }
+    std::size_t at = 0;
+    while (at <= joined.size())
+    {
+        auto const comma = joined.find(',', at);
+        auto item = joined.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        at = comma == std::string::npos ? joined.size() + 1 : comma + 1;
+        auto const first = item.find_first_not_of(" \t\r");
+        if (first == std::string::npos)
+        {
+            continue;
+        }
+        item = item.substr(first, item.find_last_not_of(" \t\r") - first + 1);
+        auto const colon = item.find(':');
+        auto const name = colon == std::string::npos ? item : item.substr(0, colon);
+        if (colon == std::string::npos || name.empty() || name.size() > 64 ||
+            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+        {
+            error = "REPLAY_WORKER_TOKENS entries are name:token with a worker name";
+            return false;
+        }
+        auto const token = item.substr(colon + 1);
+        if (token.empty() || token.size() > 4096 || token.find_first_of(" \t#") != std::string::npos ||
+            std::any_of(token.begin(), token.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
+        {
+            error = "REPLAY_WORKER_TOKENS: " + name + ": the token must be 1-4096 characters without spaces, commas, # or control characters";
+            return false;
+        }
+        if (!list.emplace(name, token).second)
+        {
+            error = "REPLAY_WORKER_TOKENS: " + name + " is named twice";
+            return false;
+        }
+    }
+    out = std::move(list);
+    return true;
+}
+
+std::vector<WorkerEndpoint> withWorkerTokens(std::vector<WorkerEndpoint> workers, std::map<std::string, std::string> const& byName, std::string const& shared)
+{
+    for (auto& endpoint : workers)
+    {
+        if (!endpoint.token.empty())
+        {
+            continue;
+        }
+        auto const it = byName.find(endpoint.name);
+        endpoint.token = it != byName.end() ? it->second : shared;
+    }
+    return workers;
+}
+
 bool parseWorkerFile(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error)
 {
     std::string joined;

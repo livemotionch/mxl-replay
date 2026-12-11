@@ -580,19 +580,84 @@ TEST_CASE("worker pool: REPLAY_WORKERS_FILE adds, changes and drops workers with
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("worker tokens by name: REPLAY_WORKER_TOKENS and the token files")
+{
+    std::map<std::string, std::string> tokens;
+    std::string error;
+    CHECK(parseWorkerTokenList("# paired\nio1:tok-1\nio2:tok-2,io3:tok-3", tokens, error));
+    CHECK(tokens == std::map<std::string, std::string>{{"io1", "tok-1"}, {"io2", "tok-2"}, {"io3", "tok-3"}});
+    CHECK(parseWorkerTokenList("", tokens, error));
+    CHECK(tokens.empty());
+    for (char const* bad : {"io1", "io1:", "io 1:tok-secret", "io1:a b", "io1:tok-secret,io1:tok-secret"})
+    {
+        CAPTURE(bad);
+        CHECK_FALSE(parseWorkerTokenList(bad, tokens, error));
+        CHECK(error.find("tok-secret") == std::string::npos);
+    }
+    auto const resolved = withWorkerTokens({{"a", "http://x:1", "own"}, {"b", "http://y:2", ""}, {"c", "http://z:3", ""}}, {{"a", "named-a"}, {"b", "named-b"}}, "shared");
+    CHECK(resolved[0].token == "own");
+    CHECK(resolved[1].token == "named-b");
+    CHECK(resolved[2].token == "shared");
+
+    // The environment: a worker with a token by name needs no REPLAY_WORKER_TOKEN.
+    std::map<std::string, std::string> env{{"NMOS_HOST_ADDRESS", "10.0.0.1"}, {"REPLAY_WORKERS", "io1=http://10.0.0.1:8160"}, {"REPLAY_WORKER_TOKENS", "io1:tok-io1"}};
+    auto const loaded = loadConfig(env, {});
+    CHECK(loaded.config.workerTokens.at("io1") == "tok-io1");
+    CHECK(exportKeyValue(loaded.config).find("tok-io1") == std::string::npos);
+    env["REPLAY_WORKERS"] = "io1=http://10.0.0.1:8160,io2=http://10.0.0.2:8160";
+    CHECK_THROWS_AS((void)loadConfig(env, {}), ConfigError);
+    env["REPLAY_WORKER_TOKENS_FILE"] = "/run/livemixer/REPLAY_WORKER_TOKENS";
+    CHECK_NOTHROW((void)loadConfig(env, {}));
+
+    // Files, as the stack writes them (verbatim settings): the pool takes a token change live.
+    LiveWorker live(freshDir("mxl-replay-pool-tokens"));
+    auto const dir = freshDir("mxl-replay-pool-tokens-cfg");
+    std::filesystem::create_directories(dir);
+    auto write = [&](std::string const& name, std::string const& text) {
+        auto const tmp = dir / (name + ".tmp");
+        std::ofstream(tmp, std::ios::binary | std::ios::trunc) << text;
+        std::filesystem::rename(tmp, dir / name);
+    };
+    auto const url = "http://127.0.0.1:" + std::to_string(live.port);
+    Metrics metrics;
+    WorkerPool::Options options;
+    options.file = (dir / "REPLAY_WORKERS").string();
+    options.tokensFile = (dir / "REPLAY_WORKER_TOKENS").string();
+    options.tokenFile = (dir / "REPLAY_WORKER_TOKEN").string();
+    WorkerPool pool(options, metrics);
+    write("REPLAY_WORKERS", "paired=" + url + ",picked=" + url);
+    write("REPLAY_WORKER_TOKENS", "paired:secret-b");
+    write("REPLAY_WORKER_TOKEN", "secret-a\n");
+    CHECK(pool.reloadFile());
+    pool.pollNow();
+    REQUIRE(pool.health().size() == 2);
+    CHECK(pool.health()[0].state == "ok");
+    CHECK(pool.health()[1].state == "ok");
+    // Paired again with another token: only that worker starts over.
+    write("REPLAY_WORKER_TOKENS", "paired:not-a-token");
+    CHECK(pool.reloadFile());
+    pool.pollNow();
+    CHECK(pool.health()[0].state == "unauthorized");
+    CHECK(pool.health()[1].state == "ok");
+    CHECK(pool.json().find("secret") == std::string::npos);
+    CHECK_FALSE(pool.reloadFile());
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("the config export leaves the worker token out")
 {
     auto const dir = freshDir("mxl-replay-worker-token");
     std::map<std::string, std::string> const env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
         {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
         {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"},
-        {"REPLAY_WORKERS", "w1=http://127.0.0.1:" + std::to_string(closedPort())}, {"REPLAY_WORKER_TOKEN", "tok-very-secret"}};
+        {"REPLAY_WORKERS", "w1=http://127.0.0.1:" + std::to_string(closedPort())}, {"REPLAY_WORKER_TOKEN", "tok-very-secret"}, {"REPLAY_WORKER_TOKENS", "w1:tok-named-secret"}};
     auto const loaded = loadConfig(env, {});
     {
         Engine engine(loaded.config, loaded.flat, {});
         auto const exported = engine.exportConfigJson();
         CHECK(exported.find("tok-very-secret") == std::string::npos);
         CHECK(exported.find("REPLAY_WORKER_TOKEN") == std::string::npos);
+        CHECK(exported.find("tok-named-secret") == std::string::npos);
         CHECK(exported.find("\"REPLAY_WORKERS\"") != std::string::npos);
         auto const status = engine.statusJson();
         CHECK(status.find("tok-very-secret") == std::string::npos);

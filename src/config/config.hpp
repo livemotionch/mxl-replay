@@ -140,6 +140,12 @@ struct Config
     // REPLAY_WORKERS_FILE: more workers from a file the replay reads again when it changes (WorkerPool::Options).
     std::string workersFile;
     std::string workerToken;
+    // REPLAY_WORKER_TOKENS: name:token per worker (secrets), matched to REPLAY_WORKERS by name; an entry's own
+    // #token goes first, REPLAY_WORKER_TOKEN last. REPLAY_WORKER_TOKENS_FILE and REPLAY_WORKER_TOKEN_FILE: the same
+    // from files read again when they change (WorkerPool::Options).
+    std::map<std::string, std::string> workerTokens;
+    std::string workerTokensFile;
+    std::string workerTokenFile;
     LocalJobs localJobs = LocalJobs::Fallback;
     double workerMaxMbps = 0;
     AudioMode slowmoAudio = AudioMode::Mute;

@@ -29,6 +29,7 @@ WorkerPool::WorkerPool(Options options, Metrics& metrics)
     , metrics_(metrics)
     , fixed_(options_.workers)
 {
+    options_.workers = withWorkerTokens(options_.workers, options_.tokens, options_.token);
     for (auto const& endpoint : options_.workers)
     {
         WorkerHealth health;
@@ -48,7 +49,7 @@ void WorkerPool::start()
 {
     (void)reloadFile(true);
     std::lock_guard lock{mutex_};
-    if (thread_.joinable() || (options_.workers.empty() && options_.file.empty()))
+    if (thread_.joinable() || (options_.workers.empty() && options_.file.empty() && options_.tokensFile.empty() && options_.tokenFile.empty()))
     {
         return;
     }
@@ -80,7 +81,8 @@ void WorkerPool::loop()
         {
             {
                 std::unique_lock lock{mutex_};
-                auto const wait = std::min(std::chrono::milliseconds(options_.file.empty() ? options_.pollMs : 1000),
+                bool const files = !options_.file.empty() || !options_.tokensFile.empty() || !options_.tokenFile.empty();
+                auto const wait = std::min(std::chrono::milliseconds(files ? 1000 : options_.pollMs),
                     std::chrono::duration_cast<std::chrono::milliseconds>(due - std::chrono::steady_clock::now()));
                 if (cv_.wait_for(lock, std::max(wait, std::chrono::milliseconds(0)), [&] { return stop_; }))
                 {
@@ -155,50 +157,111 @@ void WorkerPool::setWorkers(std::vector<WorkerEndpoint> workers)
     health_ = std::move(next);
 }
 
+namespace
+{
+// The file's text, and its stamp (size, mtime, inode; "-" when missing).
+std::pair<std::string, std::string> readStamped(std::string const& path)
+{
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0)
+    {
+        return {"-", {}};
+    }
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream all;
+    all << in.rdbuf();
+    return {std::to_string(st.st_size) + "/" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec) + "/" + std::to_string(st.st_ino),
+        all.str()};
+}
+} // namespace
+
 bool WorkerPool::reloadFile(bool force)
 {
-    if (options_.file.empty())
+    bool any = false;
+    std::map<std::string, std::string> texts;
+    for (auto const* path : {&options_.file, &options_.tokensFile, &options_.tokenFile})
     {
-        return false;
-    }
-    std::string stamp = "-";
-    std::string text;
-    struct stat st{};
-    if (::stat(options_.file.c_str(), &st) == 0)
-    {
-        stamp = std::to_string(st.st_size) + "/" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec) + "/" + std::to_string(st.st_ino);
-        std::ifstream in(options_.file, std::ios::binary);
-        std::ostringstream all;
-        all << in.rdbuf();
-        text = all.str();
-    }
-    {
-        std::lock_guard lock{mutex_};
-        if (!force && stamp == fileStamp_)
+        if (path->empty())
         {
-            return false;
+            continue;
         }
-        fileStamp_ = stamp;
+        auto [stamp, text] = readStamped(*path);
+        std::lock_guard lock{mutex_};
+        if (force || stamps_[*path] != stamp)
+        {
+            stamps_[*path] = stamp;
+            texts[*path] = std::move(text);
+            any = true;
+        }
     }
-    std::vector<WorkerEndpoint> fromFile;
-    std::string error;
-    if (!parseWorkerFile(text, fromFile, error))
+    if (!any)
     {
-        // No error names a token; the workers in use stay.
-        logWarn("workers_file_invalid", {{"file", options_.file}, {"error", error}});
-        metrics_.inc("worker_file_errors_total");
         return false;
+    }
+    // Each file that changed and parses replaces what it gave; one that does not parse keeps it (never named: a token).
+    if (texts.count(options_.file) != 0)
+    {
+        std::vector<WorkerEndpoint> list;
+        std::string error;
+        if (parseWorkerFile(texts[options_.file], list, error))
+        {
+            fromFile_ = std::move(list);
+        }
+        else
+        {
+            logWarn("workers_file_invalid", {{"file", options_.file}, {"error", error}});
+            metrics_.inc("worker_file_errors_total");
+        }
+    }
+    if (texts.count(options_.tokensFile) != 0)
+    {
+        std::map<std::string, std::string> tokens;
+        std::string error;
+        if (parseWorkerTokenList(texts[options_.tokensFile], tokens, error))
+        {
+            tokensFromFile_ = std::move(tokens);
+        }
+        else
+        {
+            logWarn("worker_tokens_file_invalid", {{"file", options_.tokensFile}, {"error", error}});
+            metrics_.inc("worker_file_errors_total");
+        }
+    }
+    if (texts.count(options_.tokenFile) != 0)
+    {
+        auto token = texts[options_.tokenFile];
+        while (!token.empty() && (token.back() == '\n' || token.back() == '\r' || token.back() == ' ' || token.back() == '\t'))
+        {
+            token.pop_back();
+        }
+        if (token.find_first_of(" \t\r\n,#") != std::string::npos)
+        {
+            logWarn("worker_token_file_invalid", {{"file", options_.tokenFile}});
+            metrics_.inc("worker_file_errors_total");
+        }
+        else
+        {
+            tokenFromFile_ = token;
+            tokenFileSet_ = true;
+        }
     }
     auto workers = fixed_;
-    for (auto& endpoint : fromFile)
+    for (auto const& endpoint : fromFile_)
     {
         if (std::any_of(fixed_.begin(), fixed_.end(), [&](WorkerEndpoint const& e) { return e.name == endpoint.name; }))
         {
             logWarn("workers_file_duplicate", {{"worker", endpoint.name}});
             continue;
         }
-        workers.push_back(std::move(endpoint));
+        workers.push_back(endpoint);
     }
+    auto byName = options_.tokens;
+    for (auto const& [name, token] : tokensFromFile_)
+    {
+        byName[name] = token;
+    }
+    auto const shared = tokenFileSet_ && !tokenFromFile_.empty() ? tokenFromFile_ : options_.token;
+    workers = withWorkerTokens(std::move(workers), byName, shared);
     bool changed = false;
     {
         std::lock_guard lock{mutex_};

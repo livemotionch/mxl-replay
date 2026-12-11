@@ -7,6 +7,7 @@
 #include "worker/protocol.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,12 @@ struct WorkerEndpoint
 // http://host[:port][/path]; a token (after `#`, optional) is 1–4096 printable characters without spaces, commas or
 // `#`. False and `error` otherwise; no error names a token.
 [[nodiscard]] bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
+// REPLAY_WORKER_TOKENS: "name:token,name:token" (commas or lines; # starts a comment line) → name → token. A name is
+// a worker name, a token 1–4096 printable characters without spaces, commas or #. Empty: none. No error names a token.
+[[nodiscard]] bool parseWorkerTokenList(std::string const& text, std::map<std::string, std::string>& out, std::string& error);
+// The workers with their tokens: an entry's own #token, else its name's in `byName`, else `shared` (may be empty).
+[[nodiscard]] std::vector<WorkerEndpoint> withWorkerTokens(std::vector<WorkerEndpoint> workers, std::map<std::string, std::string> const& byName,
+    std::string const& shared);
 // REPLAY_WORKERS_FILE's text: entries as REPLAY_WORKERS, separated by commas or lines; empty lines and lines that
 // start with # are left out. Empty: none.
 [[nodiscard]] bool parseWorkerFile(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
