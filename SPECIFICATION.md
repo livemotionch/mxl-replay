@@ -1260,7 +1260,7 @@ per input their state and counters, and the recording budget (below); instance s
 `config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `recording_gap`,
 `recording_caught_up`.
 
-The mosaics as MXL senders (`PREVIEW_MOSAIC_OUTPUT=mxl`, 1.8.7-lm.30; IMPLEMENTATION_PLAN.md deviation 91): while GPU
+The mosaics as MXL senders (`PREVIEW_MOSAIC_OUTPUT=mxl`, 1.8.7-lm.32; IMPLEMENTATION_PLAN.md deviation 91): while GPU
 flows run and the pictures are JPEG on a GPU, the mosaic canvas stays in device memory, and each mosaic is the native
 writer of its flow's GPU copy. Its grain is copied out of the canvas and packed to v210 on the GPU, straight into the
 copy's slot while the copy has readers (the stack's preview service with `PREVIEW_GPU_FLOWS=auto`). The host grain
