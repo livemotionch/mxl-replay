@@ -11,6 +11,10 @@ namespace replay
 [[nodiscard]] std::size_t v210Size(int width, int height);
 void unpackV210(std::uint8_t const* src, int srcRowBytes, Frame10& dst);
 void packV210(Frame10 const& src, std::uint8_t* dst, int dstRowBytes);
+// One v210 line to 8-bit planes (the upper 8 bits of each sample), as unpackV210 then >> 2: `width` luma bytes and
+// width / 2 bytes each of Cb and Cr. The CPU JPEG encoder's input (encodeJpegV210). SSSE3 when the CPU has it and
+// `simd` (tests compare it with the scalar code).
+void v210LineTo8(std::uint8_t const* line, int width, std::uint8_t* y, std::uint8_t* cb, std::uint8_t* cr, bool simd = true);
 // out = a·(1024−w) + b·w >> 10 for every 10-bit sample of two v210 pictures of `bytes` each, straight on
 // the packed words: the same samples as unpackV210, blendInto and packV210 (padding stays 0), without the
 // 16-bit frames. `out` may be `a` or `b`. `weight1024` is 0–1024 (blendWeight1024).

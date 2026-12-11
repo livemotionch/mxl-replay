@@ -618,6 +618,28 @@ TEST_CASE("time stretch length and mute fade")
     CHECK(fade.back() < 0.01f);
 }
 
+TEST_CASE("v210 line to 8-bit planes: SSSE3 gives the scalar bytes at every width")
+{
+    for (int width : {2, 6, 8, 12, 14, 48, 50, 1280, 1918, 1920, 3840})
+    {
+        auto const rowBytes = v210RowBytes(width);
+        std::vector<std::uint8_t> line(rowBytes);
+        for (std::size_t i = 0; i < line.size(); ++i)
+        {
+            line[i] = static_cast<std::uint8_t>((i * 131u + (i >> 5) * 7u + static_cast<unsigned>(width)) & 0xffu);
+        }
+        auto const cw = static_cast<std::size_t>(width / 2);
+        std::vector<std::uint8_t> y1(static_cast<std::size_t>(width)), cb1(cw), cr1(cw);
+        std::vector<std::uint8_t> y2(static_cast<std::size_t>(width), 0xaa), cb2(cw, 0xaa), cr2(cw, 0xaa);
+        v210LineTo8(line.data(), width, y1.data(), cb1.data(), cr1.data(), false);
+        v210LineTo8(line.data(), width, y2.data(), cb2.data(), cr2.data(), true);
+        CAPTURE(width);
+        CHECK(y1 == y2);
+        CHECK(cb1 == cb2);
+        CHECK(cr1 == cr2);
+    }
+}
+
 TEST_CASE("jpeg straight from and to v210 gives the bytes of the 16-bit path")
 {
     for (int const width : {64, 1920})

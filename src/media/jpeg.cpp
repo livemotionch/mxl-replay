@@ -1,5 +1,7 @@
 #include "media/jpeg.hpp"
 
+#include "media/v210.hpp"
+
 #include <jpeglib.h>
 
 #include <algorithm>
@@ -53,53 +55,6 @@ std::uint8_t to8(std::uint16_t sample)
 std::uint16_t to10(std::uint8_t sample)
 {
     return static_cast<std::uint16_t>(sample) << 2;
-}
-
-std::uint8_t sample8(std::uint32_t word, int shift)
-{
-    return static_cast<std::uint8_t>(((word >> shift) & 0x3ffu) >> 2);
-}
-
-// One v210 line to 8-bit planes, as unpackV210 then to8.
-void v210LineTo8(std::uint8_t const* line, int width, std::uint8_t* y, std::uint8_t* cb, std::uint8_t* cr)
-{
-    int const cw = width / 2;
-    int const groups = (width + 5) / 6;
-    for (int group = 0; group < groups; ++group)
-    {
-        std::uint32_t w[4];
-        std::memcpy(w, line + static_cast<std::size_t>(group) * 16u, sizeof(w));
-        int const x = group * 6;
-        if (x + 6 <= width)
-        {
-            y[x] = sample8(w[0], 10);
-            y[x + 1] = sample8(w[1], 0);
-            y[x + 2] = sample8(w[1], 20);
-            y[x + 3] = sample8(w[2], 10);
-            y[x + 4] = sample8(w[3], 0);
-            y[x + 5] = sample8(w[3], 20);
-            int const c = x / 2;
-            cb[c] = sample8(w[0], 0);
-            cr[c] = sample8(w[0], 20);
-            cb[c + 1] = sample8(w[1], 10);
-            cr[c + 1] = sample8(w[2], 0);
-            cb[c + 2] = sample8(w[2], 20);
-            cr[c + 2] = sample8(w[3], 10);
-            continue;
-        }
-        std::uint8_t const yv[6] = {sample8(w[0], 10), sample8(w[1], 0), sample8(w[1], 20), sample8(w[2], 10), sample8(w[3], 0), sample8(w[3], 20)};
-        std::uint8_t const cbv[3] = {sample8(w[0], 0), sample8(w[1], 10), sample8(w[2], 20)};
-        std::uint8_t const crv[3] = {sample8(w[0], 20), sample8(w[2], 0), sample8(w[3], 10)};
-        for (int i = 0; i < 6 && x + i < width; ++i)
-        {
-            y[x + i] = yv[i];
-            if (((x + i) & 1) == 0 && (x + i) / 2 < cw)
-            {
-                cb[(x + i) / 2] = cbv[i / 2];
-                cr[(x + i) / 2] = crv[i / 2];
-            }
-        }
-    }
 }
 
 // 8-bit planes to one v210 line, as to10 then packV210 (zero padding). Whole groups of 6 pixels straight
