@@ -233,6 +233,10 @@ bool OperatorMosaic::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chr
             }
         }
         auto const pitch = static_cast<std::size_t>(pitch_);
+        // Into a device target the copies are queued on the thread's copy stream and waited for once: a wait per tile
+        // (two per camera, at the lowest stream priority behind the recorders' encodes) made the 16-camera mosaic's copy
+        // take ~10 ms on average and over 40 ms for 6 % of the grains (lm-ob1-replay1, 1.8.7-lm.32).
+        auto const copy = deviceTarget ? gpuCopyRowsAsync : gpuCopyRows;
         for (auto const& rect : shown)
         {
             auto const w = static_cast<std::size_t>(rect.w);
@@ -241,13 +245,17 @@ bool OperatorMosaic::copyTo(std::uint8_t* luma, int lumaPitch, std::uint8_t* chr
             auto const y = static_cast<std::size_t>(rect.y);
             auto const* fromLuma = device_ + y * pitch + x;
             auto const* fromChroma = device_ + (static_cast<std::size_t>(shared_.height()) + y / 2) * pitch + x;
-            if (!gpuCopyRows(luma + y * static_cast<std::size_t>(lumaPitch) + x, static_cast<std::size_t>(lumaPitch), fromLuma, pitch, w, h) ||
-                !gpuCopyRows(chroma + (y / 2) * static_cast<std::size_t>(chromaPitch) + x, static_cast<std::size_t>(chromaPitch), fromChroma, pitch, w, h / 2))
+            if (!copy(luma + y * static_cast<std::size_t>(lumaPitch) + x, static_cast<std::size_t>(lumaPitch), fromLuma, pitch, w, h) ||
+                !copy(chroma + (y / 2) * static_cast<std::size_t>(chromaPitch) + x, static_cast<std::size_t>(chromaPitch), fromChroma, pitch, w, h / 2))
             {
+                if (deviceTarget)
+                {
+                    (void)gpuCopiesDone();
+                }
                 return false;
             }
         }
-        return true;
+        return !deviceTarget || gpuCopiesDone();
     }
     std::lock_guard lock{mutex_};
     for (auto const& tile : tiles_)

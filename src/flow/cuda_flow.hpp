@@ -132,6 +132,10 @@ bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* lum
     int height);
 // `rows` rows of `bytes` from `src` to `dst`, each in host or device memory. Returns when copied.
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
+// The same queued on the calling thread's copy stream without waiting (device memory on both sides: a host side may
+// be read or written later than the call returns); gpuCopiesDone waits for everything queued there.
+bool gpuCopyRowsAsync(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
+bool gpuCopiesDone();
 // An NV12 picture in device memory packed into v210 at `device` (device memory, `rowBytes` a row, a multiple of 16; the
 // padding zero), as nv12ToV210 on the CPU, on the calling thread's copy stream; returns when done. The MXL mosaic's
 // GPU copy (deviation 91). False without a device or on failure.

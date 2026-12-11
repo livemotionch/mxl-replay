@@ -2335,6 +2335,32 @@ bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* lum
     return cudaStreamSynchronize(state.stream) == cudaSuccess && cudaGetLastError() == cudaSuccess;
 }
 
+bool gpuCopyRowsAsync(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows)
+{
+    auto const stream = copyStream();
+    if (stream == nullptr || dst == nullptr || src == nullptr)
+    {
+        return false;
+    }
+    if (cudaMemcpy2DAsync(dst, dstPitch, src, srcPitch, bytes, rows, cudaMemcpyDefault, stream) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
+bool gpuCopiesDone()
+{
+    auto const stream = copyStream();
+    if (stream == nullptr || cudaStreamSynchronize(stream) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows)
 {
     auto const stream = copyStream();
