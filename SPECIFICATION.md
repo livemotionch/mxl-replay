@@ -1260,6 +1260,17 @@ per input their state and counters, and the recording budget (below); instance s
 `config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `recording_gap`,
 `recording_caught_up`.
 
+The mosaics as MXL senders (`PREVIEW_MOSAIC_OUTPUT=mxl`, 1.8.7-lm.30; IMPLEMENTATION_PLAN.md deviation 91): while GPU
+flows run and the pictures are JPEG on a GPU, the mosaic canvas stays in device memory, and each mosaic is the native
+writer of its flow's GPU copy. Its grain is copied out of the canvas and packed to v210 on the GPU, straight into the
+copy's slot while the copy has readers (the stack's preview service with `PREVIEW_GPU_FLOWS=auto`). The host grain
+gets the payload (downloaded from the device) only while a core MXL reader read the flow within 2 s or a GPU reader
+that fell back asks for it (mxl-gpu 0.2 host demand), or when the copy failed; otherwise it is committed marked
+invalid, with its index and time. A core reader that starts reading gets valid grains after one invalid one. Logs
+`gpu_flow_mosaic` and `mosaic_mxl_path`; metrics `gpu_flow_mosaic_grains_total{mosaic,result}` and
+`mosaic_mxl_host_grains_total{mosaic,result=written|skipped|failed}`. Otherwise (no GPU flows, `REPLAY_GPU=rife`,
+VMX) the canvas is in host memory and every grain is packed on the CPU, as before.
+
 Recording budget (1.8.7-lm.19): with cameras recorded on the GPU the replay measures at start what its GPU
 sustains (a synthetic 1080p grain's unpack and nvJPEG encode, alone and on as many threads as recorded inputs, up to
 8) against what the recorded cameras need (`config.record_capacity` and `GET /api/v2/gpu-flows`: `state` `ok` up to

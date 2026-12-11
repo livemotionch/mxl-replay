@@ -132,6 +132,14 @@ bool gpuJpegToNv12(std::uint8_t const* jpeg, std::size_t size, std::uint8_t* lum
     int height);
 // `rows` rows of `bytes` from `src` to `dst`, each in host or device memory. Returns when copied.
 bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t srcPitch, std::size_t bytes, std::size_t rows);
+// An NV12 picture in device memory packed into v210 at `device` (device memory, `rowBytes` a row, a multiple of 16; the
+// padding zero), as nv12ToV210 on the CPU, on the calling thread's copy stream; returns when done. The MXL mosaic's
+// GPU copy (deviation 91). False without a device or on failure.
+bool gpuNv12ToV210Device(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height,
+    std::uint64_t device, int rowBytes);
+// Plain device memory (null without a device) and its release.
+[[nodiscard]] void* gpuDeviceAlloc(std::size_t bytes);
+void gpuDeviceFree(void* ptr);
 // GPU flows (REPLAY_GPU_FLOWS, IMPLEMENTATION_PLAN.md 81): the UUID of the device this process works on (the
 // runtime's device 0), with its primary context made current on the calling thread. False without a device.
 bool gpuDeviceUuid(std::uint8_t uuid[16]);

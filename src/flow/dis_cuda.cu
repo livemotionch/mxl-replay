@@ -1178,6 +1178,41 @@ __global__ void packV210Kernel(std::uint8_t const* y, std::uint8_t const* cb, st
     }
 }
 
+// The MXL mosaic (PREVIEW_MOSAIC_OUTPUT=mxl) packed on the GPU: an NV12 picture (8 bit, 4:2:0) into v210 (10 bit,
+// 4:2:2), as nv12ToV210Rows on the CPU (media/mosaic.cpp): each chroma row serves its two lines, the samples shifted to 10
+// bits, a last group past the width repeating the last pixel, the row's padding zero. One thread per 16-byte word group.
+__global__ void nv12PackV210Kernel(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height,
+    std::uint8_t* dst, int rowBytes)
+{
+    int const group = blockIdx.x * blockDim.x + threadIdx.x;
+    int const row = blockIdx.y;
+    int const groups = (width + 5) / 6;
+    int const slots = rowBytes / 16;
+    if (row >= height || group >= slots)
+    {
+        return;
+    }
+    auto* out = reinterpret_cast<uint4*>(dst + static_cast<std::size_t>(row) * static_cast<std::size_t>(rowBytes)) + group;
+    if (group >= groups)
+    {
+        *out = make_uint4(0, 0, 0, 0);
+        return;
+    }
+    std::uint8_t const* Y = luma + static_cast<std::size_t>(row) * static_cast<std::size_t>(lumaPitch);
+    std::uint8_t const* C = chroma + static_cast<std::size_t>(row / 2) * static_cast<std::size_t>(chromaPitch);
+    int const x = group * 6;
+    std::uint32_t y[6];
+    std::uint32_t c[6];
+    for (int i = 0; i < 6; ++i)
+    {
+        y[i] = static_cast<std::uint32_t>(Y[min(x + i, width - 1)]) << 2;
+        int const pair = min(x / 2 + i / 2, (width - 1) / 2);
+        c[i] = static_cast<std::uint32_t>(C[2 * pair + (i & 1)]) << 2;
+    }
+    *out = make_uint4(c[0] | (y[0] << 10) | (c[1] << 20), y[1] | (c[2] << 10) | (y[2] << 20), c[3] | (y[3] << 10) | (c[4] << 20),
+        y[4] | (c[5] << 10) | (y[5] << 20));
+}
+
 __global__ void unpackV210Kernel(std::uint8_t const* src, int rowBytes, int width, int height, std::uint8_t* y, std::uint8_t* cb, std::uint8_t* cr, int pitchY,
     int pitchC)
 {
@@ -2313,6 +2348,46 @@ bool gpuCopyRows(void* dst, std::size_t dstPitch, void const* src, std::size_t s
         return false;
     }
     return true;
+}
+
+bool gpuNv12ToV210Device(std::uint8_t const* luma, int lumaPitch, std::uint8_t const* chroma, int chromaPitch, int width, int height,
+    std::uint64_t device, int rowBytes)
+{
+    auto const stream = copyStream();
+    if (stream == nullptr || luma == nullptr || chroma == nullptr || device == 0 || width < 2 || height < 1 || rowBytes < 16 * ((width + 5) / 6) ||
+        rowBytes % 16 != 0)
+    {
+        return false;
+    }
+    dim3 const block(128);
+    dim3 const grid((static_cast<unsigned>(rowBytes / 16) + block.x - 1) / block.x, static_cast<unsigned>(height));
+    nv12PackV210Kernel<<<grid, block, 0, stream>>>(luma, lumaPitch, chroma, chromaPitch, width, height,
+        reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(device)), rowBytes);
+    if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
+void* gpuDeviceAlloc(std::size_t bytes)
+{
+    void* ptr = nullptr;
+    if (bytes == 0 || !primeDevice() || cudaMalloc(&ptr, bytes) != cudaSuccess)
+    {
+        cudaGetLastError();
+        return nullptr;
+    }
+    return ptr;
+}
+
+void gpuDeviceFree(void* ptr)
+{
+    if (ptr != nullptr)
+    {
+        cudaFree(ptr);
+    }
 }
 
 bool gpuDeviceUuid(std::uint8_t uuid[16])

@@ -129,6 +129,20 @@ void* gpuContext()
     return nullptr;
 }
 
+bool gpuNv12ToV210Device(std::uint8_t const*, int, std::uint8_t const*, int, int, int, std::uint64_t, int)
+{
+    return false;
+}
+
+void* gpuDeviceAlloc(std::size_t)
+{
+    return nullptr;
+}
+
+void gpuDeviceFree(void*)
+{
+}
+
 bool gpuDeviceUuid(std::uint8_t*)
 {
     return false;

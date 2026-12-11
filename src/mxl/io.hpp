@@ -154,6 +154,20 @@ public:
     // The same, drawn straight into the grain (no picture of its own, no copy): `fill(payload, size)`, the payload
     // v210 at PreviewPlan::mxlFormat. False, `fill` not called, when there is no flow for the mosaic.
     bool publishMosaicInPlace(int op, std::uint64_t taiNs, std::function<void(std::uint8_t*, std::size_t)> const& fill);
+    // Whether mosaic `op` is written from the GPU (REPLAY_GPU_FLOWS on, deviation 91): publishMosaicFromGpu.
+    [[nodiscard]] bool mosaicOnGpu(int op) const;
+    struct MosaicGpuWrite
+    {
+        bool flow = false; // there is such a mosaic
+        bool copy = false; // its GPU copy got the grain
+        bool host = false; // its host grain got the payload (else it went out marked invalid)
+    };
+    // Writes mosaic `op`'s grain at `taiNs` from the GPU: `pack(device)` packs the picture as v210 at
+    // PreviewPlan::mxlFormat (v210RowBytes a row) at a device address and returns true once that is done. Into the GPU
+    // copy's slot while the copy has readers; the host payload, downloaded from there (or packed into `scratch`, device
+    // memory of a grain, and downloaded), only while a core reader reads the flow or a GPU reader fell back to it, or
+    // when the copy failed. `pack` is called at most twice and never when nobody reads either.
+    MosaicGpuWrite publishMosaicFromGpu(int op, std::uint64_t taiNs, std::function<bool(std::uint64_t)> const& pack, std::uint64_t scratch);
     [[nodiscard]] bool active() const { return active_; }
 
 private:

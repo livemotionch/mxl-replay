@@ -9,6 +9,7 @@
 #include "media/timebase.hpp"
 #include "media/v210.hpp"
 #include "media/vmx.hpp"
+#include "mxl/gpu_flows.hpp"
 #include "mxl/io.hpp"
 #include "nmos/node.hpp"
 #include "ops/api.hpp"
@@ -167,9 +168,11 @@ int main(int argc, char** argv)
         {
             auto const& cfg = engine.config();
             // With VMX the pictures never pass through the GPU: the tiles are drawn on the CPU. As MXL senders the
-            // mosaics are written from host memory: the canvas is there too.
+            // mosaics stay on the GPU while GPU flows run (deviation 91: packed there into the flows' GPU copies, the host
+            // grains downloaded only while read); without GPU flows they are written from host memory, the canvas there.
+            bool const mxlOnGpu = cfg.gpuFlows && replay::gpuFlowsAvailable();
             mosaic = std::make_unique<replay::PreviewMosaic>(replay::mosaicLayout(cfg),
-                !preview.mxl && replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
+                (!preview.mxl || mxlOnGpu) && replay::cudaFlowAvailable() && cfg.codec == replay::PictureCodec::Jpeg);
             replay::PreviewPublisher::Options options;
             options.bitrate = std::int64_t{cfg.previewBitrateKbps} * 1000;
             options.encoder = cfg.previewEncoder;

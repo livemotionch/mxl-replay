@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,12 @@ public:
     // Grain `index` (`bytes` of `host`, the grain as committed on the host): from the device picture `serial` names
     // (GpuPicture::serial) when the calling thread still holds it, else uploaded; published once it is there.
     Wrote write(std::uint64_t index, std::uint8_t const* host, std::size_t bytes, std::uint64_t serial);
+    // Grain `index` written by `fill(slot)` (the slot's device address, grainSize() bytes; true once it is written there and
+    // the work completed), published only then: a picture made on the GPU (the MXL mosaic, deviation 91). Device on
+    // success, Failed when `fill` fails (the slot stays unpublished). Does not look whether anybody reads the copy.
+    Wrote writeDevice(std::uint64_t index, std::function<bool(std::uint64_t)> const& fill);
+    // Whether a reader holds the copy's demand (true when the library cannot tell); heartbeats the copy when none does.
+    [[nodiscard]] bool hasReaders();
     [[nodiscard]] std::uint64_t generation() const;
     [[nodiscard]] std::size_t grainSize() const { return grainSize_; }
 
@@ -51,6 +58,25 @@ private:
     void* memory_ = nullptr; // mxlGpuCudaMemory
     std::uint64_t base_ = 0;
     std::size_t grainSize_ = 0;
+};
+
+// Whether a flow's host grains are wanted (mxl-gpu 0.2 host demand, mxlGpuHostWanted): a core MXL reader read them within
+// the window (its lastReadTime), or a GPU reader that fell back to them asks for them (mxlGpuReaderWantHost). A writer
+// that makes its pictures on the GPU writes the host payload only then, and commits the other host grains marked
+// MXL_GRAIN_FLAG_INVALID (they still carry the index and time).
+class GpuHostDemand
+{
+public:
+    // Null when the library cannot (`why`); the writer then writes every host grain. `mxlInstance`: the writer's own.
+    static std::unique_ptr<GpuHostDemand> create(void* mxlInstance, std::string const& domainDir, std::string const& flowId, std::string& why);
+    ~GpuHostDemand();
+    GpuHostDemand(GpuHostDemand const&) = delete;
+    GpuHostDemand& operator=(GpuHostDemand const&) = delete;
+    [[nodiscard]] bool wanted(std::uint64_t windowNs) const;
+
+private:
+    GpuHostDemand() = default;
+    void* demand_ = nullptr; // mxlGpuHostDemand
 };
 
 // A reader of one flow's GPU copy on the replay's GPU. While it exists it holds the copy's demand, so an agent

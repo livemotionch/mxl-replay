@@ -3,7 +3,9 @@
 // publishing it through MediaMTX, the replay writes the picture into an MXL flow at the mosaic rate, and a platform's
 // preview service encodes it on demand (and the Livemotion preview proxy fans it out to remote viewers). A thread of
 // its own on the mosaic grid copies the source's NV12 picture, converts it to v210 and writes the grain; nobody waits
-// for it.
+// for it. With GPU flows and the canvas on the GPU (deviation 91) the picture stays there: packed to v210 on the GPU
+// straight into the flow's GPU copy (the preview service's GPU path reads it there), the host grain downloaded only
+// while a core reader reads the flow.
 // Copyright (C) 2026 the mxl-replay authors
 #pragma once
 
@@ -45,6 +47,10 @@ public:
 
 private:
     void run();
+    // The GPU path (deviation 91): the source composed on the device, packed there and published from there. False when
+    // it cannot run (then the CPU path, as before).
+    bool writeFromGpu(std::uint64_t taiNs);
+    void releaseDevice();
 
     Engine& engine_;
     MxlBridge& bridge_;
@@ -52,6 +58,12 @@ private:
     int op_;
     VideoFormat format_;
     std::vector<std::uint8_t> nv12_;
+    // The GPU path: decided at the first grain (0 undecided, 1 on, -1 off); the picture's NV12 planes in device memory
+    // (`devicePitch_` a row, luma then chroma rows) and a grain of v210 there for a host grain without a copy slot.
+    int gpu_ = 0;
+    std::uint8_t* deviceNv12_ = nullptr;
+    int devicePitch_ = 0;
+    void* deviceV210_ = nullptr;
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<bool> failed_{false};
     std::atomic<bool> stop_{false};

@@ -109,6 +109,10 @@ std::string videoFlowDef(std::string const& id, std::string const& label, std::s
            std::to_string(format.height) + ",\"bit_depth\":10}]}";
 }
 
+// How recently a core reader must have read a mosaic's host grains for the next one to be written (deviation 91): two
+// seconds, so a reader of one grain a second (the preview's thumbnails) keeps getting valid ones.
+constexpr std::uint64_t kMosaicHostWindowNs = 2'000'000'000ull;
+
 // A channel output's GPU copy (REPLAY_GPU_FLOWS): every grain committed on the host is also written into it.
 struct GpuOut
 {
@@ -211,6 +215,14 @@ struct MxlBridge::Impl
     // The mosaics as MXL senders (PREVIEW_MOSAIC_OUTPUT=mxl): 0 the shared one, else by operator index.
     std::map<int, mxlFlowWriter> mosaics;
     VideoFormat mosaicFormat;
+    // The mosaics' GPU copies and host demand (REPLAY_GPU_FLOWS, deviation 91), by the same key; an entry exists for
+    // each mosaic while GPU flows are on, its writer or demand null when it could not be made.
+    struct MosaicGpu
+    {
+        std::unique_ptr<GpuFlowWriter> writer;
+        std::unique_ptr<GpuHostDemand> demand;
+    };
+    std::map<int, MosaicGpu> mosaicGpu;
     struct Reader
     {
         mxlFlowReader handle = nullptr;
@@ -361,6 +373,29 @@ void MxlBridge::start()
         }
         impl_->mosaics[op] = writer;
         logInfo("mxl_mosaic_sender", {{"mosaic", std::to_string(op)}, {"label", label}, {"format", preview.mxlFormat.token()}});
+        if (gpuFlows)
+        {
+            // Its GPU copy, written from the picture composed on the GPU (MosaicMxlOutput), and its host grains only
+            // while somebody reads them (deviation 91).
+            auto const flowId = ids.mosaicFlow(op, preview.mxlFormat.token());
+            auto const grainSize = v210RowBytes(preview.mxlFormat.width) * static_cast<std::size_t>(preview.mxlFormat.height);
+            auto& gpu = impl_->mosaicGpu[op];
+            std::string writerWhy;
+            std::string demandWhy;
+            gpu.writer = GpuFlowWriter::create(cfg.outputDomainDir, flowId, grainSize, writerWhy);
+            gpu.demand = GpuHostDemand::create(impl_->instance, cfg.outputDomainDir, flowId, demandWhy);
+            LogFields fields{{"mosaic", std::to_string(op)}, {"flow", flowId}, {"copy", gpu.writer ? "on" : "failed"},
+                {"host", gpu.demand ? "on_demand" : "always"}};
+            if (!gpu.writer)
+            {
+                fields.emplace_back("reason", writerWhy);
+            }
+            if (!gpu.demand)
+            {
+                fields.emplace_back("host_reason", demandWhy);
+            }
+            (gpu.writer ? logInfo : logWarn)("gpu_flow_mosaic", fields);
+        }
     }
     // The recording budget (IMPLEMENTATION_PLAN.md 83): what the GPU sustains, measured before the inputs start, against
     // what the recorded cameras need. Logged, in the status (config.record_capacity) and the metrics; a configuration
@@ -446,6 +481,8 @@ void MxlBridge::stop()
             mxlReleaseFlowWriter(impl_->instance, writer);
         }
         impl_->multiviews.clear();
+        // Readers of the mosaics' GPU copies see them stop before the host flows go.
+        impl_->mosaicGpu.clear();
         for (auto& [op, writer] : impl_->mosaics)
         {
             mxlReleaseFlowWriter(impl_->instance, writer);
@@ -571,6 +608,99 @@ bool MxlBridge::publishMosaicInPlace(int op, std::uint64_t taiNs, std::function<
     // The mosaic format is progressive (PreviewPlan::mxlFormat): one grain.
     writeGrain(it->second, mxlTimestampToIndex(&rate, taiNs), fill);
     return true;
+#endif
+}
+
+bool MxlBridge::mosaicOnGpu(int op) const
+{
+#if !defined(REPLAY_WITH_MXL)
+    (void)op;
+    return false;
+#else
+    return active_ && impl_->mosaicGpu.count(op) > 0;
+#endif
+}
+
+MxlBridge::MosaicGpuWrite MxlBridge::publishMosaicFromGpu(int op, std::uint64_t taiNs, std::function<bool(std::uint64_t)> const& pack, std::uint64_t scratch)
+{
+    MosaicGpuWrite result;
+#if !defined(REPLAY_WITH_MXL)
+    (void)op;
+    (void)taiNs;
+    (void)pack;
+    (void)scratch;
+    return result;
+#else
+    if (!active_)
+    {
+        return result;
+    }
+    auto const it = impl_->mosaics.find(op);
+    auto const gpuIt = impl_->mosaicGpu.find(op);
+    if (it == impl_->mosaics.end() || it->second == nullptr || gpuIt == impl_->mosaicGpu.end())
+    {
+        return result;
+    }
+    auto& gpu = gpuIt->second;
+    auto const& format = impl_->mosaicFormat;
+    mxlRational const rate{format.rateNum, format.rateDen};
+    auto const grain = mxlTimestampToIndex(&rate, taiNs);
+    auto const rowBytes = v210RowBytes(format.width);
+    Labels const labels{{"mosaic", std::to_string(op)}};
+    result.flow = true;
+    // The copy first (in step with the host grain, mxl-gpu protocol §4 "In step"): packed straight into its slot while
+    // the copy has readers (the preview's GPU path).
+    std::uint64_t packedAt = 0;
+    bool copyFailed = false;
+    if (gpu.writer && gpu.writer->hasReaders())
+    {
+        auto const wrote = gpu.writer->writeDevice(grain, [&](std::uint64_t slot) {
+            if (!pack(slot))
+            {
+                return false;
+            }
+            packedAt = slot;
+            return true;
+        });
+        result.copy = wrote == GpuFlowWriter::Wrote::Device;
+        if (!result.copy)
+        {
+            packedAt = 0;
+            copyFailed = true;
+        }
+        auto labelled = labels;
+        labelled.emplace_back("result", result.copy ? "device" : "failed");
+        engine_.metrics().inc("gpu_flow_mosaic_grains_total", labelled);
+    }
+    // The host payload only while a core reader reads it or a GPU reader fell back to it (or when the copy failed):
+    // downloaded from the slot, or packed into `scratch` and downloaded from there. Else the grain is committed marked
+    // invalid, with its index and time.
+    bool const wanted = copyFailed || !gpu.demand || gpu.demand->wanted(kMosaicHostWindowNs);
+    mxlGrainInfo info{};
+    std::uint8_t* payload = nullptr;
+    if (mxlFlowWriterOpenGrain(it->second, grain, &info, &payload) != MXL_STATUS_OK || payload == nullptr)
+    {
+        return result;
+    }
+    bool valid = false;
+    if (wanted)
+    {
+        if (packedAt == 0 && scratch != 0 && pack(scratch))
+        {
+            packedAt = scratch;
+        }
+        auto const rows = std::min<std::size_t>(static_cast<std::size_t>(format.height), static_cast<std::size_t>(info.grainSize) / rowBytes);
+        valid = packedAt != 0 && rows > 0 &&
+                gpuCopyRows(payload, rowBytes, reinterpret_cast<void const*>(static_cast<std::uintptr_t>(packedAt)), rowBytes, rowBytes, rows);
+    }
+    info.flags = valid ? 0 : MXL_GRAIN_FLAG_INVALID;
+    info.validSlices = info.totalSlices;
+    mxlFlowWriterCommitGrain(it->second, &info);
+    result.host = valid;
+    auto labelled = labels;
+    labelled.emplace_back("result", valid ? "written" : wanted ? "failed" : "skipped");
+    engine_.metrics().inc("mosaic_mxl_host_grains_total", labelled);
+    return result;
 #endif
 }
 

@@ -21,7 +21,7 @@ namespace replay
 namespace
 {
 // libmxl-gpu's functions the replay uses (the C API, include/mxl-gpu/gpu.h): those of 0.1 are required, those of 0.2
-// (mxlGpuReaderWantHost) optional, so a 0.1 library still runs (without host demand).
+// (mxlGpuReaderWantHost, the host demand) optional, so a 0.1 library still runs (without host demand).
 struct Api
 {
 #define REPLAY_MXL_GPU_FN(name) decltype(&::name) name = nullptr;
@@ -44,6 +44,9 @@ struct Api
     REPLAY_MXL_GPU_FN(mxlGpuCudaAllocate)
     REPLAY_MXL_GPU_FN(mxlGpuCudaImport)
     REPLAY_MXL_GPU_FN(mxlGpuCudaFree)
+    REPLAY_MXL_GPU_FN(mxlGpuCreateHostDemandEx)
+    REPLAY_MXL_GPU_FN(mxlGpuHostWanted)
+    REPLAY_MXL_GPU_FN(mxlGpuReleaseHostDemand)
 #undef REPLAY_MXL_GPU_FN
     bool loaded = false;
 };
@@ -85,6 +88,9 @@ Api const& api()
         a.loaded = ok;
         // 0.2: optional.
         a.mxlGpuReaderWantHost = reinterpret_cast<decltype(a.mxlGpuReaderWantHost)>(dlsym(lib, "mxlGpuReaderWantHost"));
+        a.mxlGpuCreateHostDemandEx = reinterpret_cast<decltype(a.mxlGpuCreateHostDemandEx)>(dlsym(lib, "mxlGpuCreateHostDemandEx"));
+        a.mxlGpuHostWanted = reinterpret_cast<decltype(a.mxlGpuHostWanted)>(dlsym(lib, "mxlGpuHostWanted"));
+        a.mxlGpuReleaseHostDemand = reinterpret_cast<decltype(a.mxlGpuReleaseHostDemand)>(dlsym(lib, "mxlGpuReleaseHostDemand"));
         return a;
     }();
     return value;
@@ -246,6 +252,69 @@ GpuFlowWriter::Wrote GpuFlowWriter::write(std::uint64_t index, std::uint8_t cons
         return Wrote::Failed;
     }
     return how == 1 ? Wrote::Device : Wrote::Upload;
+}
+
+GpuFlowWriter::Wrote GpuFlowWriter::writeDevice(std::uint64_t index, std::function<bool(std::uint64_t)> const& fill)
+{
+    auto const& a = api();
+    auto* handle = static_cast<mxlGpuWriter>(writer_);
+    std::uint64_t offset = 0;
+    if (a.mxlGpuWriterBeginGrain(handle, index, &offset) != MXL_GPU_OK)
+    {
+        return Wrote::Failed;
+    }
+    // `fill` returns once the slot is written: only then is it published.
+    if (!fill(base_ + offset))
+    {
+        return Wrote::Failed;
+    }
+    return a.mxlGpuWriterCommitGrain(handle, index) == MXL_GPU_OK ? Wrote::Device : Wrote::Failed;
+}
+
+bool GpuFlowWriter::hasReaders()
+{
+    auto const& a = api();
+    auto* handle = static_cast<mxlGpuWriter>(writer_);
+    bool readers = true;
+    if (a.mxlGpuWriterHasReaders(handle, &readers) == MXL_GPU_OK && !readers)
+    {
+        a.mxlGpuWriterHeartbeat(handle);
+        return false;
+    }
+    return true;
+}
+
+std::unique_ptr<GpuHostDemand> GpuHostDemand::create(void* mxlInstance, std::string const& domainDir, std::string const& flowId, std::string& why)
+{
+    auto const& a = api();
+    if (!a.loaded || a.mxlGpuCreateHostDemandEx == nullptr || a.mxlGpuHostWanted == nullptr || a.mxlGpuReleaseHostDemand == nullptr)
+    {
+        why = a.loaded ? "no_host_demand" : "no_libmxl_gpu";
+        return nullptr;
+    }
+    mxlGpuHostDemand handle = nullptr;
+    auto const status = a.mxlGpuCreateHostDemandEx(mxlInstance, domainDir.c_str(), flowId.c_str(), &handle);
+    if (status != MXL_GPU_OK || handle == nullptr)
+    {
+        why = statusName(status);
+        return nullptr;
+    }
+    std::unique_ptr<GpuHostDemand> demand(new GpuHostDemand);
+    demand->demand_ = handle;
+    return demand;
+}
+
+GpuHostDemand::~GpuHostDemand()
+{
+    if (demand_ != nullptr)
+    {
+        api().mxlGpuReleaseHostDemand(static_cast<mxlGpuHostDemand>(demand_));
+    }
+}
+
+bool GpuHostDemand::wanted(std::uint64_t windowNs) const
+{
+    return api().mxlGpuHostWanted(static_cast<mxlGpuHostDemand>(demand_), windowNs);
 }
 
 std::uint64_t GpuFlowWriter::generation() const
