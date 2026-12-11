@@ -102,6 +102,9 @@ struct WorkerEndpoint
 // http://host[:port][/path]; a token (after `#`, optional) is 1–4096 printable characters without spaces, commas or
 // `#`. False and `error` otherwise; no error names a token.
 [[nodiscard]] bool parseWorkerList(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
+// REPLAY_WORKERS_FILE's text: entries as REPLAY_WORKERS, separated by commas or lines; empty lines and lines that
+// start with # are left out. Empty: none.
+[[nodiscard]] bool parseWorkerFile(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error);
 // A REPLAY_WORKERS value without its tokens (each entry's `#…` cut), for exports and logs. Also for a value that
 // does not parse.
 [[nodiscard]] std::string workerListWithoutTokens(std::string const& text);

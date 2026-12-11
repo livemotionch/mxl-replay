@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <random>
 #include <set>
@@ -517,6 +518,66 @@ TEST_CASE("worker settings: a token per worker (name=url#token)")
     CHECK(keepWorkerTokens("a=http://x:1,b=http://y:2,c=http://z:3", "a=http://x:1#t1,b=http://other:2#t2") == "a=http://x:1#t1,b=http://y:2,c=http://z:3");
     CHECK(keepWorkerTokens("a=http://x:1#new", "a=http://x:1#t1") == "a=http://x:1#new");
     CHECK(keepWorkerTokens("", "a=http://x:1#t1").empty());
+}
+
+TEST_CASE("worker pool: REPLAY_WORKERS_FILE adds, changes and drops workers without a restart")
+{
+    std::vector<WorkerEndpoint> list;
+    std::string error;
+    CHECK(parseWorkerFile("# paired by the stack\nio1=http://10.0.0.1:8160#tok-1\n\n io2=http://10.0.0.2:8160 \r\n", list, error));
+    REQUIRE(list.size() == 2);
+    CHECK(list[0] == WorkerEndpoint{"io1", "http://10.0.0.1:8160", "tok-1"});
+    CHECK(list[1] == WorkerEndpoint{"io2", "http://10.0.0.2:8160", ""});
+    CHECK(parseWorkerFile("", list, error));
+    CHECK(list.empty());
+    CHECK_FALSE(parseWorkerFile("io1=ftp://x:1#tok-secret", list, error));
+    CHECK(error.find("tok-secret") == std::string::npos);
+
+    LiveWorker live(freshDir("mxl-replay-pool-file"));
+    auto const dir = freshDir("mxl-replay-pool-file-cfg");
+    std::filesystem::create_directories(dir);
+    auto const path = dir / "workers";
+    auto write = [&](std::string const& text) {
+        auto const tmp = dir / "workers.tmp";
+        std::ofstream(tmp, std::ios::binary | std::ios::trunc) << text;
+        std::filesystem::rename(tmp, path);
+    };
+    auto const url = "http://127.0.0.1:" + std::to_string(live.port);
+    Metrics metrics;
+    WorkerPool::Options options;
+    options.file = path.string();
+    WorkerPool pool(options, metrics);
+    CHECK(pool.empty());
+    CHECK_FALSE(pool.reloadFile());
+    write("paired=" + url + "#secret-b\n");
+    CHECK(pool.reloadFile());
+    CHECK(pool.has("paired"));
+    pool.pollNow();
+    REQUIRE(pool.health().size() == 1);
+    CHECK(pool.health()[0].state == "ok");
+    CHECK(pool.json().find("secret-b") == std::string::npos);
+    CHECK(pool.client("paired") != nullptr);
+    // Another token for it: polled again from scratch, refused.
+    write("paired=" + url + "#not-a-token\nsecond=" + url + "#secret-a\n");
+    CHECK(pool.reloadFile());
+    pool.pollNow();
+    REQUIRE(pool.health().size() == 2);
+    CHECK(pool.health()[0].state == "unauthorized");
+    CHECK(pool.health()[1].state == "ok");
+    // A file that does not parse keeps the workers in use.
+    write("nonsense");
+    CHECK_FALSE(pool.reloadFile());
+    CHECK(pool.health().size() == 2);
+    // Dropped.
+    write("second=" + url + "#secret-a");
+    CHECK(pool.reloadFile());
+    CHECK_FALSE(pool.has("paired"));
+    CHECK(pool.client("paired") == nullptr);
+    CHECK(pool.health().size() == 1);
+    std::filesystem::remove(path);
+    CHECK(pool.reloadFile());
+    CHECK(pool.empty());
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("the config export leaves the worker token out")

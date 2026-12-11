@@ -137,6 +137,8 @@ struct Config
     // every worker without its own (a secret: write-only, never logged or exported, as the tokens in REPLAY_WORKERS). REPLAY_LOCAL_JOBS: fallback (run here when no worker can) or
     // never. REPLAY_WORKER_MAX_MBPS: the upload cap to workers in Mbit/s (0: none).
     std::vector<WorkerEndpoint> workers;
+    // REPLAY_WORKERS_FILE: more workers from a file the replay reads again when it changes (WorkerPool::Options).
+    std::string workersFile;
     std::string workerToken;
     LocalJobs localJobs = LocalJobs::Fallback;
     double workerMaxMbps = 0;

@@ -14,7 +14,8 @@ NMOS.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `WORKER_PORT` | 8160 | HTTP port |
-| `WORKER_TOKENS` | (required) | `name:token,…`, one bearer token per replay. The name appears in logs; the token never does. |
+| `WORKER_TOKENS` | (required without `WORKER_TOKENS_FILE`) | `name:token,…`, one bearer token per replay. The name appears in logs; the token never does. |
+| `WORKER_TOKENS_FILE` | empty | A file with more `name:token` entries (commas or lines), read at start and again within a second of every change (a new file renamed over it works): a replay is paired or unpaired without a restart. With it `WORKER_TOKENS` may be empty; a missing or empty file is no tokens from it. A file that does not parse keeps the tokens in use (`worker_tokens_file_invalid`); a change logs `worker_tokens` with the client names. |
 | `WORKER_SCRATCH_DIR` | `/data/worker` | Sources, results, upload bodies. **Wiped at start.** Must be absolute and not `/`. |
 | `WORKER_MAX_RENDERS` | 1 | Renders at once (1–16) |
 | `WORKER_RENDER_MAX_FPS` | 0 | A RIFE render's in-betweens a second (0: no cap; up to 1000, decimals allowed). The helper is held between pictures (`pause`/`resume`) as the replay paces its own renders, so a worker on a GPU it shares with live work (an I/O server's mixer, multiviewer, encoders) leaves the rest to them. Time held: `mxl_replay_worker_render_held_seconds_total`. |

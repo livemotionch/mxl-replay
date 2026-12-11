@@ -29,6 +29,10 @@ struct WorkerConfig
     int port = 8160;
     // token → client name (WORKER_TOKENS=name:token,…).
     std::map<std::string, std::string> tokens;
+    // WORKER_TOKENS_FILE: more name:token entries (commas or lines), read at start and again whenever the file
+    // changes (checked every second), so a replay is paired or unpaired without a restart. With it WORKER_TOKENS may
+    // be empty; a missing or empty file is no tokens (every /v1 request 401) until it has some.
+    std::string tokensFile;
     std::string scratchDir = "/data/worker";
     int maxRenders = 1;
     int maxExports = 1;
@@ -66,7 +70,8 @@ inline constexpr std::uint64_t kMaxJsonBody = 64ull << 20;
 // whole file is sent then), and sets `unsatisfiable` when it is a valid range outside the file (416).
 [[nodiscard]] std::optional<std::pair<std::uint64_t, std::uint64_t>> parseByteRange(std::string const& header, std::uint64_t size, bool& unsatisfiable);
 // "name:token,name:token" → token → name; false and `error` when malformed, a name or token repeats or is empty.
-[[nodiscard]] bool parseWorkerTokens(std::string const& text, std::map<std::string, std::string>& out, std::string& error);
+// `allowEmpty`: an empty text is no tokens instead of an error (the tokens file). Lines count as commas.
+[[nodiscard]] bool parseWorkerTokens(std::string const& text, std::map<std::string, std::string>& out, std::string& error, bool allowEmpty = false);
 
 class Worker
 {
@@ -93,6 +98,11 @@ public:
     [[nodiscard]] WorkerStatus status() const;
     // Runs the lease check now (the lease thread does every 250 ms).
     void expireLeases();
+    // Reads WORKER_TOKENS_FILE again when it changed since the last read (the lease thread does every second).
+    // True when the tokens changed. A file that does not parse keeps the tokens in use (logged once per change).
+    bool reloadTokens(bool force = false);
+    // The client names the tokens in use belong to, sorted.
+    [[nodiscard]] std::vector<std::string> clients() const;
 
 private:
     struct Job;
@@ -141,6 +151,11 @@ private:
     std::int64_t gpuMemoryMb_ = 0;
     Metrics metrics_;
     HttpServer server_;
+
+    // The tokens in use (WORKER_TOKENS, then the file's): token → client name. Read on every request.
+    mutable std::mutex tokensMutex_;
+    std::map<std::string, std::string> tokens_;
+    std::string tokensFileStamp_; // size and mtime of the file last read ("" none yet, "-" missing)
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;

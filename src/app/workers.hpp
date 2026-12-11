@@ -23,6 +23,10 @@ public:
     struct Options
     {
         std::vector<WorkerEndpoint> workers;
+        // REPLAY_WORKERS_FILE: more workers (name=url#token, commas or lines; lines starting with # are comments),
+        // read at start and again whenever the file changes (checked every second): workers are added, changed and
+        // dropped without a restart. A name REPLAY_WORKERS has already is left out.
+        std::string file;
         std::string token;
         // REPLAY_WORKER_MAX_MBPS in bytes a second (0: no cap).
         double maxUploadBytesPerSecond = 0;
@@ -40,7 +44,12 @@ public:
     // Polls every worker once now, on the calling thread.
     void pollNow();
 
-    [[nodiscard]] bool empty() const { return options_.workers.empty(); }
+    [[nodiscard]] bool empty() const;
+    // The workers in use: REPLAY_WORKERS, then the file's. A worker whose URL or token changed starts over as
+    // unreachable until polled; one that is gone is dropped (its jobs lose it as when it stops answering).
+    void setWorkers(std::vector<WorkerEndpoint> workers);
+    // Reads the file again when it changed since the last read. True when the workers changed.
+    bool reloadFile(bool force = false);
     [[nodiscard]] bool has(std::string const& name) const;
     [[nodiscard]] std::vector<WorkerHealth> health() const;
     // [{"name","url","state","protocol","version","gpu","queue":{"renders","exports"},"last_seen_ns","error"}]
@@ -52,9 +61,12 @@ public:
 
 private:
     void loop();
-    void pollOne(std::size_t index);
+    void pollOne(WorkerEndpoint const& endpoint);
 
     Options options_;
+    // From REPLAY_WORKERS (options_.workers is the list in use).
+    std::vector<WorkerEndpoint> fixed_;
+    std::string fileStamp_;
     Metrics& metrics_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;

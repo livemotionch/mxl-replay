@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <sstream>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -265,6 +266,38 @@ std::string withoutToken(std::string const& item)
     return hash == 0 || last == std::string::npos ? std::string{} : item.substr(0, last + 1);
 }
 } // namespace
+
+bool parseWorkerFile(std::string const& text, std::vector<WorkerEndpoint>& out, std::string& error)
+{
+    std::string joined;
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        auto const first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line[first] == '#')
+        {
+            continue;
+        }
+        auto const last = line.find_last_not_of(" \t,");
+        auto item = line.substr(first, last == std::string::npos ? std::string::npos : last - first + 1);
+        if (!item.empty())
+        {
+            joined += (joined.empty() ? "" : ",") + item;
+        }
+    }
+    std::string problem;
+    if (!parseWorkerList(joined, out, problem))
+    {
+        error = "REPLAY_WORKERS_FILE: " + (problem.rfind("REPLAY_WORKERS: ", 0) == 0 ? problem.substr(16) : problem);
+        return false;
+    }
+    return true;
+}
 
 std::string workerListWithoutTokens(std::string const& text)
 {

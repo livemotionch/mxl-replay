@@ -551,6 +551,46 @@ TEST_CASE("protocol: status documents round trip")
 
 // -------------------------------------------------------------------------------------------------- config
 
+TEST_CASE("worker tokens file: read again when it changes, no restart")
+{
+    TempDir files;
+    auto const path = files.path / "tokens";
+    auto write = [&](std::string const& text) {
+        // As the stack writes it: a new file renamed over the old one.
+        auto const tmp = files.path / "tokens.tmp";
+        std::ofstream(tmp, std::ios::binary | std::ios::trunc) << text;
+        std::filesystem::rename(tmp, path);
+    };
+    Fixture f([&](WorkerConfig& c) {
+        c.tokens = {{"secret-a", "replay-a"}};
+        c.tokensFile = path.string();
+    });
+    // No file yet: WORKER_TOKENS only.
+    CHECK(f.call("GET", "/v1/status").status == 200);
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-1").status == 401);
+    write("replay1:paired-token-1\nreplay2:paired-token-2\n");
+    CHECK(f.worker->reloadTokens());
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-1").status == 200);
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-2").status == 200);
+    CHECK(f.call("GET", "/v1/status").status == 200);
+    CHECK(f.worker->clients() == std::vector<std::string>{"replay-a", "replay1", "replay2"});
+    CHECK_FALSE(f.worker->reloadTokens()); // unchanged
+    // Unpaired: its token stops working at once.
+    write("replay2:paired-token-2");
+    CHECK(f.worker->reloadTokens());
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-1").status == 401);
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-2").status == 200);
+    // A file that does not parse keeps the tokens in use.
+    write("garbage without colon");
+    CHECK_FALSE(f.worker->reloadTokens());
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-2").status == 200);
+    // Gone: WORKER_TOKENS only again.
+    std::filesystem::remove(path);
+    CHECK(f.worker->reloadTokens());
+    CHECK(f.call("GET", "/v1/status", {}, "paired-token-2").status == 401);
+    CHECK(f.call("GET", "/v1/status").status == 200);
+}
+
 TEST_CASE("worker config: tokens and environment")
 {
     std::map<std::string, std::string> tokens;
@@ -594,6 +634,11 @@ TEST_CASE("worker config: tokens and environment")
         return code;
     };
     CHECK(exitCode("WORKER_TOKENS", "") == 78);
+    // With a tokens file WORKER_TOKENS may be empty (the file brings them, live).
+    env["WORKER_TOKENS_FILE"] = "/run/livemixer/worker-tokens";
+    CHECK(exitCode("WORKER_TOKENS", "") == 0);
+    CHECK(workerConfigFromEnv(get).tokensFile == "/run/livemixer/worker-tokens");
+    env.erase("WORKER_TOKENS_FILE");
     CHECK(exitCode("WORKER_PORT", "0") == 78);
     CHECK(exitCode("WORKER_PORT", "http") == 78);
     CHECK(exitCode("WORKER_SCRATCH_DIR", "/") == 78);

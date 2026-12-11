@@ -3,7 +3,10 @@
 #include "media/timebase.hpp"
 #include "util/logging.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <fstream>
 #include <sstream>
 
 namespace replay
@@ -24,6 +27,7 @@ std::string quotedOrNull(std::string const& text)
 WorkerPool::WorkerPool(Options options, Metrics& metrics)
     : options_(std::move(options))
     , metrics_(metrics)
+    , fixed_(options_.workers)
 {
     for (auto const& endpoint : options_.workers)
     {
@@ -42,8 +46,9 @@ WorkerPool::~WorkerPool()
 
 void WorkerPool::start()
 {
+    (void)reloadFile(true);
     std::lock_guard lock{mutex_};
-    if (thread_.joinable() || options_.workers.empty())
+    if (thread_.joinable() || (options_.workers.empty() && options_.file.empty()))
     {
         return;
     }
@@ -69,25 +74,146 @@ void WorkerPool::loop()
     while (true)
     {
         pollNow();
-        std::unique_lock lock{mutex_};
-        if (cv_.wait_for(lock, std::chrono::milliseconds(options_.pollMs), [&] { return stop_; }))
+        // The file is checked every second; a change polls at once.
+        auto const due = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.pollMs);
+        while (true)
         {
-            return;
+            {
+                std::unique_lock lock{mutex_};
+                auto const wait = std::min(std::chrono::milliseconds(options_.file.empty() ? options_.pollMs : 1000),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(due - std::chrono::steady_clock::now()));
+                if (cv_.wait_for(lock, std::max(wait, std::chrono::milliseconds(0)), [&] { return stop_; }))
+                {
+                    return;
+                }
+            }
+            if (reloadFile() || std::chrono::steady_clock::now() >= due)
+            {
+                break;
+            }
         }
     }
 }
 
 void WorkerPool::pollNow()
 {
-    for (std::size_t i = 0; i < options_.workers.size(); ++i)
+    std::vector<WorkerEndpoint> endpoints;
     {
-        pollOne(i);
+        std::lock_guard lock{mutex_};
+        endpoints = options_.workers;
+    }
+    for (auto const& endpoint : endpoints)
+    {
+        pollOne(endpoint);
     }
 }
 
-void WorkerPool::pollOne(std::size_t index)
+bool WorkerPool::empty() const
 {
-    auto const& endpoint = options_.workers[index];
+    std::lock_guard lock{mutex_};
+    return options_.workers.empty();
+}
+
+void WorkerPool::setWorkers(std::vector<WorkerEndpoint> workers)
+{
+    std::lock_guard lock{mutex_};
+    if (workers == options_.workers)
+    {
+        return;
+    }
+    std::vector<WorkerHealth> next;
+    for (auto const& endpoint : workers)
+    {
+        auto const old = std::find_if(options_.workers.begin(), options_.workers.end(), [&](WorkerEndpoint const& e) { return e.name == endpoint.name; });
+        auto const kept = std::find_if(health_.begin(), health_.end(), [&](WorkerHealth const& h) { return h.name == endpoint.name; });
+        if (old != options_.workers.end() && *old == endpoint && kept != health_.end())
+        {
+            next.push_back(*kept);
+            continue;
+        }
+        WorkerHealth health;
+        health.name = endpoint.name;
+        health.url = endpoint.url;
+        next.push_back(health);
+        metrics_.set("worker_up", {{"worker", endpoint.name}}, 0);
+    }
+    for (auto const& h : health_)
+    {
+        if (std::none_of(workers.begin(), workers.end(), [&](WorkerEndpoint const& e) { return e.name == h.name; }))
+        {
+            metrics_.set("worker_up", {{"worker", h.name}}, 0);
+        }
+    }
+    std::string names;
+    for (auto const& endpoint : workers)
+    {
+        names += (names.empty() ? "" : ",") + endpoint.name + "=" + endpoint.url; // never the token
+    }
+    logInfo("workers_changed", {{"workers", names}});
+    metrics_.inc("worker_reconfigurations_total");
+    options_.workers = std::move(workers);
+    health_ = std::move(next);
+}
+
+bool WorkerPool::reloadFile(bool force)
+{
+    if (options_.file.empty())
+    {
+        return false;
+    }
+    std::string stamp = "-";
+    std::string text;
+    struct stat st{};
+    if (::stat(options_.file.c_str(), &st) == 0)
+    {
+        stamp = std::to_string(st.st_size) + "/" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec) + "/" + std::to_string(st.st_ino);
+        std::ifstream in(options_.file, std::ios::binary);
+        std::ostringstream all;
+        all << in.rdbuf();
+        text = all.str();
+    }
+    {
+        std::lock_guard lock{mutex_};
+        if (!force && stamp == fileStamp_)
+        {
+            return false;
+        }
+        fileStamp_ = stamp;
+    }
+    std::vector<WorkerEndpoint> fromFile;
+    std::string error;
+    if (!parseWorkerFile(text, fromFile, error))
+    {
+        // No error names a token; the workers in use stay.
+        logWarn("workers_file_invalid", {{"file", options_.file}, {"error", error}});
+        metrics_.inc("worker_file_errors_total");
+        return false;
+    }
+    auto workers = fixed_;
+    for (auto& endpoint : fromFile)
+    {
+        if (std::any_of(fixed_.begin(), fixed_.end(), [&](WorkerEndpoint const& e) { return e.name == endpoint.name; }))
+        {
+            logWarn("workers_file_duplicate", {{"worker", endpoint.name}});
+            continue;
+        }
+        workers.push_back(std::move(endpoint));
+    }
+    bool changed = false;
+    {
+        std::lock_guard lock{mutex_};
+        changed = workers != options_.workers;
+    }
+    if (changed)
+    {
+        setWorkers(std::move(workers));
+        cv_.notify_all();
+    }
+    return changed;
+}
+
+void WorkerPool::pollOne(WorkerEndpoint const& endpoint)
+{
     HttpUrl url;
     std::string error;
     (void)parseHttpUrl(endpoint.url, url, error); // checked by the configuration
@@ -98,7 +224,14 @@ void WorkerPool::pollOne(std::size_t index)
     worker::WorkerStatus status;
     auto const call = client.status(status);
     std::lock_guard lock{mutex_};
-    auto& health = health_[index];
+    // The list may have changed during the call: only a worker still there with the same URL and token.
+    auto const now = std::find(options_.workers.begin(), options_.workers.end(), endpoint);
+    auto const found = std::find_if(health_.begin(), health_.end(), [&](WorkerHealth const& h) { return h.name == endpoint.name; });
+    if (now == options_.workers.end() || found == health_.end())
+    {
+        return;
+    }
+    auto& health = *found;
     auto const before = health.state;
     bool const answered = call.status == 200;
     health.failures = answered ? 0 : health.failures + 1;
@@ -143,6 +276,7 @@ void WorkerPool::pollOne(std::size_t index)
 
 bool WorkerPool::has(std::string const& name) const
 {
+    std::lock_guard lock{mutex_};
     for (auto const& endpoint : options_.workers)
     {
         if (endpoint.name == name)
@@ -179,7 +313,12 @@ std::string WorkerPool::json() const
 
 std::unique_ptr<WorkerClient> WorkerPool::client(std::string const& name)
 {
-    for (auto const& endpoint : options_.workers)
+    std::vector<WorkerEndpoint> endpoints;
+    {
+        std::lock_guard lock{mutex_};
+        endpoints = options_.workers;
+    }
+    for (auto const& endpoint : endpoints)
     {
         if (endpoint.name != name)
         {

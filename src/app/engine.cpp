@@ -358,11 +358,13 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
     std::filesystem::remove_all(uploadDirectory(), ec);
     std::filesystem::create_directories(uploadDirectory(), ec);
     loadRoutes();
-    if (!config_.workers.empty())
+    if (!config_.workers.empty() || !config_.workersFile.empty())
     {
-        // Render and export workers (REPLAY_WORKERS): their health from here on. Without any, nothing of this runs.
+        // Render and export workers (REPLAY_WORKERS, REPLAY_WORKERS_FILE): their health from here on. Without any,
+        // nothing of this runs.
         WorkerPool::Options workers;
         workers.workers = config_.workers;
+        workers.file = config_.workersFile;
         workers.token = config_.workerToken;
         workers.maxUploadBytesPerSecond = config_.workerMaxMbps * 1e6 / 8;
         workers_ = std::make_unique<WorkerPool>(std::move(workers), metrics_);
@@ -372,7 +374,7 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
         {
             names += (names.empty() ? "" : ",") + endpoint.name + "=" + endpoint.url;
         }
-        logInfo("workers", {{"workers", names}, {"local_jobs", localJobsName(config_.localJobs)}, {"max_mbps", std::to_string(config_.workerMaxMbps)}});
+        logInfo("workers", {{"workers", names}, {"file", config_.workersFile}, {"local_jobs", localJobsName(config_.localJobs)}, {"max_mbps", std::to_string(config_.workerMaxMbps)}});
     }
     gpu_ = gpuPictures(config_);
     auto const period = framePeriodNs(config_.format.rateNum, config_.format.rateDen);
@@ -4823,7 +4825,7 @@ Engine::ImportResult Engine::importConfigJson(std::string const& body)
             "NMOS_REGISTRY_PORT", "NMOS_QUERY_ADDRESS", "NMOS_QUERY_PORT", "REPLAY_PREVIEW_MODE", "PREVIEW_PUBLISH_URL", "PREVIEW_PATH_PREFIX",
             "PREVIEW_WHEP_URL", "PREVIEW_HLS_URL", "MEDIAMTX_RTSP_PORT", "MEDIAMTX_WHEP_PORT", "MEDIAMTX_HLS_PORT", "MEDIAMTX_ICE_UDP_PORT",
             "PREVIEW_BITRATE_KBPS", "PREVIEW_MOSAIC_SCALE", "PREVIEW_OPERATOR_MOSAIC", "PREVIEW_MULTIVIEW_BITRATE_KBPS", "PREVIEW_MULTIVIEW_MAX_HEIGHT", "TSL_ENABLE", "TSL_UDP_PORT",
-            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
+            "TSL_TCP_PORT", "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_GPU_FLOWS"};
         for (auto const* key : restartKeys)
         {
             auto const before = effective_.count(key) ? effective_.at(key) : std::string{};
@@ -6289,7 +6291,7 @@ std::vector<std::string> Engine::renderEngines() const
 {
     std::vector<std::string> engines;
     // RIFE renders run on a worker too (docs/plans/remote-workers.md): offered when one is configured.
-    if (localRifePossible() || workers_)
+    if (localRifePossible() || (workers_ && !workers_->empty()))
     {
         engines.emplace_back("rife");
     }
@@ -6314,7 +6316,7 @@ void Engine::startRenderWorker()
 {
     // With render workers (REPLAY_WORKERS) the renders go there: the helper starts with the first local one (a
     // fallback), so it does not hold GPU memory here for nothing; with REPLAY_LOCAL_JOBS=never it never starts.
-    if (!localRifePossible() || workers_)
+    if (!localRifePossible() || (workers_ && !workers_->empty()))
     {
         return;
     }

@@ -15,6 +15,7 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -205,9 +206,12 @@ double envDouble(std::function<char const*(char const*)> const& getenv, char con
 
 // --------------------------------------------------------------------------------------------------- config
 
-bool parseWorkerTokens(std::string const& text, std::map<std::string, std::string>& out, std::string& error)
+bool parseWorkerTokens(std::string const& input, std::map<std::string, std::string>& out, std::string& error, bool allowEmpty)
 {
     out.clear();
+    std::string text = input;
+    std::replace(text.begin(), text.end(), '\n', ',');
+    std::replace(text.begin(), text.end(), '\r', ',');
     std::set<std::string> names;
     std::size_t start = 0;
     while (start <= text.size())
@@ -254,7 +258,7 @@ bool parseWorkerTokens(std::string const& text, std::map<std::string, std::strin
         }
         start = comma + 1;
     }
-    if (out.empty())
+    if (out.empty() && !allowEmpty)
     {
         error = "WORKER_TOKENS is required (name:token,…)";
         return false;
@@ -333,7 +337,8 @@ WorkerConfig workerConfigFromEnv(std::function<char const*(char const*)> const& 
     };
     config.port = envInt(getenv, "WORKER_PORT", 8160, 1, 65535);
     std::string error;
-    if (!parseWorkerTokens(text("WORKER_TOKENS"), config.tokens, error))
+    config.tokensFile = text("WORKER_TOKENS_FILE");
+    if (!parseWorkerTokens(text("WORKER_TOKENS"), config.tokens, error, !config.tokensFile.empty()))
     {
         throw StartupError(78, error);
     }
@@ -426,6 +431,7 @@ struct Worker::Job
 
 Worker::Worker(WorkerConfig config)
     : config_(std::move(config))
+    , tokens_(config_.tokens)
 {
     if (config_.rifeCache.empty())
     {
@@ -498,15 +504,10 @@ void Worker::start()
     {
         runners_.emplace_back([this] { runnerLoop(JobKind::Export, 0); });
     }
+    (void)reloadTokens(true);
     leaseThread_ = std::thread([this] { leaseLoop(); });
-    std::vector<std::string> clients;
-    for (auto const& [token, name] : config_.tokens)
-    {
-        clients.push_back(name);
-    }
-    std::sort(clients.begin(), clients.end());
     std::string clientList;
-    for (auto const& name : clients)
+    for (auto const& name : clients())
     {
         clientList += (clientList.empty() ? "" : ",") + name;
     }
@@ -632,7 +633,8 @@ std::string Worker::clientOf(HttpRequest const& request) const
     }
     // Every token compared in full: the time does not tell which one nearly matched.
     std::string client;
-    for (auto const& [known, name] : config_.tokens)
+    std::lock_guard tokensLock{tokensMutex_};
+    for (auto const& [known, name] : tokens_)
     {
         unsigned diff = known.size() == token.size() ? 0u : 1u;
         for (std::size_t i = 0; i < known.size(); ++i)
@@ -645,6 +647,83 @@ std::string Worker::clientOf(HttpRequest const& request) const
         }
     }
     return client;
+}
+
+bool Worker::reloadTokens(bool force)
+{
+    std::string stamp;
+    std::string text;
+    if (!config_.tokensFile.empty())
+    {
+        struct stat st{};
+        if (::stat(config_.tokensFile.c_str(), &st) != 0)
+        {
+            stamp = "-";
+        }
+        else
+        {
+            stamp = std::to_string(st.st_size) + "/" + std::to_string(st.st_mtim.tv_sec) + "." + std::to_string(st.st_mtim.tv_nsec) + "/" +
+                    std::to_string(st.st_ino);
+            std::ifstream in(config_.tokensFile, std::ios::binary);
+            std::ostringstream all;
+            all << in.rdbuf();
+            text = all.str();
+        }
+    }
+    {
+        std::lock_guard lock{tokensMutex_};
+        if (!force && stamp == tokensFileStamp_)
+        {
+            return false;
+        }
+        tokensFileStamp_ = stamp;
+    }
+    std::map<std::string, std::string> fromFile;
+    std::string error;
+    if (!parseWorkerTokens(text, fromFile, error, true))
+    {
+        // The message names a client at most, never a token; the tokens in use stay.
+        logWarn("worker_tokens_file_invalid", {{"file", config_.tokensFile}, {"error", error}});
+        metrics_.inc("worker_tokens_file_errors_total");
+        return false;
+    }
+    // WORKER_TOKENS first; a token the file repeats keeps its WORKER_TOKENS name.
+    auto merged = config_.tokens;
+    for (auto const& [token, name] : fromFile)
+    {
+        merged.emplace(token, name);
+    }
+    bool changed = false;
+    {
+        std::lock_guard lock{tokensMutex_};
+        changed = merged != tokens_;
+        tokens_ = std::move(merged);
+    }
+    if (changed && !force)
+    {
+        std::string list;
+        for (auto const& name : clients())
+        {
+            list += (list.empty() ? "" : ",") + name;
+        }
+        logInfo("worker_tokens", {{"clients", list}});
+        metrics_.inc("worker_tokens_reloads_total");
+    }
+    return changed;
+}
+
+std::vector<std::string> Worker::clients() const
+{
+    std::vector<std::string> names;
+    {
+        std::lock_guard lock{tokensMutex_};
+        for (auto const& [token, name] : tokens_)
+        {
+            names.push_back(name);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 std::shared_ptr<Worker::Job> Worker::findJob(std::string const& client, std::string const& key)
@@ -1374,6 +1453,7 @@ void Worker::collectTrash()
 void Worker::leaseLoop()
 {
     std::unique_lock lock{mutex_};
+    int ticks = 0;
     while (!stopping_)
     {
         cv_.wait_for(lock, std::chrono::milliseconds(250), [&] { return stopping_; });
@@ -1383,6 +1463,10 @@ void Worker::leaseLoop()
         }
         lock.unlock();
         expireLeases();
+        if (++ticks % 4 == 0)
+        {
+            (void)reloadTokens();
+        }
         lock.lock();
     }
     lock.unlock();
