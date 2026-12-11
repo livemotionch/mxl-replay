@@ -78,8 +78,9 @@ public:
     // together and one slow read of a network volume does not hold up the others (1.8.7-lm.26).
     std::uint64_t prefetch(std::uint64_t fromNs, std::uint64_t toNs) const;
     // Whether the frame nearest `taiNs` can be read without waiting for the disk: queued for writing, or its
-    // record (with its JPEG, or only its audio) in the page cache. Never reads; true when no frame is near, or
-    // when the cache cannot be asked (1.8.7-lm.26: the playout does not wait for a frame that is not, §5.1).
+    // record (with its JPEG, or only its audio) read into the page cache, not still being read. Never waits: it
+    // reads with RWF_NOWAIT (a copy from the cache); true when no frame is near, or when the kernel cannot be asked
+    // (1.8.7-lm.26: the playout does not wait for a frame that is not, §5.1; lm.28: a page being read is not).
     [[nodiscard]] bool resident(std::uint64_t taiNs, bool withJpeg = true) const;
     // Waits up to `timeout` until a frame at or after `taiNs` is stored; true when one is.
     bool waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) const;

@@ -17,7 +17,7 @@
 #include <mutex>
 #include <optional>
 #include <pthread.h>
-#include <sys/mman.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -99,26 +99,42 @@ bool writeAll(int fd, void const* data, std::size_t size)
     return true;
 }
 
-// Whether the bytes [begin, end) of `fd` are all in the page cache (mincore on a mapping that is never touched,
-// so nothing is read). True when they cannot be asked about: a caller that waits for them is no worse off.
-bool pagesResident(int fd, std::uint64_t begin, std::uint64_t end)
+// Whether the bytes [begin, end) of `fd` can be read now, without waiting for the disk: read with RWF_NOWAIT into a
+// scratch buffer of the calling thread, which fails or comes back short while a page is not in the page cache or still
+// being read (mincore reported a page being read as present: lm.26 held too rarely). True when the kernel cannot be
+// asked that way: a caller that waits for them is no worse off.
+bool pagesReadable(int fd, std::uint64_t begin, std::uint64_t end)
 {
-    static auto const page = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
-    if (fd < 0 || end <= begin || page == 0)
+    if (fd < 0 || end <= begin)
     {
         return true;
     }
-    auto const start = begin / page * page;
-    auto const length = static_cast<std::size_t>(end - start);
-    void* const map = ::mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, static_cast<off_t>(start));
-    if (map == MAP_FAILED)
+    thread_local std::vector<char> scratch;
+    auto const length = static_cast<std::size_t>(end - begin);
+    if (scratch.size() < length)
     {
-        return true;
+        scratch.resize(length);
     }
-    std::vector<unsigned char> pages((length + page - 1) / page);
-    bool const asked = ::mincore(map, length, pages.data()) == 0;
-    ::munmap(map, length);
-    return !asked || std::all_of(pages.begin(), pages.end(), [](unsigned char p) { return (p & 1u) != 0; });
+    std::size_t done = 0;
+    while (done < length)
+    {
+        iovec io{scratch.data() + done, length - done};
+        auto const n = ::preadv2(fd, &io, 1, static_cast<off_t>(begin + done), RWF_NOWAIT);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0)
+        {
+            return errno != EAGAIN; // EOPNOTSUPP and the like: cannot tell
+        }
+        if (n == 0)
+        {
+            return true; // past the end: nothing to wait for
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
 }
 
 bool readAll(int fd, void* data, std::size_t size, std::uint64_t offset)
@@ -1337,7 +1353,7 @@ bool FrameRing::resident(std::uint64_t taiNs, bool withJpeg) const
     }
     auto const begin = it->offset + kRecordHeaderBytes + (withJpeg ? 0 : it->jpegBytes);
     auto const end = it->offset + kRecordHeaderBytes + payload(*it);
-    return pagesResident(d.readFd(it->segment), begin, end);
+    return pagesReadable(d.readFd(it->segment), begin, end);
 }
 
 bool FrameRing::waitFor(std::uint64_t taiNs, std::chrono::nanoseconds timeout) const
