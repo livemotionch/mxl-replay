@@ -308,3 +308,157 @@ TEST_CASE("VMX: a fixed-quality picture is the same bytes on every CPU and with 
         CHECK(hex(coded) == "90eb33a8fe2b7449166178786ef68c629c84842fb60a4c186db75f8c903b0271");
     }
 }
+
+#if defined(REPLAY_WITH_VMX)
+#include <vmxcodec_v210.h>
+
+namespace
+{
+// Every 10-bit sample of a picture different (a hash of its place), so a sample put in the wrong place shows.
+Frame10 scrambled(int width, int height, std::uint32_t seed)
+{
+    Frame10 frame;
+    frame.allocate(width, height);
+    for (auto* plane : {&frame.y, &frame.cb, &frame.cr})
+    {
+        for (auto& sample : *plane)
+        {
+            seed = seed * 1103515245u + 12345u;
+            sample = static_cast<std::uint16_t>((seed >> 12) & 0x3ffu);
+        }
+    }
+    return frame;
+}
+} // namespace
+
+TEST_CASE("VMX v210 slices: unpacked to the 16-bit planes and packed back, every sample in place, nothing past the row")
+{
+    if (!vmxAvailable())
+    {
+        MESSAGE("VMX is not available on this CPU: skipped");
+        return;
+    }
+    // Widths around the SIMD loop's end and partial v210 groups (width not a multiple of 6).
+    for (int const width : {2, 4, 6, 8, 12, 14, 16, 18, 20, 22, 24, 30, 32, 34, 36, 38, 40, 46, 48, 50, 62, 64, 66, 96, 100, 718, 720, 1280, 1918, 1920})
+    {
+        CAPTURE(width);
+        int const height = 3;
+        auto const frame = scrambled(width, height, static_cast<std::uint32_t>(width));
+        int const rowBytes = VMX_V210RowBytes(width);
+        CHECK(rowBytes == static_cast<int>(v210RowBytes(width)));
+        std::vector<std::uint8_t> v210(static_cast<std::size_t>(rowBytes) * height);
+        packV210(frame, v210.data(), rowBytes);
+        // Planes with a stride past the row, filled with a marker the conversion must leave alone.
+        int const cw = width / 2;
+        int const yStride = width + 24;
+        int const cStride = cw + 24;
+        constexpr std::uint16_t kMarker = 0xbeef;
+        std::vector<std::uint16_t> y(static_cast<std::size_t>(yStride) * height, kMarker);
+        std::vector<std::uint16_t> u(static_cast<std::size_t>(cStride) * height, kMarker);
+        std::vector<std::uint16_t> v(static_cast<std::size_t>(cStride) * height, kMarker);
+        VMX_V210ToPlanar(v210.data(), rowBytes, reinterpret_cast<BYTE*>(y.data()), yStride * 2, reinterpret_cast<BYTE*>(u.data()), cStride * 2,
+            reinterpret_cast<BYTE*>(v.data()), cStride * 2, VMX_SIZE{width, height});
+        bool samples = true;
+        bool untouched = true;
+        for (int row = 0; row < height; ++row)
+        {
+            for (int x = 0; x < yStride; ++x)
+            {
+                auto const got = y[static_cast<std::size_t>(row * yStride + x)];
+                if (x < width)
+                {
+                    samples = samples && got == static_cast<std::uint16_t>(frame.y[static_cast<std::size_t>(row * width + x)] << 6);
+                }
+                else
+                {
+                    untouched = untouched && got == kMarker;
+                }
+            }
+            for (int x = 0; x < cStride; ++x)
+            {
+                auto const gotU = u[static_cast<std::size_t>(row * cStride + x)];
+                auto const gotV = v[static_cast<std::size_t>(row * cStride + x)];
+                if (x < cw)
+                {
+                    samples = samples && gotU == static_cast<std::uint16_t>(frame.cb[static_cast<std::size_t>(row * cw + x)] << 6) &&
+                              gotV == static_cast<std::uint16_t>(frame.cr[static_cast<std::size_t>(row * cw + x)] << 6);
+                }
+                else
+                {
+                    untouched = untouched && gotU == kMarker && gotV == kMarker;
+                }
+            }
+        }
+        CHECK(samples);
+        CHECK(untouched);
+        // And back: the v210 groups as packV210 wrote them, the row's padding left alone.
+        std::vector<std::uint8_t> back(v210.size(), 0xa5);
+        VMX_PlanarToV210(reinterpret_cast<BYTE*>(y.data()), yStride * 2, reinterpret_cast<BYTE*>(u.data()), cStride * 2,
+            reinterpret_cast<BYTE*>(v.data()), cStride * 2, back.data(), rowBytes, VMX_SIZE{width, height});
+        std::size_t const groupBytes = static_cast<std::size_t>((width + 5) / 6) * 16u;
+        bool same = true;
+        bool padding = true;
+        for (int row = 0; row < height; ++row)
+        {
+            auto const* a = v210.data() + static_cast<std::size_t>(row) * rowBytes;
+            auto const* b = back.data() + static_cast<std::size_t>(row) * rowBytes;
+            same = same && std::equal(a, a + groupBytes, b);
+            padding = padding && std::all_of(b + groupBytes, b + rowBytes, [](std::uint8_t byte) { return byte == 0xa5; });
+        }
+        CHECK(same);
+        CHECK(padding);
+    }
+}
+
+TEST_CASE("VMX from v210: the same bytes as the P216 path, decoded back to the same v210, at any thread count")
+{
+    if (!vmxAvailable())
+    {
+        MESSAGE("VMX is not available on this CPU: skipped");
+        return;
+    }
+    struct Size
+    {
+        int width;
+        int height;
+    };
+    // 1080 ends in a half slice, 1280 in a partial v210 group, 720 has a chroma plane libvmx codes without AVX2.
+    for (auto const size : {Size{1920, 1080}, Size{1280, 720}, Size{720, 576}, Size{64, 32}})
+    {
+        for (int const threads : {1, 3})
+        {
+            CAPTURE(size.width);
+            CAPTURE(threads);
+            auto const frame = testPicture(size.width, size.height);
+            int const rowBytes = static_cast<int>(v210RowBytes(size.width));
+            std::vector<std::uint8_t> v210(static_cast<std::size_t>(rowBytes) * size.height);
+            packV210(frame, v210.data(), rowBytes);
+            VmxSettings settings;
+            settings.quality = 90;
+            settings.threads = threads;
+            {
+                // The replay's rows (whole 16-byte groups, not padded to 128) go the direct way, not the P216 one.
+                auto* instance = VMX_Create(VMX_SIZE{size.width, size.height}, VMX_PROFILE_HQ, VMX_COLORSPACE_BT709);
+                REQUIRE(instance != nullptr);
+                CHECK(VMX_EncodeV210(instance, v210.data(), rowBytes, 0) == VMX_ERR_OK);
+                CHECK(VMX_EncodeV210(instance, v210.data(), rowBytes - 16, 0) == VMX_ERR_INVALID_PARAMETERS);
+                CHECK(VMX_EncodeV210(instance, v210.data(), rowBytes, 1) == VMX_ERR_INVALID_PARAMETERS);
+                VMX_Destroy(instance);
+            }
+            auto const fromV210 = encodeVmxV210(v210.data(), size.width, size.height, rowBytes, settings);
+            auto const fromP216 = encodeVmx422(frame, settings); // Frame10 → P216 → VMX_EncodeP216
+            REQUIRE(!fromV210.empty());
+            CHECK(fromV210 == fromP216);
+            // Decoded straight to v210 (each slice packed from its planes) against P216 → Frame10 → v210.
+            std::vector<std::uint8_t> direct(v210.size(), 0);
+            REQUIRE(decodeVmxToV210(fromV210.data(), fromV210.size(), size.width, size.height, rowBytes, direct.data()));
+            Frame10 decoded;
+            REQUIRE(decodeVmx422(fromV210.data(), fromV210.size(), decoded));
+            std::vector<std::uint8_t> viaFrame(v210.size(), 0);
+            packV210(decoded, viaFrame.data(), rowBytes);
+            CHECK(direct == viaFrame);
+            CHECK(psnrY(frame, decoded) > 40.0);
+        }
+    }
+}
+#endif

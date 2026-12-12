@@ -140,8 +140,14 @@ struct Codec
     int threads = 0;
     int minQuality = 0;
     int dcShift = 0;
-    std::vector<std::uint16_t> p216;
+    std::vector<std::uint16_t> p216; // a P216 picture, made only by the paths that need one (not v210 in or out)
     std::vector<std::uint8_t> out;
+
+    std::uint16_t* p216Picture()
+    {
+        p216.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 2u);
+        return p216.data();
+    }
 
     Codec() = default;
     Codec(Codec const&) = delete;
@@ -207,7 +213,6 @@ Codec* codecFor(Slot which, int width, int height, VmxSettings const& settings)
     codec->profile = profile;
     codec->quality = quality;
     codec->threads = threads;
-    codec->p216.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 2u);
     slot = std::move(codec);
     return slot.get();
 }
@@ -233,7 +238,7 @@ std::vector<std::uint8_t> encodeFrame(Codec& codec, Frame10 const& frame)
     int const width = frame.width;
     int const height = frame.height;
     int const cw = width / 2;
-    auto* y = codec.p216.data();
+    auto* y = codec.p216Picture();
     auto* uv = y + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     for (int row = 0; row < height; ++row)
     {
@@ -356,7 +361,14 @@ std::vector<std::uint8_t> encodeVmxV210(std::uint8_t const* v210, int width, int
     {
         rowBytes = static_cast<int>(v210RowBytes(width));
     }
-    auto* y = codec->p216.data();
+    // Each slice's v210 rows straight into a slice-sized set of planes that libvmx codes while they are in the
+    // cache: no P216 picture and no whole-picture planes (about 50 MB less memory traffic a 1080 picture,
+    // deviation 95). The P216 path stays for what VMX_EncodeV210 refuses.
+    if (VMX_EncodeV210(codec->instance, const_cast<BYTE*>(v210), rowBytes, 0) == VMX_ERR_OK)
+    {
+        return save(*codec);
+    }
+    auto* y = codec->p216Picture();
     auto* uv = y + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     for (int row = 0; row < height; ++row)
     {
@@ -451,7 +463,7 @@ bool decodeVmx422(std::uint8_t const* data, std::size_t size, Frame10& frame)
     int width = 0;
     int height = 0;
     auto* codec = load(data, size, width, height);
-    if (codec == nullptr || VMX_DecodeP216(codec->instance, reinterpret_cast<BYTE*>(codec->p216.data()), width * 2) != VMX_ERR_OK)
+    if (codec == nullptr || VMX_DecodeP216(codec->instance, reinterpret_cast<BYTE*>(codec->p216Picture()), width * 2) != VMX_ERR_OK)
     {
         return false;
     }
@@ -492,13 +504,22 @@ bool decodeVmxToV210(std::uint8_t const* data, std::size_t size, int width, int 
         return false;
     }
     auto* codec = load(data, size, w, h);
-    if (codec == nullptr || VMX_DecodeP216(codec->instance, reinterpret_cast<BYTE*>(codec->p216.data()), width * 2) != VMX_ERR_OK)
+    if (codec == nullptr)
     {
         return false;
     }
     if (rowBytes <= 0)
     {
         rowBytes = static_cast<int>(v210RowBytes(width));
+    }
+    // Each slice packed straight from its planes; a frame coded interlaced goes through P216.
+    if (VMX_DecodeV210(codec->instance, v210, rowBytes) == VMX_ERR_OK)
+    {
+        return true;
+    }
+    if (VMX_DecodeP216(codec->instance, reinterpret_cast<BYTE*>(codec->p216Picture()), width * 2) != VMX_ERR_OK)
+    {
+        return false;
     }
     auto const* y = codec->p216.data();
     auto const* uv = y + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);

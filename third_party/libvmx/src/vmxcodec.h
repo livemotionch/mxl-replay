@@ -111,6 +111,7 @@ typedef enum {
 	VMX_IMAGE_UYVA,
 	VMX_IMAGE_P216,
 	VMX_IMAGE_PA16,
+	VMX_IMAGE_V210, // mxl-replay
 } VMX_IMAGE_FORMAT;
 
 typedef struct VMX_SLICE_DATA
@@ -297,6 +298,18 @@ VMX_API VMX_ERR VMX_DecodeBGRX(VMX_INSTANCE* instance, BYTE* dst, int stride);
 VMX_API VMX_ERR VMX_DecodeP216(VMX_INSTANCE* instance, BYTE* dst, int stride);
 
 /**
+* mxl-replay: decode the loaded frame to 4:2:2 10-bit v210, each slice packed straight from its planes.
+*
+* The samples are those of VMX_DecodeP216 shifted right by 6. A frame coded interlaced is refused
+* (VMX_ERR_INVALID_PARAMETERS): decode it with VMX_DecodeP216.
+*
+* @param[in] instance The instance created using VMX_Create
+* @param[out] dst The destination pixels
+* @param[in] stride The stride of the destination rows in bytes, at least ((width + 5) / 6) * 16
+*/
+VMX_API VMX_ERR VMX_DecodeV210(VMX_INSTANCE* instance, BYTE* dst, int stride);
+
+/**
 * Decode frame into a PA16 4:2:2:4 buffer.
 *
 * This is a 16bit Y plane followed by an interleaved 16bit UV plane followed by a 16bit alpha plane.
@@ -472,6 +485,19 @@ VMX_API VMX_ERR VMX_EncodeYV12(VMX_INSTANCE* instance, BYTE* srcY, int srcStride
 * @param[in] interlaced 1 if interlaced, 0 if progressive
 */
 VMX_API VMX_ERR VMX_EncodeP216(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced);
+
+/**
+* mxl-replay: encode a 4:2:2 10-bit v210 image (6 pixels in 16 bytes, three 10-bit samples a 32-bit word).
+*
+* Each slice's rows are unpacked straight into the planes it codes, without a P216 picture in between.
+* The coded bytes are those of VMX_EncodeP216 with the same samples shifted left by 6.
+*
+* @param[in] instance The instance created using VMX_Create
+* @param[in] src The source pixels
+* @param[in] stride The stride of the source rows in bytes, at least ((width + 5) / 6) * 16
+* @param[in] interlaced Must be 0: interlaced v210 is not supported (VMX_ERR_INVALID_PARAMETERS)
+*/
+VMX_API VMX_ERR VMX_EncodeV210(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced);
 
 /**
 * Encode a 4:2:2:4 PA16 image.

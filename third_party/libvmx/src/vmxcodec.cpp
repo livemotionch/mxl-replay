@@ -23,6 +23,7 @@
 *
 */
 #include "pch.h"
+#include "vmxcodec_v210.h" // mxl-replay
 #include "vmxcodec.h"
 #include "thread_tasks.h"
 #include <thread>
@@ -607,6 +608,30 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 
 		switch (instance->ImageFormat) 
 		{
+		case VMX_IMAGE_V210: // mxl-replay: each slice in this thread's slice planes (vmxcodec_v210.h)
+		{
+			VMX_V210Slice* buffers = VMX_V210SliceBuffers(0, y.Stride * 2, u.Stride * 2);
+			if (!buffers) break;
+			VMX_PLANE ys = y, us = u, vs = v;
+			ys.Data = buffers->y;
+			us.Data = buffers->u;
+			vs.Data = buffers->v;
+			for (int i = startIndex; i < (startIndex + count); i++)
+			{
+				VMX_SLICE_SET* s = instance->Slices[i];
+				int saved[3] = { s->Offset16[0], s->Offset16[1], s->Offset16[2] };
+				s->Offset16[0] = s->Offset16[1] = s->Offset16[2] = 0;
+				VMX_DecodePlane16(instance, &ys, s);
+				VMX_DecodePlane16(instance, &us, s);
+				VMX_DecodePlane16(instance, &vs, s);
+				s->Offset16[0] = saved[0];
+				s->Offset16[1] = saved[1];
+				s->Offset16[2] = saved[2];
+				VMX_PlanarToV210(ys.Data, ys.Stride * 2, us.Data, us.Stride * 2, vs.Data, vs.Stride * 2,
+					instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize);
+			}
+			break;
+		}
 		case VMX_IMAGE_P216:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
 			for (int i = startIndex; i < (startIndex + count); i++)
@@ -936,6 +961,22 @@ VMX_API VMX_ERR VMX_DecodeP216(VMX_INSTANCE* instance, BYTE* dst, int stride)
 	instance->ImageFormat = VMX_IMAGE_P216;
 	instance->ImageDataU = dst + (stride * instance->Planes[0].Size.height);
 	instance->ImageStrideU = stride;
+	VMX_DecodePlanes(instance);
+	return VMX_ERR_OK;
+}
+
+// mxl-replay: v210 out, each slice packed straight from its planes. Progressive frames only.
+VMX_API VMX_ERR VMX_DecodeV210(VMX_INSTANCE* instance, BYTE* dst, int stride)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!dst || instance->Format != VMX_FORMAT_PROGRESSIVE) return VMX_ERR_INVALID_PARAMETERS;
+	if (stride < VMX_V210RowBytes(instance->Planes[0].Size.width)) return VMX_ERR_INVALID_PARAMETERS;
+	VMX_ResetStream(instance);
+	instance->ImageData = dst;
+	instance->ImageStride = stride;
+	instance->ImageDataU = NULL;
+	instance->ImageStrideU = 0;
+	instance->ImageFormat = VMX_IMAGE_V210;
 	VMX_DecodePlanes(instance);
 	return VMX_ERR_OK;
 }
@@ -1307,6 +1348,31 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		int sliceStrideA;
 		switch (instance->ImageFormat)
 		{
+		case VMX_IMAGE_V210: // mxl-replay: each slice in this thread's slice planes (vmxcodec_v210.h)
+		{
+			VMX_V210Slice* buffers = VMX_V210SliceBuffers(1, y.Stride * 2, u.Stride * 2);
+			if (!buffers) break;
+			VMX_PLANE ys = y, us = u, vs = v;
+			ys.Data = buffers->y;
+			us.Data = buffers->u;
+			vs.Data = buffers->v;
+			for (int i = startIndex; i < (startIndex + count); i++)
+			{
+				VMX_SLICE_SET* s = instance->Slices[i];
+				int saved[3] = { s->Offset16[0], s->Offset16[1], s->Offset16[2] };
+				s->Offset16[0] = s->Offset16[1] = s->Offset16[2] = 0;
+				VMX_V210ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+					ys.Data, ys.Stride * 2, us.Data, us.Stride * 2, vs.Data, vs.Stride * 2, s->PixelSize);
+				if (s->PixelSize.height < VMX_SLICE_HEIGHT) VMX_V210ResetRows(buffers, s->PixelSize.height);
+				VMX_EncodePlane16(instance, &ys, s);
+				VMX_EncodePlane16(instance, &us, s);
+				VMX_EncodePlane16(instance, &vs, s);
+				s->Offset16[0] = saved[0];
+				s->Offset16[1] = saved[1];
+				s->Offset16[2] = saved[2];
+			}
+			break;
+		}
 		case VMX_IMAGE_P216:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
 			for (int i = startIndex; i < (startIndex + count); i++)
@@ -1704,6 +1770,22 @@ VMX_API VMX_ERR VMX_EncodeP216(VMX_INSTANCE* instance, BYTE* src, int stride, in
 	instance->ImageStrideU = stride;
 	instance->ImageFormat = VMX_IMAGE_P216;
 	VMX_ConfigureInterlaced(instance, interlaced);
+	VMX_EncodePlanes(instance);
+	return VMX_ERR_OK;
+}
+// mxl-replay: v210 in, each slice unpacked straight into the planes it codes.
+VMX_API VMX_ERR VMX_EncodeV210(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!src || interlaced) return VMX_ERR_INVALID_PARAMETERS;
+	if (stride < VMX_V210RowBytes(instance->Planes[0].Size.width)) return VMX_ERR_INVALID_PARAMETERS;
+	VMX_ResetStream(instance);
+	instance->ImageData = src;
+	instance->ImageStride = stride;
+	instance->ImageDataU = NULL;
+	instance->ImageStrideU = 0;
+	instance->ImageFormat = VMX_IMAGE_V210;
+	VMX_ConfigureInterlaced(instance, 0);
 	VMX_EncodePlanes(instance);
 	return VMX_ERR_OK;
 }

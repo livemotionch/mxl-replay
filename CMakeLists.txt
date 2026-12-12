@@ -160,6 +160,7 @@ if(REPLAY_WITH_VMX AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         third_party/libvmx/src/vmxcodec.cpp
         third_party/libvmx/src/vmxcodec_x86.cpp
         third_party/libvmx/src/vmxcodec_avx2.cpp
+        third_party/libvmx/src/vmxcodec_v210.cpp
     )
     target_include_directories(vmx PUBLIC third_party/libvmx/src)
     set_target_properties(vmx PROPERTIES CXX_STANDARD 17 POSITION_INDEPENDENT_CODE ON)

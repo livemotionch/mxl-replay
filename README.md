@@ -55,7 +55,7 @@ The container image is the GPU build. It still starts with no GPU, which is enou
 
 ## VMX
 
-`REPLAY_CODEC=vmx` stores pictures as [VMX](https://www.openmediatransport.org/), the intra-frame codec of Open Media Transport, instead of JPEG. The library is libvmx (MIT), vendored in `third_party/libvmx`. VMX codes the input's 10-bit 4:2:2 (v210, converted to P216) with no 8-bit step. It runs only on the CPU and needs AVX2 and BMI2, which every Haswell and Zen CPU has. Without them the process exits with code 78 at start. Each picture starts with a 12-byte header, so one buffer can hold both codecs. Uploads stay JPEG, and frames recorded before a change of `REPLAY_CODEC` still play.
+`REPLAY_CODEC=vmx` stores pictures as [VMX](https://www.openmediatransport.org/), the intra-frame codec of Open Media Transport, instead of JPEG. The library is libvmx (MIT), vendored in `third_party/libvmx`. VMX codes the input's 10-bit 4:2:2 (v210, unpacked slice by slice straight into the codec's planes since 1.8.7-lm.39) with no 8-bit step. It runs only on the CPU and needs AVX2 and BMI2, which every Haswell and Zen CPU has. Without them the process exits with code 78 at start. Each picture starts with a 12-byte header, so one buffer can hold both codecs. Uploads stay JPEG, and frames recorded before a change of `REPLAY_CODEC` still play.
 
 VMX pictures don't use a GPU. nvJPEG decodes only JPEG, so recording, playout and previews run on the CPU, and `interpolate` falls back to blend unless `REPLAY_ALLOW_CPU_INTERP` is set.
 
