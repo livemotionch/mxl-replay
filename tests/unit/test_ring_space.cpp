@@ -338,3 +338,47 @@ TEST_CASE("ring buffer start: after the retention the first kept frame, frames o
     }
     removeDir(dir);
 }
+
+TEST_CASE("ring on a volume full of clips: the clips stay, recording goes on in what is left, and the state does not flap")
+{
+    auto const dir = freshDir("mxl-replay-ring-space-clips");
+    auto const volume = std::make_shared<Volume>();
+    volume->capacity = 22000;
+    volume->dirs = {dir};
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1);
+        ring.setStorageHooks(hooksFor(volume));
+        // A floor above a segment: once the clip fills the volume, a segment's worth no longer gets it back.
+        ring.setFreeSpaceFloor(8000);
+        ring.protect(taiOf(0), taiOf(14)); // a clip over the first three segments: most of the volume
+        bool seen = false;
+        bool flapped = false;
+        int stored = 0;
+        for (int i = 0; i < 200; ++i)
+        {
+            stored += ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))) ? 1 : 0;
+            seen = seen || ring.spaceExhausted();
+            flapped = flapped || (seen && !ring.spaceExhausted());
+        }
+        // Only what was recorded after the clip can go: the ring frees it and keeps recording, losing frames that do not fit.
+        CHECK(seen);
+        CHECK_FALSE(flapped); // set once, cleared only when a check frees what it needs
+        CHECK(stored > 100);
+        CHECK(ring.newestNs() >= taiOf(190));
+        for (int i = 0; i < 15; ++i)
+        {
+            auto const frame = ring.findNearest(taiOf(i));
+            REQUIRE(frame);
+            CHECK(frame->taiNs == taiOf(i));
+        }
+        CHECK(volume->used() <= volume->capacity);
+        // The clip goes: its segments go at the next check, the floor is back and so is the state.
+        ring.unprotect(taiOf(0), taiOf(14));
+        for (int i = 200; i < 220; ++i)
+        {
+            CHECK(ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))));
+        }
+        CHECK_FALSE(ring.spaceExhausted());
+    }
+    removeDir(dir);
+}

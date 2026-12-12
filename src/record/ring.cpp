@@ -341,6 +341,10 @@ struct FrameRing::Impl
     mutable std::list<std::pair<std::uint32_t, int>> readFds;
     std::uint64_t writeFailures = 0;
     std::uint64_t failedRun = 0;
+    bool runLogged = false;
+    bool failedLoggedOnce = false;
+    std::chrono::steady_clock::time_point failedLoggedAt{};
+    std::uint64_t unloggedDrops = 0;
     double maxWriteSeconds = 0;
 
     // Free space (1.8.7-lm.33). Settings and hooks are set before the first push. The counters,
@@ -742,12 +746,27 @@ struct FrameRing::Impl
     }
 
     // Counts a frame that could not be written and logs the first one of a run.
+    // A run's first failure is logged at most once a minute (1.8.7-lm.37): on a volume full of clips writes fail and
+    // recover by turns, and each run logged a pair. The runs not logged meanwhile are summed into the next one logged.
     void failed(char const* event, std::string const& path, int error)
     {
         ++writeFailures;
         if (failedRun++ == 0)
         {
-            logError(event, {{"path", path}, {"error", std::strerror(error)}});
+            auto const now = std::chrono::steady_clock::now();
+            runLogged = !failedLoggedOnce || now - failedLoggedAt >= std::chrono::minutes(1);
+            if (runLogged)
+            {
+                LogFields fields{{"path", path}, {"error", std::strerror(error)}};
+                if (unloggedDrops > 0)
+                {
+                    fields.emplace_back("dropped_since_last_log", std::to_string(unloggedDrops));
+                }
+                logError(event, fields);
+                failedLoggedAt = now;
+                failedLoggedOnce = true;
+                unloggedDrops = 0;
+            }
         }
     }
 
@@ -755,7 +774,14 @@ struct FrameRing::Impl
     {
         if (failedRun > 0)
         {
-            logInfo("segment_write_recovered", {{"directory", directory}, {"dropped", std::to_string(failedRun)}});
+            if (runLogged)
+            {
+                logInfo("segment_write_recovered", {{"directory", directory}, {"dropped", std::to_string(failedRun)}});
+            }
+            else
+            {
+                unloggedDrops += failedRun;
+            }
             failedRun = 0;
         }
     }
@@ -1106,9 +1132,13 @@ struct FrameRing::Impl
         }
         {
             std::lock_guard lock{mutex};
-            newlyExhausted = paths.empty() && !exhausted;
-            recoveredNow = !paths.empty() && exhausted;
-            exhausted = paths.empty();
+            // Exhausted: what it needed could not be freed, only clips' segments are left on the volume (or nothing it
+            // may delete). Not "nothing freed" (1.8.7-lm.37): with the volume full of clips each new segment frees the
+            // one before it, and the state (and its log) flapped at every segment.
+            bool const short_ = bytes < need;
+            newlyExhausted = short_ && !exhausted;
+            recoveredNow = !short_ && exhausted;
+            exhausted = short_;
             start = bufferStart();
             newest = index.empty() ? 0 : index.back().taiNs;
             for (auto const& [seq, segment] : segments)

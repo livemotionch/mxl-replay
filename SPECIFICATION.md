@@ -183,11 +183,14 @@ of sequences beyond playlists, compressed outputs, HDR.
   (`storage_space_freed_segments_total`, `storage_space_freed_bytes_total`,
   `storage_space_retries_total`); `buffer_seconds` and the `stats` stream's
   `buffer_s` say how far the buffer reaches back now. Segments a clip touches are
-  never deleted: when only they are left, `storage_space_exhausted` is logged (an
-  error, once until space is back), the metric `storage_space_exhausted` and `stats`'
-  `storage_exhausted` are 1/true, and a frame that does not fit is lost as before
-  (`segment_write_failed`, `storage_write_failed_total`) until a clip is deleted or
-  space is freed.
+  never deleted: when they fill the volume, all a camera can free is what was
+  recorded after them, so the buffer shrinks to a few seconds and the frames that do
+  not fit are lost (`storage_write_failed_total`; `segment_write_failed` at most once
+  a minute per camera, with the frames dropped since). `storage_space_exhausted` is
+  logged once (an error) and the metric `storage_space_exhausted` and `stats`'
+  `storage_exhausted` are 1/true while a camera cannot free what it needs to get back
+  to the floor; `storage_space_recovered` once it can (a clip deleted, space freed;
+  1.8.7-lm.37: before, both flapped at every segment).
 - **Protected ranges**: frames referenced by clips are never overwritten; the ring
   skips them. If protected ranges fill the storage beyond `REPLAY_PROTECT_MAX_PCT`
   (default 50 %), new clip creation warns and requires export or deletion.

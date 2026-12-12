@@ -143,8 +143,9 @@ public:
     [[nodiscard]] std::uint64_t spaceFreedSegments() const;
     [[nodiscard]] std::uint64_t spaceFreedBytes() const;
     [[nodiscard]] std::uint64_t spaceRetries() const;
-    // True while the volume is below its floor (or full) and only segments a clip keeps are left to
-    // delete: the recording stops when the volume is full.
+    // True while the volume is below its floor (or full) and the last attempt could not free what it
+    // needed: what is left is segments clips keep (and what was recorded after them). The recording
+    // goes on in what can be freed and loses the frames that do not fit.
     [[nodiscard]] bool spaceExhausted() const;
     // TAI of the oldest frame of the continuous buffer: the first one after the newest segment the
     // retention or a lack of space deleted (frames only clips keep are older); oldestNs() when none
