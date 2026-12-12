@@ -15,11 +15,9 @@ Publish the table in this directory next to the harness report.
 
 ## Harness
 
-`mxl-replay-harness a.ppm b.ppm 0.5 out.ppm` runs the port.
+`mxl-replay-harness --compare reference.ppm port.ppm` prints PSNR and SSIM and exits 0 when PSNR is at least 40 dB. It rendered the CPU port of the interpolation too (`mxl-replay-harness a.ppm b.ppm 0.5 out.ppm`) until 1.8.7-lm.40, which removed that port: render the replay's frames with the GPU (an `interpolate` channel's output) for the comparison.
 
-`mxl-replay-harness --compare reference.ppm port.ppm` prints PSNR and SSIM and exits 0 when PSNR is at least 40 dB.
-
-The original Futatabi OpenGL build is not part of the default image. Build it from the Nageru 2.3.4 tarball in a separate job with EGL, run both on the same pairs, and store the report here. The synthetic translation test in the unit suite is the gate that runs without a GPU; it is not a substitute for the Futatabi comparison.
+The original Futatabi OpenGL build is not part of the default image. Build it from the Nageru 2.3.4 tarball in a separate job with EGL, run both on the same pairs, and store the report here. The synthetic translation test of the CPU port, the gate that ran without a GPU, went with that port in 1.8.7-lm.40.
 
 ## Storage
 

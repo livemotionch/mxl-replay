@@ -74,7 +74,7 @@ PictureSettings picturesOf(Config const& config)
 }
 
 // nvJPEG decodes, interpolates and encodes JPEG pictures only: with VMX the pictures are coded on
-// the CPU, and interpolation runs only where the CPU path is allowed (REPLAY_ALLOW_CPU_INTERP).
+// the CPU, and `interpolate` blends (interpolation runs only on the GPU, IMPLEMENTATION_PLAN.md deviation 96).
 bool gpuPictures(Config const& config)
 {
     return config.codec == PictureCodec::Jpeg && cudaFlowAvailable();
@@ -83,42 +83,6 @@ bool gpuPictures(Config const& config)
 
 namespace
 {
-Yuv422 toFloat(Frame10 const& frame)
-{
-    Yuv422 out;
-    out.width = frame.width;
-    out.height = frame.height;
-    out.y.resize(frame.y.size());
-    out.cb.resize(frame.cb.size());
-    out.cr.resize(frame.cr.size());
-    for (std::size_t i = 0; i < frame.y.size(); ++i)
-    {
-        out.y[i] = static_cast<float>(frame.y[i]) / 1023.f;
-    }
-    for (std::size_t i = 0; i < frame.cb.size(); ++i)
-    {
-        out.cb[i] = static_cast<float>(frame.cb[i]) / 1023.f;
-        out.cr[i] = static_cast<float>(frame.cr[i]) / 1023.f;
-    }
-    return out;
-}
-
-Frame10 fromFloat(Yuv422 const& frame)
-{
-    Frame10 out;
-    out.allocate(frame.width, frame.height);
-    for (std::size_t i = 0; i < out.y.size() && i < frame.y.size(); ++i)
-    {
-        out.y[i] = static_cast<std::uint16_t>(std::clamp(frame.y[i], 0.f, 1.f) * 1023.f);
-    }
-    for (std::size_t i = 0; i < out.cb.size() && i < frame.cb.size(); ++i)
-    {
-        out.cb[i] = static_cast<std::uint16_t>(std::clamp(frame.cb[i], 0.f, 1.f) * 1023.f);
-        out.cr[i] = static_cast<std::uint16_t>(std::clamp(frame.cr[i], 0.f, 1.f) * 1023.f);
-    }
-    return out;
-}
-
 // A UI preview `previewWidth` pixels wide, point-sampled from a v210 grain (no full-size 16-bit frame).
 Frame10 sampleV210(std::uint8_t const* v210, int width, int height, int previewWidth)
 {
@@ -1916,22 +1880,13 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     else
     {
-        // Interpolation on the CPU (REPLAY_ALLOW_CPU_INTERP without a GPU) with the flow computed ahead; blended
-        // while it is not ready.
-        auto const flow = runtime.ahead->find(moduleFlowKey(cfg.flow, camera, taiA, taiB)).cpu;
-        auto const op = operatingPoint(config_.preset);
+        // Interpolate, but the GPU did not render the grain (a bitstream nvJPEG rejects): blended here and counted
+        // as a fallback. Interpolation runs only on the GPU (deviation 96).
         lock.unlock();
-        if (flow)
-        {
-            picture = fromFloat(interpolateFrames(toFloat(frameA), toFloat(frameB), flow->forward, flow->backward, static_cast<float>(pick.phase), op));
-        }
-        else
-        {
-            blendInto(frameA, frameB, pick.phase);
-            picture = std::move(frameA);
-        }
+        blendInto(frameA, frameB, pick.phase);
         lock.lock();
-        countFlow(flow != nullptr);
+        picture = std::move(frameA);
+        countFlow(false);
     }
     if (blackFrame)
     {
@@ -2204,14 +2159,7 @@ AheadFlow Engine::computeFlow(FlowAhead::Pair const& pair, int channel)
         }
         return flow;
     }
-    bool foundA = false;
-    bool foundB = false;
-    auto const a = frameAt(pair.camera, pair.taiA, &foundA);
-    auto const b = frameAt(pair.camera, pair.taiB, &foundB);
-    if (foundA && foundB)
-    {
-        flow.cpu = std::make_shared<FlowPair const>(computeFlowPair(grayFromLuma(toFloat(a)), grayFromLuma(toFloat(b)), op));
-    }
+    // No flow without the GPU: interpolation runs only there (deviation 96).
     return flow;
 }
 
@@ -5599,7 +5547,8 @@ bool Engine::mosaicDue(std::uint64_t taiNs) const
 
 bool Engine::gpuInterpolate() const
 {
-    return gpu_ || config_.allowCpuInterp;
+    // Only on the GPU (JPEG pictures): elsewhere `interpolate` blends (deviation 96).
+    return gpu_;
 }
 
 void Engine::updateMetrics(std::chrono::steady_clock::time_point now)

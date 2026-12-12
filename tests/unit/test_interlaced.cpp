@@ -54,7 +54,6 @@ std::map<std::string, std::string> houseEnv(std::filesystem::path const& dir, st
         {"REPLAY_STORAGE_DIR", dir.string()},
         {"REPLAY_STATE_DIR", (dir / "state").string()},
         {"NMOS_HOST_ADDRESS", "10.1.2.3"},
-        {"REPLAY_ALLOW_CPU_INTERP", "true"},
         {"REPLAY_STORAGE_MIN_MBPS", "0"},
         {"HOST_ID", "test-host"},
     };

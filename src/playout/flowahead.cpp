@@ -108,7 +108,7 @@ void FlowAhead::run()
         auto flow = compute_(pair);
         auto const ended = Clock::now();
         lock.lock();
-        if (flow.gpu || flow.cpu)
+        if (flow.gpu)
         {
             last_ = (last_ + 1) % recent_.size();
             recent_[last_] = std::chrono::duration<double>(ended - began).count();

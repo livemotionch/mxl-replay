@@ -292,7 +292,7 @@ std::vector<std::string> configKeys()
     return {"HOST_ID", "REPLAY_FORMAT", "REPLAY_INPUTS", "REPLAY_CHANNELS", "REPLAY_OPERATORS", "REPLAY_STORAGE_DIR", "REPLAY_STORAGE_STRIPES", "REPLAY_BUFFER_HOURS", "REPLAY_JPEG_QUALITY", "REPLAY_CODEC", "REPLAY_VMX_PROFILE",
         "REPLAY_VMX_QUALITY", "REPLAY_VMX_THREADS", "REPLAY_UPLOAD_MAX_MB",
         "REPLAY_PROTECT_MAX_PCT", "REPLAY_FLOW_MODULE", "REPLAY_INTERP_PRESET", "REPLAY_INTERP_METHOD", "REPLAY_RIFE_MODEL", "REPLAY_RIFE_PROVIDER", "REPLAY_GPU", "REPLAY_GPU_FLOWS", "REPLAY_RENDER_ENGINES", "REPLAY_JOBS_ON_AIR", "REPLAY_RENDER_MAX_FPS", "REPLAY_WORKERS", "REPLAY_WORKERS_FILE", "REPLAY_WORKER_TOKEN", "REPLAY_WORKER_TOKEN_FILE", "REPLAY_WORKER_TOKENS", "REPLAY_WORKER_TOKENS_FILE", "REPLAY_LOCAL_JOBS", "REPLAY_WORKER_MAX_MBPS", "REPLAY_PREVIEW_ENCODER", "REPLAY_SLOWMO_AUDIO", "REPLAY_AUDIO_CHANNELS", "REPLAY_RAMP_FRAMES", "REPLAY_HFR_SNAP",
-        "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_TIMEZONE", "REPLAY_OUTPUT_SLACK_GRAINS", "REPLAY_PLAYOUT_DISK_HOLD_MS", "REPLAY_ALLOW_CPU_INTERP", "REPLAY_STORAGE_MIN_MBPS", "REPLAY_WRITE_QUEUE_MB", "REPLAY_STORAGE_MIN_FREE_MB",
+        "REPLAY_SEGMENT_SECONDS", "REPLAY_LIVE_DELAY_FRAMES", "REPLAY_TIMEZONE", "REPLAY_OUTPUT_SLACK_GRAINS", "REPLAY_PLAYOUT_DISK_HOLD_MS", "REPLAY_STORAGE_MIN_MBPS", "REPLAY_WRITE_QUEUE_MB", "REPLAY_STORAGE_MIN_FREE_MB",
         "REPLAY_INPUT_STALL_S", "REPLAY_ODIRECT", "REPLAY_SYNTHETIC", "REPLAY_SYNTHETIC_FILE", "REPLAY_STATE_DIR", "MXL_DOMAIN_SCAN_PATH", "MXL_OUTPUT_DOMAIN_DIR",
         "MXL_OUTPUT_DOMAIN_ID",
         "MXL_HISTORY_DURATION", "MXL_CLEANUP_ON_EXIT", "SHUTDOWN_TIMEOUT_S", "NMOS_ENABLE", "NMOS_REGISTRY_ADDRESS", "NMOS_REGISTRY_PORT",
@@ -305,9 +305,10 @@ std::vector<std::string> configKeys()
 bool retiredConfigKey(std::string const& key)
 {
     // Settings of what was removed (the web UIs and their shotbox click, 1.8.7-lm.16; the operator mosaics' tile ring,
-    // 1.8.7-lm.22; the TSL tally receiver, 1.8.7-lm.27): ignored where they are still set.
+    // 1.8.7-lm.22; the TSL tally receiver, 1.8.7-lm.27; interpolation on the CPU, 1.8.7-lm.40): ignored where they are
+    // still set.
     static char const* const retired[] = {"WIDGET_FRAME_ANCESTORS", "REPLAY_PLAY_ON_FIRST_CLICK", "PREVIEW_OPERATOR_MOSAIC_RING_MB", "TSL_ENABLE",
-        "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP"};
+        "TSL_UDP_PORT", "TSL_TCP_PORT", "TSL_SCREEN", "TSL_MAP", "REPLAY_ALLOW_CPU_INTERP"};
     return std::any_of(std::begin(retired), std::end(retired), [&](char const* r) { return key == r; });
 }
 
@@ -842,15 +843,10 @@ LoadedConfig loadConfig(std::map<std::string, std::string> const& env, std::map<
     cfg.outputSlackGrains = parseInt("REPLAY_OUTPUT_SLACK_GRAINS", take(values, "REPLAY_OUTPUT_SLACK_GRAINS", "2"), 1, 25);
     cfg.playoutDiskHoldMs = parseInt("REPLAY_PLAYOUT_DISK_HOLD_MS", take(values, "REPLAY_PLAYOUT_DISK_HOLD_MS", "2000"), 0, 60000);
     cfg.inputStallS = parseDouble("REPLAY_INPUT_STALL_S", take(values, "REPLAY_INPUT_STALL_S", "2"), 0.1, 3600);
-    bool flag = false;
-    if (!parseBool(take(values, "REPLAY_ALLOW_CPU_INTERP", "false"), &flag))
-    {
-        throw ConfigError("REPLAY_ALLOW_CPU_INTERP must be a boolean");
-    }
-    cfg.allowCpuInterp = flag;
     cfg.storageMinMbps = parseDouble("REPLAY_STORAGE_MIN_MBPS", take(values, "REPLAY_STORAGE_MIN_MBPS", "100"), 0, 100000);
     cfg.writeQueueMb = parseInt("REPLAY_WRITE_QUEUE_MB", take(values, "REPLAY_WRITE_QUEUE_MB", "128"), 0, 65536);
     cfg.storageMinFreeMb = parseInt("REPLAY_STORAGE_MIN_FREE_MB", take(values, "REPLAY_STORAGE_MIN_FREE_MB", "0"), 0, 1048576);
+    bool flag = false;
     if (!parseBool(take(values, "REPLAY_ODIRECT", "false"), &flag))
     {
         throw ConfigError("REPLAY_ODIRECT must be a boolean");

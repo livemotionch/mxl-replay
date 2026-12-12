@@ -164,7 +164,6 @@ struct Config
     int playoutDiskHoldMs = 2000;
     // A connected camera input that records nothing for this long logs recording_stopped.
     double inputStallS = 2;
-    bool allowCpuInterp = false;
     double storageMinMbps = 100;
     // Per camera: frames queued in memory for the ring's writer thread (MiB); 0 writes on the recorder's thread.
     int writeQueueMb = 128;

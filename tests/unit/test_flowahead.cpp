@@ -1,9 +1,10 @@
-// Flows computed ahead (SPECIFICATION.md §5.3): the pairs the next grains need, the worker, and the playout
-// that blends a grain whose flow is not ready and counts it.
+// Flows computed ahead (SPECIFICATION.md §5.3): the pairs the next grains need and the worker. They are computed
+// on the GPU only; without one, `interpolate` blends and asks for no flow (IMPLEMENTATION_PLAN.md deviation 96).
 #include <doctest/doctest.h>
 
 #include "app/engine.hpp"
 #include "config/config.hpp"
+#include "media/v210.hpp"
 #include "playout/flowahead.hpp"
 #include "playout/scheduler.hpp"
 
@@ -22,6 +23,13 @@ using namespace replay;
 namespace
 {
 constexpr std::int64_t kPeriod = 20000000;
+
+// A stand-in for a flow computed on the device (the type is opaque here): not null, owns nothing.
+std::shared_ptr<GpuFlow const> computedFlow()
+{
+    static int const marker = 0;
+    return std::shared_ptr<GpuFlow const>(std::shared_ptr<void>(), reinterpret_cast<GpuFlow const*>(&marker));
+}
 
 // A 50p scheduler `frames` source frames in, at `speed` without a ramp.
 Scheduler schedulerAt(double frames, double speed, bool playing = true)
@@ -115,12 +123,12 @@ TEST_CASE("the flow worker computes the plan in order, follows a new plan and sk
             computed.push_back(p.key);
             changed.notify_all();
             AheadFlow flow;
-            flow.cpu = std::make_shared<FlowPair const>();
+            flow.gpu = computedFlow();
             return flow;
         });
         ahead.plan({pair("a1", later(1000)), pair("a2", later(2000))});
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        CHECK_FALSE(ahead.find("a1").cpu); // not ready: never waited for
+        CHECK_FALSE(ahead.find("a1").gpu); // not ready: never waited for
         // The angle switched: a2 is not wanted any more.
         ahead.plan({pair("b1", later(1000))});
         {
@@ -129,9 +137,9 @@ TEST_CASE("the flow worker computes the plan in order, follows a new plan and sk
         }
         changed.notify_all();
         REQUIRE(waitFor(2));
-        CHECK(ahead.find("a1").cpu);
-        CHECK(ahead.find("b1").cpu);
-        CHECK_FALSE(ahead.find("a2").cpu);
+        CHECK(ahead.find("a1").gpu);
+        CHECK(ahead.find("b1").gpu);
+        CHECK_FALSE(ahead.find("a2").gpu);
         // One slow flow (a1 too) does not make the worker skip a pair due soon.
         ahead.plan({pair("slow1", later(1000))});
         REQUIRE(waitFor(3));
@@ -153,50 +161,48 @@ TEST_CASE("the flow worker computes the plan in order, follows a new plan and sk
     }
 }
 
-TEST_CASE("a grain whose flow is not ready is blended and counted; with the flow it interpolates, also after an angle switch")
+TEST_CASE("without the GPU, interpolate blends: no flow is asked for or counted, and REPLAY_ALLOW_CPU_INTERP is ignored")
 {
     auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-flowahead";
     std::filesystem::remove_all(dir);
+    // The setting that ran the interpolation on the CPU (until 1.8.7-lm.39) is accepted and does nothing.
+    CHECK(retiredConfigKey("REPLAY_ALLOW_CPU_INTERP"));
     std::map<std::string, std::string> env{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "2"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_BUFFER_HOURS", "0.01"},
         {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()}, {"REPLAY_STORAGE_MIN_MBPS", "0"},
         {"REPLAY_ALLOW_CPU_INTERP", "true"}, {"REPLAY_RAMP_FRAMES", "0"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}};
     {
         Engine engine(loadConfig(env, {}).config);
+        if (engine.gpuInterpolate())
+        {
+            MESSAGE("a GPU interpolates here: skipped");
+            return;
+        }
         engine.openBuffer();
-        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"1\"}") == "0");
-        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"2\"}") == "0");
         for (int i = 0; i < 16; ++i)
         {
-            for (int camera = 1; camera <= 2; ++camera)
-            {
-                Frame10 frame;
-                frame.allocate(64, 32);
-                frame.fill(static_cast<std::uint16_t>(100 + i * 40 + camera), 400, 600);
-                engine.ingestVideo(camera, 1, static_cast<std::uint64_t>(i) * kPeriod, std::move(frame));
-            }
+            Frame10 frame;
+            frame.allocate(64, 32);
+            frame.fill(static_cast<std::uint16_t>(100 + i * 40), 400, 600);
+            engine.ingestVideo(1, 1, static_cast<std::uint64_t>(i) * kPeriod, std::move(frame));
         }
-        // The worker has time for every pair it is given: no pair is late.
-        auto const settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };
+        engine.setMotion(1, MotionMode::Interpolate);
         engine.setPosition(1, 2 * kPeriod);
         engine.setSpeed(1, 0.5);
         engine.play(1);
-        (void)engine.render(1, 0); // 2.5: no flow was asked for before this grain
-        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"1\"}") == "1");
-        settle();
-        (void)engine.render(1, kPeriod); // 3.0, a real frame
-        (void)engine.render(1, 2 * kPeriod); // 3.5: computed ahead
-        CHECK(metric(engine, "flow_cache_hits_total{channel=\"1\"}") == "1");
-        settle();
-        engine.setSpeed(1, 0.25);
-        engine.setAngle(1, 2);
-        // 3.75 on camera 2: not asked for before this grain either. The plan is camera 2's now.
-        (void)engine.render(1, 3 * kPeriod);
-        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"1\"}") == "2");
-        settle();
-        (void)engine.render(1, 4 * kPeriod); // 4.0
-        CHECK(engine.render(1, 5 * kPeriod).camera == 2); // 4.25 on camera 2: computed ahead
-        CHECK(metric(engine, "flow_cache_hits_total{channel=\"1\"}") == "2");
-        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"1\"}") == "2");
+        auto lumaOf = [](RenderedFrame const& grain) {
+            Frame10 frame;
+            frame.allocate(64, 32);
+            unpackV210(grain.v210.data(), static_cast<int>(v210RowBytes(64)), frame);
+            return static_cast<int>(frame.y[static_cast<std::size_t>(16 * 64 + 32)]);
+        };
+        // 2.5: halfway between frame 2 (180) and frame 3 (220), blended.
+        CHECK(std::abs(lumaOf(engine.render(1, 0)) - 200) <= 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(lumaOf(engine.render(1, kPeriod)) == 220); // 3.0, a real frame
+        CHECK(std::abs(lumaOf(engine.render(1, 2 * kPeriod)) - 240) <= 1); // 3.5
+        CHECK(metric(engine, "interpolation_fallbacks_total{channel=\"1\"}") == "0");
+        auto const hits = metric(engine, "flow_cache_hits_total{channel=\"1\"}");
+        CHECK((hits.empty() || hits == "0")); // never counted
     }
     std::filesystem::remove_all(dir);
 }

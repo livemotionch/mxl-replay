@@ -907,53 +907,6 @@ TEST_CASE("the start's floor is the old JPEG estimate, VMX's estimate for VMX")
     CHECK(pictureBytesPerHourFloor(1920, 1080, 50, 1, vmx) == doctest::Approx(pictureBytesPerHourEstimate(1920, 1080, 50, 1, vmx)));
 }
 
-TEST_CASE("optical flow recovers a translation and the midpoint matches")
-{
-    constexpr int W = 64;
-    constexpr int H = 32;
-    auto make = [](float cx) {
-        Yuv422 frame;
-        frame.width = W;
-        frame.height = H;
-        frame.y.assign(W * H, 0.1f);
-        frame.cb.assign((W / 2) * H, 0.5f);
-        frame.cr.assign((W / 2) * H, 0.5f);
-        for (int y = 0; y < H; ++y)
-        {
-            for (int x = 0; x < W; ++x)
-            {
-                float const dx = static_cast<float>(x) - cx;
-                float const dy = static_cast<float>(y) - 16.f;
-                frame.y[static_cast<std::size_t>(y * W + x)] = 0.1f + 0.8f * std::exp(-(dx * dx + dy * dy) / (2.f * 6.f * 6.f));
-            }
-        }
-        return frame;
-    };
-    auto const a = make(20.f);
-    auto const mid = make(24.f);
-    auto const b = make(28.f);
-    OperatingPoint op = operatingPoint(InterpPreset::Fast);
-    op.finestLevel = 0;
-    op.coarsestLevel = 3;
-    op.searchIterations = 12;
-    auto const pair = computeFlowPair(grayFromLuma(a), grayFromLuma(b), op);
-    double su = 0;
-    int n = 0;
-    for (int y = 10; y < 22; ++y)
-    {
-        for (int x = 16; x < 32; ++x)
-        {
-            su += pair.forward.u[static_cast<std::size_t>(y * W + x)];
-            ++n;
-        }
-    }
-    CHECK(su / n == doctest::Approx(8.0).epsilon(0.25));
-    auto const got = interpolateFrames(a, b, pair.forward, pair.backward, 0.5f, op);
-    CHECK(psnrLuma(got, mid) > 40.0);
-    CHECK(ssimLuma(got, mid) > 0.95);
-    CHECK(psnrLuma(interpolateFrames(a, b, pair.forward, pair.backward, 0.f, op), a) > 40.0);
-}
-
 TEST_CASE("engine: a scrub, a seek or a fast play stops at live, never ahead of it")
 {
     auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-live-edge";
@@ -1019,7 +972,6 @@ TEST_CASE("engine records two angles, plays at half speed and creates a clip")
         {"REPLAY_STORAGE_DIR", dir.string()},
         {"REPLAY_STATE_DIR", (dir / "state").string()},
         {"NMOS_HOST_ADDRESS", "10.1.2.3"},
-        {"REPLAY_ALLOW_CPU_INTERP", "true"},
         {"REPLAY_STORAGE_MIN_MBPS", "0"},
         {"REPLAY_PROTECT_MAX_PCT", "90"},
         {"HOST_ID", "test-host"},

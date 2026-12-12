@@ -16,14 +16,11 @@
 namespace replay
 {
 struct GpuFlow;
-struct FlowPair;
 
-// One computed flow: on the device, or on the host without a GPU (REPLAY_ALLOW_CPU_INTERP). Both null: it
-// could not be computed.
+// One computed flow, on the device (interpolation runs only on the GPU). Null: it could not be computed.
 struct AheadFlow
 {
     std::shared_ptr<GpuFlow const> gpu;
-    std::shared_ptr<FlowPair const> cpu;
 };
 
 // The optical flows of one channel, computed ahead on a worker thread (SPECIFICATION.md §5.3). The playout
