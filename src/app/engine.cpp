@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -328,21 +329,38 @@ Engine::Engine(Config config, std::map<std::string, std::string> settings, std::
             freeBytes += segmentBytes(root + "/cam" + std::to_string(camera.index));
         }
     }
+    // What the buffer takes with detailed pictures (the estimate) and the floor below which it is
+    // refused (the estimate before lm.36). In between it starts and warns: the pictures decide, and a
+    // full volume shortens the buffer instead of stopping the recording (REPLAY_STORAGE_MIN_FREE_MB).
     double required = 0;
+    double floor = 0;
+    double hours = 0;
     cameraBudgetBytes_ = 0;
     for (auto const& camera : config_.cameras)
     {
         int const fpsNum = camera.nativeFps > 0 ? camera.nativeFps : config_.format.rateNum;
         int const fpsDen = camera.nativeFps > 0 ? 1 : config_.format.rateDen;
-        required += pictureBytesPerHourEstimate(config_.format.width, config_.format.height, fpsNum, fpsDen, picturesOf(config_)) * camera.bufferHours;
-        required += 48000.0 * 2.0 * 4.0 * 3600.0 * camera.bufferHours;
+        double const audio = 48000.0 * 2.0 * 4.0 * 3600.0 * camera.bufferHours;
+        required += pictureBytesPerHourEstimate(config_.format.width, config_.format.height, fpsNum, fpsDen, picturesOf(config_)) * camera.bufferHours + audio;
+        floor += pictureBytesPerHourFloor(config_.format.width, config_.format.height, fpsNum, fpsDen, picturesOf(config_)) * camera.bufferHours + audio;
+        hours = std::max(hours, camera.bufferHours);
     }
-    cameraBudgetBytes_ = static_cast<std::uint64_t>(required);
+    auto const where = config_.storageDir + (config_.storageStripes.empty() ? "" : " and its stripes");
+    if (static_cast<double>(freeBytes) < floor)
+    {
+        throw StartupError(78, "buffer does not fit on " + where + ": need " + std::to_string(static_cast<std::uint64_t>(floor)) + " bytes at the least (" +
+                                    std::to_string(static_cast<std::uint64_t>(required)) + " with detailed pictures), have " + std::to_string(freeBytes));
+    }
     if (static_cast<double>(freeBytes) < required)
     {
-        throw StartupError(78, "buffer does not fit on " + config_.storageDir + (config_.storageStripes.empty() ? "" : " and its stripes") + ": need " +
-                                    std::to_string(static_cast<std::uint64_t>(required)) + " bytes, have " + std::to_string(freeBytes));
+        char fits[32];
+        std::snprintf(fits, sizeof fits, "%.2f", hours * static_cast<double>(freeBytes) / required);
+        logWarn("storage_estimate_short", {{"directory", where}, {"need_bytes", std::to_string(static_cast<std::uint64_t>(required))},
+                                              {"have_bytes", std::to_string(freeBytes)}, {"buffer_hours", std::to_string(hours)}, {"fits_hours", fits},
+                                              {"reason", "with detailed pictures the storage fills before the buffer is full; the cameras then shorten the buffer"}});
     }
+    // What the buffers take at most: the estimate, or what the storage has.
+    cameraBudgetBytes_ = static_cast<std::uint64_t>(std::min(required, static_cast<double>(freeBytes)));
     storageBps_ = 0;
     for (auto const& root : volumeRoots)
     {
@@ -711,14 +729,39 @@ std::vector<std::string> Engine::cameraDirs(int index) const
 
 std::uint64_t Engine::cameraGrowthOnPrimary() const
 {
-    // The segments rotate over the roots, so REPLAY_STORAGE_DIR holds about its share of the budget.
-    std::uint64_t cameraBytes = 0;
-    for (auto const& camera : config_.cameras)
+    // What the camera buffers still grow into: a camera that has recorded a minute or more grows at the rate
+    // it wrote (its bytes over the buffer's length, to its buffer hours; none once its buffer is full), the
+    // others into their share of the budget (the estimate). The segments rotate over the roots, so
+    // REPLAY_STORAGE_DIR takes about its share of the growth.
+    auto const roots = storageRoots().size();
+    double growth = 0;
+    std::uint64_t unmeasuredBytes = 0;
+    std::size_t unmeasured = 0;
+    for (std::size_t i = 0; i < config_.cameras.size(); ++i)
     {
-        cameraBytes += segmentBytes(config_.storageDir + "/cam" + std::to_string(camera.index));
+        auto const& camera = config_.cameras[i];
+        std::uint64_t bytes = 0;
+        for (auto const& dir : cameraDirs(camera.index))
+        {
+            bytes += segmentBytes(dir);
+        }
+        double const covered = i < cameras_.size() ? cameras_[i].ring.bufferSeconds() : 0.0;
+        if (covered >= 60.0)
+        {
+            growth += static_cast<double>(bytes) * std::max(0.0, camera.bufferHours * 3600.0 / covered - 1.0);
+        }
+        else
+        {
+            unmeasuredBytes += bytes;
+            ++unmeasured;
+        }
     }
-    auto const share = cameraBudgetBytes_ / storageRoots().size();
-    return share > cameraBytes ? share - cameraBytes : 0;
+    if (unmeasured > 0 && !config_.cameras.empty())
+    {
+        auto const share = static_cast<double>(cameraBudgetBytes_) * static_cast<double>(unmeasured) / static_cast<double>(config_.cameras.size());
+        growth += std::max(0.0, share - static_cast<double>(unmeasuredBytes));
+    }
+    return static_cast<std::uint64_t>(growth / static_cast<double>(roots));
 }
 
 double Engine::hfrFactor(int camera) const

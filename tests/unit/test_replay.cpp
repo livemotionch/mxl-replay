@@ -860,11 +860,51 @@ TEST_CASE("a catalog from before playlist loops gets the column")
     std::filesystem::remove(path);
 }
 
-TEST_CASE("storage estimate is about 70 GB per hour at 1080p50 q92")
+TEST_CASE("storage estimate covers detailed pictures: about 101 GB per hour at 1080p50 q92")
 {
-    auto const bytes = bytesPerHourEstimate(1920, 1080, 50, 1, 92);
-    CHECK(bytes > 60e9);
-    CHECK(bytes < 80e9);
+    // The busiest excerpt of a real 1080p50 programme took 544 KB a frame at q92 with the replay's
+    // encoder; Infomaniak's Xiph clips over H.264 wrote 514 KB (docs/benchmarks, 2026-12-12).
+    CHECK(bytesPerFrameEstimate(1920, 1080, 92) == doctest::Approx(1920.0 * 1080.0 * 0.27));
+    CHECK(bytesPerFrameEstimate(1920, 1080, 92) > 544e3);
+    CHECK(bytesPerHourEstimate(1920, 1080, 50, 1, 92) == doctest::Approx(100.8e9).epsilon(0.01));
+    CHECK(bytesPerFrameEstimate(1920, 1080, 0) == bytesPerFrameEstimate(1920, 1080, 92));
+    CHECK(bytesPerHourEstimate(3840, 2160, 50, 1, 92) == doctest::Approx(4 * bytesPerHourEstimate(1920, 1080, 50, 1, 92)));
+    // The floor is the estimate before lm.36: 70 GB/h, linear in the quality.
+    CHECK(bytesPerFrameFloor(1920, 1080, 92) * 50 * 3600 == doctest::Approx(70e9).epsilon(0.01));
+    CHECK(bytesPerFrameFloor(1920, 1080, 46) == doctest::Approx(bytesPerFrameFloor(1920, 1080, 92) / 2));
+    for (int q = 1; q <= 100; ++q)
+    {
+        CHECK(bytesPerFrameFloor(1920, 1080, q) < bytesPerFrameEstimate(1920, 1080, q) * 1.6);
+    }
+}
+
+TEST_CASE("JPEG size against quality is the measured curve, not linear")
+{
+    CHECK(jpegQualityFactor(92) == 1.0);
+    CHECK(jpegQualityFactor(0) == 1.0);
+    CHECK(jpegQualityFactor(95) == doctest::Approx(1.34));
+    CHECK(jpegQualityFactor(98) == doctest::Approx(1.92));
+    CHECK(jpegQualityFactor(100) == doctest::Approx(2.84));
+    CHECK(jpegQualityFactor(150) == doctest::Approx(2.84));
+    CHECK(jpegQualityFactor(1) == doctest::Approx(0.16));
+    CHECK(jpegQualityFactor(91) == doctest::Approx(0.96));
+    for (int q = 2; q <= 100; ++q)
+    {
+        CHECK(jpegQualityFactor(q) > jpegQualityFactor(q - 1));
+    }
+}
+
+TEST_CASE("the start's floor is the old JPEG estimate, VMX's estimate for VMX")
+{
+    PictureSettings jpeg;
+    jpeg.codec = PictureCodec::Jpeg;
+    jpeg.jpegQuality = 92;
+    CHECK(pictureBytesPerHourFloor(1920, 1080, 50, 1, jpeg) == doctest::Approx(bytesPerFrameFloor(1920, 1080, 92) * 50 * 3600));
+    CHECK(pictureBytesPerHourEstimate(1920, 1080, 50, 1, jpeg) == doctest::Approx(bytesPerHourEstimate(1920, 1080, 50, 1, 92)));
+    CHECK(pictureBytesPerHourFloor(1920, 1080, 50, 0, jpeg) == 0);
+    PictureSettings vmx;
+    vmx.codec = PictureCodec::Vmx;
+    CHECK(pictureBytesPerHourFloor(1920, 1080, 50, 1, vmx) == doctest::Approx(pictureBytesPerHourEstimate(1920, 1080, 50, 1, vmx)));
 }
 
 TEST_CASE("optical flow recovers a translation and the midpoint matches")

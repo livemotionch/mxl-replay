@@ -109,4 +109,15 @@ double pictureBytesPerHourEstimate(int width, int height, int fpsNum, int fpsDen
     }
     return pictureBytesPerFrameEstimate(width, height, settings) * static_cast<double>(fpsNum) / static_cast<double>(fpsDen) * 3600.0;
 }
+
+double pictureBytesPerHourFloor(int width, int height, int fpsNum, int fpsDen, PictureSettings const& settings)
+{
+    if (fpsDen <= 0)
+    {
+        return 0;
+    }
+    double const frame = settings.codec == PictureCodec::Vmx ? vmxBytesPerFrameEstimate(width, height, settings.vmx)
+                                                              : bytesPerFrameFloor(width, height, settings.jpegQuality);
+    return frame * static_cast<double>(fpsNum) / static_cast<double>(fpsDen) * 3600.0;
+}
 } // namespace replay

@@ -103,7 +103,8 @@ int main(int argc, char** argv)
     int const cameras = std::stoi(arg(argc, argv, "--cameras", "16"));
     double const seconds = std::stod(arg(argc, argv, "--seconds", "600"));
     double const fps = std::stod(arg(argc, argv, "--fps", "50"));
-    // 70 GB per camera-hour at 50p (1080p50 JPEG q92, the replay's sizing figure) is about 389 kB a frame.
+    // 70 GB per camera-hour at 50p (1080p50 JPEG q92, the replay's sizing figure before lm.36; now 101 GB for
+    // detailed pictures) is about 389 kB a frame.
     std::size_t const frameBytes = static_cast<std::size_t>(std::stod(arg(argc, argv, "--frame-kb", "389")) * 1000.0);
     std::uint64_t const queueBytes = static_cast<std::uint64_t>(std::stoll(arg(argc, argv, "--queue-mb", "128"))) << 20;
     double const bufferSeconds = std::stod(arg(argc, argv, "--buffer-s", "300"));

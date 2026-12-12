@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <csetjmp>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace replay
@@ -188,7 +190,35 @@ bool jpegSupports12Bit()
     return false;
 }
 
+double jpegQualityFactor(int quality)
+{
+    // Size against quality 92, the largest ratio of the 12 excerpts (mxl-replay-codec-bench with a
+    // quality list, docs/benchmarks 2026-12-12); straight lines between.
+    static constexpr std::pair<int, double> kFactor[] = {{1, 0.16}, {10, 0.23}, {30, 0.38}, {50, 0.46}, {70, 0.57}, {80, 0.66},
+        {85, 0.76}, {90, 0.92}, {92, 1.0}, {95, 1.34}, {98, 1.92}, {100, 2.84}};
+    if (quality <= 0)
+    {
+        return 1.0;
+    }
+    quality = std::min(quality, 100);
+    for (std::size_t i = 1; i < std::size(kFactor); ++i)
+    {
+        auto const [q1, f1] = kFactor[i];
+        if (quality <= q1)
+        {
+            auto const [q0, f0] = kFactor[i - 1];
+            return f0 + (f1 - f0) * static_cast<double>(quality - q0) / static_cast<double>(q1 - q0);
+        }
+    }
+    return kFactor[std::size(kFactor) - 1].second;
+}
+
 double bytesPerFrameEstimate(int width, int height, int quality)
+{
+    return static_cast<double>(width) * static_cast<double>(height) * 0.27 * jpegQualityFactor(quality);
+}
+
+double bytesPerFrameFloor(int width, int height, int quality)
 {
     double const q = quality <= 0 ? 1.0 : static_cast<double>(quality) / 92.0;
     return static_cast<double>(width) * static_cast<double>(height) * 0.1875 * q;

@@ -30,8 +30,18 @@ std::vector<std::uint8_t> encodeJpegV210(std::uint8_t const* v210, int width, in
 // 0 = v210RowBytes). False when the JPEG is not width × height 4:2:2.
 bool decodeJpegToV210(std::uint8_t const* data, std::size_t size, int width, int height, int rowBytes, std::uint8_t* v210);
 
-// Bytes per hour used to refuse a buffer that does not fit.
-// 1920x1080 at quality 92 is 0.1875 bytes/pixel ≈ 70 GB/h at 50 fps.
+// What a JPEG frame of detailed pictures (crowds, trees, grass) takes: the camera buffers' size.
+// JPEG has no rate control, its size follows the picture's detail; this is the busiest of 12
+// excerpts of a real 1080p50 programme coded the way the replay records (libjpeg-turbo 4:2:2 from
+// v210; docs/benchmarks, 2026-12-12), with a little room: 0.27 bytes a pixel at quality 92, about
+// 560 KB and 101 GB per hour at 1080p50; other qualities by jpegQualityFactor. Average pictures
+// take about three quarters of it, plain ones (graphics, a dark set) much less.
 [[nodiscard]] double bytesPerFrameEstimate(int width, int height, int quality);
 [[nodiscard]] double bytesPerHourEstimate(int width, int height, int fpsNum, int fpsDen, int quality);
+// A JPEG frame's size against quality 92's (1 for quality <= 0, the default 92): measured, not
+// linear (95 about 1.34, 98 about 1.92, 100 about 2.84; 50 about 0.46).
+[[nodiscard]] double jpegQualityFactor(int quality);
+// The estimate before 1.8.7-lm.36 (0.1875 bytes a pixel × quality / 92, 70 GB/h at 1080p50 q92):
+// below it the start refuses the buffer; between it and bytesPerFrameEstimate it warns.
+[[nodiscard]] double bytesPerFrameFloor(int width, int height, int quality);
 } // namespace replay

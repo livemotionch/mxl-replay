@@ -25,7 +25,40 @@ The original Futatabi OpenGL build is not part of the default image. Build it fr
 
 At start the process writes 1 MiB sequentially and exposes `mxl_replay_write_bytes_per_second`. The full-load check is all configured cameras recording while two channels play. Warn when the result is below `REPLAY_STORAGE_MIN_MBPS` (default 100).
 
-Sizing used by the free-space check: `width * height * (quality / 92) * 0.1875` bytes per frame. At 1920×1080, quality 92, 50 fps that is about 70 GB/h per camera. HFR multiplies by the frame-rate factor. Audio adds 48 kHz stereo float32.
+Sizing used by the free-space check (1.8.7-lm.36): `width * height * 0.27 * factor(quality)` bytes per frame, `factor` the measured curve below (1 at quality 92). At 1920×1080, quality 92, 50 fps that is about 101 GB/h per camera, for detailed pictures. HFR multiplies by the frame-rate factor. Audio adds 48 kHz stereo float32. The start refuses a buffer only below the estimate before lm.36 (`width * height * (quality / 92) * 0.1875`, 70 GB/h) and warns between the two (lab run 2026-12-12).
+
+## Lab run 2026-12-12: JPEG size on real footage
+
+Why the storage estimate went from 70 to 101 GB per camera and hour at 1080p50 q92. On Infomaniak (2026-12-11, lm.26–29) 8 SRT cameras of Xiph clips (crowd_run, park_joy, ducks_take_off, old_town_cross over H.264 20 Mbit/s) wrote about 205 MB/s, 92.5 GB per camera and hour (514 KB a frame), and filled a 5 h buffer sized at 70 GB in 3.8 h (deviation 92). The old formula, 0.1875 bytes a pixel (389 KB at 1080), was a guess for average pictures.
+
+The footage: a real programme, the Grand Prix von Bern 2026 broadcast (`REC2_2605091410_0009.mp4` on lm-ob1-td, 1080p50 H.264 46 Mbit/s, 1 h 51 min), 25 frames from each of 12 points across it, converted to v210. `mxl-replay-codec-bench` with a quality list (`… p1.v210 1920 1080 p1 50,70,80,85,90,92,95,98,100`) codes them the way the replay records (libjpeg-turbo, 4:2:2 from v210). At quality 92:
+
+| Excerpt | Picture | KB/frame | GB/h at 50p |
+| --- | --- | --- | --- |
+| 1 | two boxes of race pictures on a graphic | 341 | 61 |
+| 2 | finish line, crowd, banners | 544 | 98 |
+| 3 | full-screen graphic with a clock | 296 | 53 |
+| 4 | finish line, one runner | 376 | 68 |
+| 5 | start line, runners close up | 444 | 80 |
+| 6 | a runner in a street, buildings | 388 | 70 |
+| 7 | runners on a tree-lined path | 512 | 92 |
+| 8 | a street, a wall, trees | 483 | 87 |
+| 9 | a runner in a street, trees, buildings | 544 | 98 |
+| 10 | a runner past a crowd | 450 | 81 |
+| 11 | finish chute, crowd | 361 | 65 |
+| 12 | podium, crowd | 425 | 77 |
+| average | | 430 | 78 |
+
+The busiest excerpts take 544 KB a frame, like Infomaniak's 514 KB; the average is 430 KB, more than the old 389 KB. The estimate is 0.27 bytes a pixel (560 KB): the busiest excerpt with a little room. Camera pictures straight from SDI (not through H.264) can be sharper still: the Xiph clips raw took 695–887 KB at q92 (lab run 2026-11-24), so very sharp, noisy pictures can need more, which a full volume now absorbs by shortening the buffer.
+
+The size against quality, as the factor against quality 92 (the largest of the 12 excerpts' ratios; the average is within 0.06 below 95, and 1.32, 1.86, 2.61 at 95, 98, 100):
+
+| Quality | 1 | 10 | 30 | 50 | 70 | 80 | 85 | 90 | 92 | 95 | 98 | 100 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Factor | 0.16 | 0.23 | 0.38 | 0.46 | 0.57 | 0.66 | 0.76 | 0.92 | 1 | 1.34 | 1.92 | 2.84 |
+| Largest KB/frame | 52 | 97 | 173 | 224 | 289 | 351 | 406 | 499 | 544 | 710 | 1001 | 1398 |
+
+The old formula was linear in the quality (×1.09 at 100 instead of ×2.84). End to end, the replay itself (`REPLAY_SYNTHETIC_FILE` with the 300 frames, 4 cameras each from another place, 90 s, CPU JPEG, this build) recorded 17 976 frames, none dropped, at 438 KB a frame with its audio: 79 GB per camera and hour, under the estimate's 102 GB with audio. With `REPLAY_BUFFER_HOURS=0.19` on 62.7 GB free it started and logged `storage_estimate_short` (need 77.6 GB, fits 0.15 h); with 0.25 h it refused (exit 78, need 71.4 GB at the least).
 
 ## Lab run 2026-10-03: NVIDIA A16
 

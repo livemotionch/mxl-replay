@@ -50,7 +50,11 @@ enum class BlendPick
 [[nodiscard]] std::vector<std::uint8_t> blendPictures422(
     std::uint8_t const* a, std::size_t sizeA, std::uint8_t const* b, std::size_t sizeB, double phase, PictureSettings const& settings);
 
-// For the storage budget.
+// For the storage budget: what detailed pictures take (JPEG: bytesPerFrameEstimate; VMX: the
+// profile's largest frame).
 [[nodiscard]] double pictureBytesPerFrameEstimate(int width, int height, PictureSettings const& settings);
 [[nodiscard]] double pictureBytesPerHourEstimate(int width, int height, int fpsNum, int fpsDen, PictureSettings const& settings);
+// Below this the start refuses the buffer (JPEG: bytesPerFrameFloor, the estimate before 1.8.7-lm.36;
+// VMX: the estimate).
+[[nodiscard]] double pictureBytesPerHourFloor(int width, int height, int fpsNum, int fpsDen, PictureSettings const& settings);
 } // namespace replay

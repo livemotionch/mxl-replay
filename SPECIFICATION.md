@@ -163,10 +163,13 @@ of sequences beyond playlists, compressed outputs, HDR.
   independently), quality configurable (default 92), via nvJPEG or CPU fallback.
   Audio stored as float32 PCM per camera.
 - **Buffer duration** per camera configurable (default 2 h). On start the recorder
-  checks free space and refuses buffer durations that do not fit, with a clear
-  message. Sizing formula and measured bitrates per format documented in the README
-  (expected order of magnitude: 1080p50 at quality 92 ≈ 150 Mbit/s ≈ 70 GB/h per
-  camera; HFR scales with frame rate).
+  checks free space against an estimate for detailed pictures (1.8.7-lm.36: 0.27 bytes
+  a pixel at quality 92, about 101 GB/h per camera at 1080p50, other qualities by a
+  measured curve; HFR scales with frame rate; formula in the README). It refuses
+  buffer durations that do not fit even at the estimate before lm.36 (0.1875 bytes a
+  pixel × quality / 92, 70 GB/h), with a clear message; between the two it starts
+  and logs `storage_estimate_short` (need, have, the hours that fit), since a full
+  volume shortens the buffer (below).
 - **A full volume shortens the buffer, it does not stop the recording** (1.8.7-lm.33).
   The start check uses an estimate; cameras can write more (on Infomaniak 8 cameras
   1080p50 wrote about 740 GB/h and filled a 3 TB volume in 3.8 h of a 5 h buffer).

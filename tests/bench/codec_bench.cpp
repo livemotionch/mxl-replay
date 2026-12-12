@@ -1,7 +1,9 @@
 // The stored picture codecs on real pictures: encode and decode time on one thread, size, PSNR.
 //
-//   mxl-replay-codec-bench <pictures.v210> <width> <height> [label]
+//   mxl-replay-codec-bench <pictures.v210> <width> <height> [label] [jpeg qualities]
 //
+// [jpeg qualities] is a comma-separated list (default 92,80); with it, only JPEG is measured
+// (the size against quality behind bytesPerFrameEstimate, docs/benchmarks).
 // The file holds raw v210 pictures of width × height (ffmpeg -c:v v210 -f rawvideo). Each codec
 // encodes every picture from v210 and decodes it back to v210 the way the replay records and plays
 // (encodePictureV210, decodePictureToV210), then decodes a UI preview. PSNR is computed on the 10-bit
@@ -71,7 +73,7 @@ int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::fprintf(stderr, "usage: %s <pictures.v210> <width> <height> [label]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <pictures.v210> <width> <height> [label] [jpeg qualities]\n", argv[0]);
         return 2;
     }
     int const width = std::atoi(argv[2]);
@@ -87,15 +89,36 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    std::vector<int> qualities{92, 80};
+    bool const jpegOnly = argc > 5;
+    if (jpegOnly)
+    {
+        qualities.clear();
+        for (std::string list = argv[5]; !list.empty();)
+        {
+            auto const comma = list.find(',');
+            int const q = std::atoi(list.substr(0, comma).c_str());
+            if (q < 1 || q > 100)
+            {
+                std::fprintf(stderr, "JPEG qualities are 1-100: %s\n", argv[5]);
+                return 2;
+            }
+            qualities.push_back(q);
+            list = comma == std::string::npos ? "" : list.substr(comma + 1);
+        }
+    }
     std::vector<Case> cases;
-    for (int q : {92, 80})
+    for (int q : qualities)
     {
         PictureSettings s;
         s.codec = PictureCodec::Jpeg;
         s.jpegQuality = q;
         cases.push_back({"JPEG q" + std::to_string(q) + " (libjpeg-turbo, 8-bit)", s});
     }
-    if (vmxAvailable())
+    if (jpegOnly)
+    {
+    }
+    else if (vmxAvailable())
     {
         for (auto const* profile : {"hq", "sq", "omt_hq", "omt_sq"})
         {

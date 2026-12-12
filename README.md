@@ -26,13 +26,16 @@ The published image also contains the [MediaMTX](https://github.com/bluenviron/m
 
 ## Storage
 
-Video is JPEG 4:2:2, 8-bit, default quality 92, encoded with nvJPEG when a GPU is visible and with libjpeg-turbo otherwise. One hour of 1080p50 at that quality is about **70 GB per camera**:
+Video is JPEG 4:2:2, 8-bit, default quality 92, encoded with nvJPEG when a GPU is visible and with libjpeg-turbo otherwise. JPEG has no rate control: a frame's size follows the picture's detail. The buffer is sized for detailed pictures (crowds, trees, grass): one hour of 1080p50 at quality 92 is about **101 GB per camera**, average pictures about three quarters of that, plain ones (graphics, a dark set) much less:
 
 ```
-bytes/frame = width * height * (quality / 92) * 0.1875
+bytes/frame = width * height * 0.27 * factor(quality)
+factor: 1 at 92, 1.34 at 95, 1.92 at 98, 2.84 at 100; 0.92 at 90, 0.66 at 80, 0.46 at 50 (straight lines between)
 ```
 
-High frame rate scales with the frame rate. Audio is float32 PCM, 48 kHz. The process refuses to start when `REPLAY_BUFFER_HOURS` does not fit on `REPLAY_STORAGE_DIR`, and it says how many bytes it needs. Its own segments from an earlier run count as available.
+These are the busiest of 12 excerpts of a real 1080p50 programme coded the way the replay records, with a little room (docs/benchmarks, 2026-12-12). Before 1.8.7-lm.36 the estimate was `width * height * (quality / 92) * 0.1875` (70 GB/h at 1080p50 q92), which detailed pictures exceed: on Infomaniak 8 cameras wrote 92.5 GB per camera and hour.
+
+High frame rate scales with the frame rate. Audio is float32 PCM, 48 kHz. The process refuses to start when `REPLAY_BUFFER_HOURS` does not fit on `REPLAY_STORAGE_DIR` even at the old estimate (0.1875 bytes a pixel × quality / 92), and it says how many bytes it needs. When it fits at that but not at the estimate above, it starts and warns (`storage_estimate_short`, with the hours that fit): with detailed pictures the storage fills before the buffer is full, and the cameras then shorten the buffer (`REPLAY_STORAGE_MIN_FREE_MB`). Its own segments from an earlier run count as available.
 
 The buffer lives on `REPLAY_STORAGE_DIR`: one series of segment files (`cam<N>/seg-<TAI>.bin`, `REPLAY_SEGMENT_SECONDS` each) per camera. Memory holds only an index of about 32 bytes per frame (4 cameras × 1.5 h at 50p: about 35 MB) and a few open files. Segments whose newest frame is older than the camera's buffer duration behind its newest frame are deleted, so disk use stays at the configured duration. After a restart the existing segments are indexed again: the buffer and the clips survive. Each finished segment has an index file next to it (`seg-<TAI>.idx`, 24 bytes per frame), so a restart reads one small file per segment instead of every record header. Segments without a matching index file (from a crash, or recorded by an older version) are read record by record, and their index files are written for the next start. The cameras are indexed in parallel. HTTP starts first, so `/livez` answers while the index is built; `/readyz` and the API answer 503 until it is done. The buffers of cameras that are no longer configured are deleted at startup, unless a clip uses that camera.
 
