@@ -790,6 +790,8 @@ void MxlBridge::readInput(int camera, int phase)
         std::uint64_t gpuCreatedNs = 0;
         // Asks the writer for host grains while the copy does not serve (mxlGpuReaderWantHost).
         HostDemandHysteresis hostDemand{50};
+        // The fallback log: the first grain from the host, a summary every 10 s, back "on" after 1 s from the copy.
+        GpuFallbackLog fallbackLog{50, 10'000'000'000ull};
         // Grains recorded from neither, logged per run.
         GapRun gaps;
         // The flow's grains page-locked on a thread of their own (recorded on the GPU), and whether that is still to
@@ -815,6 +817,57 @@ void MxlBridge::readInput(int camera, int phase)
             return;
         }
         auto const previous = gpuFlowsStatus().setInput(camera, state, reason, flow, generation, imports);
+        // Between "on" and "fallback" (the copy late for a grain now and then) the log follows the fallback runs,
+        // not every change: the first grain of a run, a summary every 10 s, the end after 1 s on the copy.
+        auto runFields = [&](GpuFallbackLog::Line const& line) {
+            LogFields fields{{"camera", std::to_string(camera)}, {"flow", flow}};
+            fields.emplace_back("grains", std::to_string(line.grains));
+            fields.emplace_back("run_grains", std::to_string(line.runGrains));
+            fields.emplace_back("run_ms", std::to_string(line.runNs / 1'000'000));
+            return fields;
+        };
+        if (state == "fallback")
+        {
+            auto const line = input.fallbackLog.fallback(mxlGetTime());
+            if (line.say == GpuFallbackLog::Say::Summary)
+            {
+                auto fields = runFields(line);
+                fields.emplace_back("reason", reason);
+                logWarn("gpu_flow_input_fallback", fields);
+                return;
+            }
+            if (line.say != GpuFallbackLog::Say::Start)
+            {
+                return;
+            }
+        }
+        else if (state == "on" && input.fallbackLog.active())
+        {
+            auto const line = input.fallbackLog.served(mxlGetTime());
+            if (line.say == GpuFallbackLog::Say::End)
+            {
+                auto fields = runFields(line);
+                fields.emplace_back("state", state);
+                if (generation != 0)
+                {
+                    fields.emplace_back("generation", std::to_string(generation));
+                }
+                logInfo("gpu_flow_input", fields);
+                return;
+            }
+            if (line.say == GpuFallbackLog::Say::Summary)
+            {
+                logWarn("gpu_flow_input_fallback", runFields(line));
+            }
+            if (!changed)
+            {
+                return;
+            }
+        }
+        else if (state != "on")
+        {
+            input.fallbackLog.reset();
+        }
         if (previous != state || changed)
         {
             LogFields fields{{"camera", std::to_string(camera)}, {"flow", flow}, {"state", state}};
@@ -1141,10 +1194,17 @@ void MxlBridge::readInput(int camera, int phase)
                 input.historyNs = (info.discrete.grainCount - 1) * static_cast<std::uint64_t>(period);
             }
         }
-        // Stay two grains behind the current index, as before, and read every grain since the last one.
+        // Stay two grains behind the current index (three when recorded from the GPU copy: recordBehindGrains) and
+        // read every grain since the last one. An input that just moved to the copy is a grain ahead of that: it
+        // waits for it instead of starting again (which would record grains twice).
         auto const now = mxlTimestampToIndex(&rate, mxlGetTime());
-        auto const last = now > 2 ? now - 2 : now;
-        if (input.next == 0 || input.next > last + 1)
+        auto const behind = recordBehindGrains(input.gpu != nullptr);
+        if (phase == 1)
+        {
+            engine_.setRecordBehind(camera, static_cast<int>(behind));
+        }
+        auto const last = now > behind ? now - behind : now;
+        if (input.next == 0 || input.next > last + 2)
         {
             input.next = last;
         }

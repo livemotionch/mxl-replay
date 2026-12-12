@@ -180,6 +180,10 @@ public:
     bool ingestStaged(int camera, int phase, std::uint64_t taiNs);
     // Whether recording encodes with nvJPEG (REPLAY_CODEC=jpeg and a GPU this process uses).
     [[nodiscard]] bool recordsOnGpu() const;
+    // How many grains behind the current index the recorder reads `camera` (mxl/io.cpp recordBehindGrains: 2, or 3
+    // from a GPU copy). Live stands that much behind too (REPLAY_LIVE_DELAY_FRAMES plus the grains beyond 2), so the
+    // frame it shows is stored when its grain is rendered (1.8.7-lm.35).
+    void setRecordBehind(int camera, int grains);
     // Grains the recorder could not read in time (they left the input ring).
     void countDropped(int camera, std::uint64_t grains);
     void ingestAudio(int camera, std::uint64_t taiNs, std::vector<float> audio, int channels);
@@ -933,6 +937,8 @@ private:
     // a seek or a play faster than 100 % stops there instead of showing frames not recorded yet. `grainNs` is the
     // grain about to show (0: the next after the last rendered). Not on the library's timeline. True when it moved it.
     bool clampToLive(ChannelRuntime& runtime, std::uint64_t grainNs = 0) const;
+    // REPLAY_LIVE_DELAY_FRAMES for `camera`, plus the grains its recorder reads beyond 2 (setRecordBehind).
+    [[nodiscard]] std::int64_t liveDelayFrames(int camera) const;
     // A cued shot that moves (a scrub, a seek, goto-in/out, an angle) is paused (SPECIFICATION.md §14.9; lock held).
     static void leaveCued(ChannelRuntime& runtime);
     // An ended shot with its clip (or entry) loaded is loaded again at IN, so a play plays it from there instead of
@@ -1069,6 +1075,8 @@ private:
     static constexpr std::size_t kSyncedPreviewsPerCamera = 8;
     mutable std::map<int, std::deque<std::pair<std::uint64_t, std::vector<std::uint8_t>>>> syncedPreviews_;
     std::atomic<bool> bufferReady_{false};
+    // Per camera (1..16): grains beyond 2 its recorder reads behind (setRecordBehind).
+    std::array<std::atomic<int>, 17> recordBehindExtra_{};
     std::vector<ChannelRuntime> channels_;
     Operators operators_;
     // Each composing operator's last picture (keepMultiviewPicture).

@@ -181,6 +181,109 @@ private:
     bool on_ = false;
 };
 
+// The `gpu_flow_input` fallback log of one recorded input (1.8.7-lm.35): the first grain recorded from the host
+// instead of the copy starts a run and is logged once; while the run lasts its grains are summed up in one line every
+// `summaryNs`; it ends — logged once, back "on" — after `onAfter` grains in a row from the copy. Before, every change
+// between "on" and "fallback" was logged: ~40 lines a second on lm-ob1-replay1 while the copies came late. Pure; the
+// caller logs what it says. Times are the caller's clock (mxlGetTime).
+class GpuFallbackLog
+{
+public:
+    enum class Say
+    {
+        Nothing,
+        Start,   // the run starts: log the fallback (with its reason)
+        Summary, // `grains` more from the host since the last line
+        End,     // back on the copy: `runGrains` from the host in `runNs`
+    };
+    struct Line
+    {
+        Say say = Say::Nothing;
+        std::uint64_t grains = 0;    // Summary, End: from the host since the last line
+        std::uint64_t runGrains = 0; // Summary, End: from the host in the whole run
+        std::uint64_t runNs = 0;     // Summary, End: since the run started
+    };
+
+    GpuFallbackLog(std::uint64_t onAfter, std::uint64_t summaryNs) : onAfter_(onAfter), summaryNs_(summaryNs) {}
+
+    // A grain recorded from the host because the copy could not serve it.
+    Line fallback(std::uint64_t nowNs)
+    {
+        streak_ = 0;
+        Line line;
+        if (!active_)
+        {
+            active_ = true;
+            startNs_ = lineNs_ = nowNs;
+            run_ = 1;
+            pending_ = 0;
+            line.say = Say::Start;
+            return line;
+        }
+        ++run_;
+        ++pending_;
+        return summaryDue(nowNs);
+    }
+    // A grain recorded from the copy.
+    Line served(std::uint64_t nowNs)
+    {
+        if (!active_)
+        {
+            return {};
+        }
+        if (++streak_ >= onAfter_)
+        {
+            Line line{Say::End, pending_, run_, nowNs - startNs_};
+            reset();
+            return line;
+        }
+        return summaryDue(nowNs);
+    }
+    // The input closed or went to another state: forget the run (that change is logged by itself).
+    void reset()
+    {
+        active_ = false;
+        streak_ = 0;
+        run_ = 0;
+        pending_ = 0;
+    }
+    [[nodiscard]] bool active() const { return active_; }
+
+private:
+    Line summaryDue(std::uint64_t nowNs)
+    {
+        if (pending_ == 0 || nowNs < lineNs_ + summaryNs_)
+        {
+            return {};
+        }
+        Line line{Say::Summary, pending_, run_, nowNs - startNs_};
+        pending_ = 0;
+        lineNs_ = nowNs;
+        return line;
+    }
+
+    std::uint64_t onAfter_;
+    std::uint64_t summaryNs_;
+    bool active_ = false;
+    std::uint64_t streak_ = 0;
+    std::uint64_t run_ = 0;
+    std::uint64_t pending_ = 0;
+    std::uint64_t startNs_ = 0;
+    std::uint64_t lineNs_ = 0;
+};
+
+// How many grains behind the current index a recorder reads an input (1.8.7-lm.35). From the host grain 2, as
+// before. From the flow's GPU copy 3: an SDI input (mxl-decklink since 1.0.8-lm.7) stamps a frame with its start, so
+// the frame is complete up to one period after its grain's end, and the copy (mxl-gpu-agent, after the host commit,
+// the uploads of inputs whose frames come at the same instant queued behind one another) follows a few ms later:
+// on lm-ob1-replay1 (8 SDI inputs, GTX 1080 Ti) 4–29 ms after the grain's end, depending on the inputs' phase against
+// the TAI grid, against the 20 ms (+ the 2 ms wait) of 2 grains at 50p: 10–25 % of the grains from the host, for
+// ~40 minutes of every hour.
+constexpr std::uint64_t recordBehindGrains(bool fromGpuCopy)
+{
+    return fromGpuCopy ? 3 : 2;
+}
+
 // Consecutive grains a recorder could not record (gaps), logged once per run of them: `add` per gap, `flush` when a
 // grain is recorded again (or the input closes). Pure; the caller logs what `flush` returns.
 class GapRun

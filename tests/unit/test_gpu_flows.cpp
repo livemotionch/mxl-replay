@@ -158,3 +158,64 @@ TEST_CASE("GPU flows: the recording budget")
     Json parsed;
     CHECK(parseJson(recordCapacityJson(c), parsed));
 }
+
+TEST_CASE("GPU flows: the fallback log says a run's start once, a summary every 10 s and its end after 50 grains on the copy")
+{
+    constexpr std::uint64_t kS = 1'000'000'000ull;
+    constexpr std::uint64_t kGrain = 20'000'000ull;
+    GpuFallbackLog log{50, 10 * kS};
+    std::uint64_t t = 1000 * kS;
+    CHECK_FALSE(log.active());
+    CHECK(log.served(t).say == GpuFallbackLog::Say::Nothing); // on the copy, no run: nothing
+    CHECK(log.fallback(t).say == GpuFallbackLog::Say::Start);
+    CHECK(log.active());
+    // lm-ob1-replay1: one grain in five from the host for 30 s, flapping on/fallback every few grains. Before, each
+    // change was a line (~40 a second over 16 cameras); now a summary every 10 s.
+    int starts = 0, summaries = 0, ends = 0;
+    std::uint64_t summed = 0;
+    for (int g = 1; g < 1500; ++g)
+    {
+        t += kGrain;
+        auto const line = g % 5 == 0 ? log.fallback(t) : log.served(t);
+        starts += line.say == GpuFallbackLog::Say::Start;
+        ends += line.say == GpuFallbackLog::Say::End;
+        if (line.say == GpuFallbackLog::Say::Summary)
+        {
+            ++summaries;
+            summed += line.grains;
+            CHECK(line.runNs >= 10 * kS);
+        }
+    }
+    CHECK(starts == 0);
+    CHECK(ends == 0);
+    CHECK(summaries == 2); // at 10 s and 20 s; the last 10 s still pending
+    CHECK(summed == 200);
+    // 49 grains on the copy are not enough, a fallback starts counting again; 50 end the run.
+    t += kGrain;
+    log.fallback(t);
+    for (int g = 0; g < 49; ++g)
+    {
+        t += kGrain;
+        CHECK(log.served(t).say != GpuFallbackLog::Say::End);
+    }
+    t += kGrain;
+    log.fallback(t);
+    GpuFallbackLog::Line end;
+    for (int g = 0; g < 50; ++g)
+    {
+        t += kGrain;
+        end = log.served(t);
+    }
+    CHECK(end.say == GpuFallbackLog::Say::End);
+    CHECK(end.runGrains == 1 + 299 + 2);
+    CHECK_FALSE(log.active());
+    CHECK(log.fallback(t).say == GpuFallbackLog::Say::Start); // a new run
+    log.reset();
+    CHECK_FALSE(log.active());
+}
+
+TEST_CASE("GPU flows: a recorder reads 3 grains behind from a GPU copy, 2 from the host grain")
+{
+    CHECK(recordBehindGrains(false) == 2);
+    CHECK(recordBehindGrains(true) == 3);
+}

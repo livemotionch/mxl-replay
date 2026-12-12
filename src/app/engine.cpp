@@ -1278,7 +1278,7 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     if (runtime.liveMode)
     {
-        runtime.scheduler.positionNs = static_cast<std::int64_t>(outputTaiNs) - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(outputTaiNs) - liveDelayFrames(runtime.scheduler.camera) * period;
         runtime.scheduler.speed = 1;
     }
     // A frame this grain needs that the disk still reads (1.8.7-lm.26): the channel holds where it is and shows its
@@ -2453,6 +2453,24 @@ bool Engine::postRolls(int channel, ClipEnd const& plan) const
     return ring->newestNs() > runtime.outNs && nearest > runtime.outNs && nearest - runtime.outNs <= 2 * period;
 }
 
+void Engine::setRecordBehind(int camera, int grains)
+{
+    if (camera >= 1 && camera < static_cast<int>(recordBehindExtra_.size()))
+    {
+        recordBehindExtra_[static_cast<std::size_t>(camera)].store(std::max(0, grains - 2), std::memory_order_relaxed);
+    }
+}
+
+std::int64_t Engine::liveDelayFrames(int camera) const
+{
+    std::int64_t extra = 0;
+    if (camera >= 1 && camera < static_cast<int>(recordBehindExtra_.size()))
+    {
+        extra = recordBehindExtra_[static_cast<std::size_t>(camera)].load(std::memory_order_relaxed);
+    }
+    return static_cast<std::int64_t>(config_.liveDelayFrames) + extra;
+}
+
 bool Engine::clampToLive(ChannelRuntime& runtime, std::uint64_t grainNs) const
 {
     auto const period = runtime.scheduler.framePeriodNs;
@@ -2468,7 +2486,7 @@ bool Engine::clampToLive(ChannelRuntime& runtime, std::uint64_t grainNs) const
         }
         grainNs = runtime.grainNs + static_cast<std::uint64_t>(period);
     }
-    auto live = static_cast<std::int64_t>(grainNs) - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
+    auto live = static_cast<std::int64_t>(grainNs) - liveDelayFrames(runtime.scheduler.camera) * period;
     // Or the camera's newest stored frame when that is later (a clock behind the recording).
     if (auto const* ring = ringOf(runtime.scheduler.camera); ring != nullptr)
     {
@@ -2862,7 +2880,7 @@ void Engine::followLive(ChannelRuntime& runtime) const
     }
     if (runtime.grainNs != 0)
     {
-        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.grainNs) + period - static_cast<std::int64_t>(config_.liveDelayFrames) * period;
+        runtime.scheduler.positionNs = static_cast<std::int64_t>(runtime.grainNs) + period - liveDelayFrames(runtime.scheduler.camera) * period;
     }
     else if (auto const* ring = ringOf(runtime.scheduler.camera); ring != nullptr && ring->newestNs() != 0)
     {

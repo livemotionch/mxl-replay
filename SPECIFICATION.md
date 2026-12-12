@@ -269,7 +269,8 @@ of sequences beyond playlists, compressed outputs, HDR.
 - **Scrub**: move the play position back in the buffer by frames, seconds or with a
   jog control; the picture follows frame-accurately (paused). A scrub or a seek never goes
   ahead of live (1.8.7-lm.18): it stops at the channel's live position (the grain minus
-  `REPLAY_LIVE_DELAY_FRAMES`, or the camera's newest stored frame when later), and a play
+  `REPLAY_LIVE_DELAY_FRAMES`, one more for a camera recorded from its GPU copy (§10), or the camera's
+  newest stored frame when later), and a play
   faster than 100 % that catches up with live follows it at 100 %. Not on the library's
   timeline (uploads, rendered clips). In an interlaced house a
   step is one frame (two fields); field-accurate jog and slow motion are out of scope: a
@@ -1268,7 +1269,10 @@ while a reader holds the copy's demand; the host grain is written as before, alw
 camera with one phase, coded with nvJPEG, holds the demand of its input's GPU copy on this GPU with a ring of
 300 ms (`{"slots": N}`, mxl-gpu 0.2: 15 at 50p, at least 8) and records each grain from its slot: copied out
 (unpacked) on the recorder's stream, the slot checked, then encoded (1.8.7-lm.19; IMPLEMENTATION_PLAN.md deviation
-83). It waits for the copy (up to 2 ms) only for the newest grain due; behind, it takes what the ring holds. A grain
+83). It reads a camera recorded from its copy 3 grains behind the current index instead of 2 (1.8.7-lm.35,
+deviation 93: an SDI input's copy comes up to ~30 ms after its grain's end), and live on that camera stands one
+grain further behind (`REPLAY_LIVE_DELAY_FRAMES` + 1). It waits for the copy (up to 2 ms) only for the newest grain
+due; behind, it takes what the ring holds. A grain
 the copy cannot serve is recorded from the host grain when RAM holds it valid (the recorder then asks the writer for
 host grains, `mxlGpuReaderWantHost`, until about a second of grains came from the copy again); in neither it is a gap
 (counted as dropped, logged `recording_gap` per run with its grain range), never waited for. A GPU-only source
@@ -1276,8 +1280,11 @@ host grains, `mxlGpuReaderWantHost`, until about a second of grains came from th
 recording, inputs not recorded and inputs in a fabrics mirror stay on the host grain. Without a GPU, without
 libmxl-gpu, with `REPLAY_GPU=rife` or `off` nothing changes. `GET /api/v2/gpu-flows` has the state, per output and
 per input their state and counters, and the recording budget (below); instance sync has the states as
-`config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `recording_gap`,
-`recording_caught_up`.
+`config.gpu_flows` (§14.4). Logs `gpu_flows`, `gpu_flow_output`, `gpu_flow_input`, `gpu_flow_input_fallback`,
+`recording_gap`, `recording_caught_up`. Between `on` and `fallback` the log follows runs of grains from the host
+(1.8.7-lm.35): the first one is logged (`gpu_flow_input`, state `fallback`, with the reason), then every 10 s a
+summary `gpu_flow_input_fallback` (`grains` since the last line, `run_grains`, `run_ms`, `reason`) while it lasts,
+and the run ends — `gpu_flow_input` state `on` with the same counts — after 50 grains in a row from the copy.
 
 The mosaics as MXL senders (`PREVIEW_MOSAIC_OUTPUT=mxl`, 1.8.7-lm.32; IMPLEMENTATION_PLAN.md deviation 91): while GPU
 flows run and the pictures are JPEG on a GPU, the mosaic canvas stays in device memory, and each mosaic is the native
