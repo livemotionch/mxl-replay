@@ -1,4 +1,4 @@
-// FrameRing on a full volume (1.8.7-lm.33, IMPLEMENTATION_PLAN.md deviation 92): the ring frees its oldest
+// FrameRing on a full volume (1.8.7-lm.33, the floor on its own thread since lm.41, IMPLEMENTATION_PLAN.md deviation 92): the ring frees its oldest
 // unprotected segments before a write fails, retries a write that failed for lack of space, never deletes what a
 // clip keeps and reports when only that is left. The volume is simulated with the ring's storage hooks: its free
 // space is its capacity minus the files in its directories, and a write that does not fit fails with ENOSPC.
@@ -127,10 +127,12 @@ TEST_CASE("ring on a full volume: frees its oldest unprotected segments at the f
         ring.setStorageHooks(hooksFor(volume));
         ring.setFreeSpaceFloor(12000);
         ring.protect(taiOf(1), taiOf(1)); // a clip in the first segment
-        // 50 s at four frames a second: about 200 KB, five times the volume.
+        // 50 s at four frames a second: about 200 KB, five times the volume. The space thread keeps the
+        // floor between two frames, as it has 20 ms to a second segment's worth of frames to do it live.
         for (int i = 0; i < 200; ++i)
         {
             CHECK(ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))));
+            FrameRing::waitForSpaceThread();
         }
         CHECK(ring.writeFailures() == 0);
         CHECK(volume->refused == 0); // the floor freed space before any write failed
@@ -388,6 +390,38 @@ TEST_CASE("ring on a volume full of clips: the clips stay, what does not fit is 
             CHECK(ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))));
         }
         CHECK_FALSE(ring.spaceExhausted());
+    }
+    removeDir(dir);
+}
+
+TEST_CASE("ring on a full volume: the floor is kept on the space thread, a slow volume does not hold up the writer")
+{
+    auto const dir = freshDir("mxl-replay-ring-space-thread");
+    auto const volume = std::make_shared<Volume>();
+    volume->capacity = 1ull << 30;
+    volume->dirs = {dir};
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1, 0);
+        auto hooks = hooksFor(volume);
+        // The volume's space takes 200 ms to answer (statvfs on a busy network volume) and is always short.
+        hooks.space = [volume](std::string const&) -> std::optional<FrameRing::VolumeSpace> {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            return FrameRing::VolumeSpace{0, volume->capacity};
+        };
+        ring.setStorageHooks(hooks);
+        ring.setFreeSpaceFloor(1);
+        auto slowest = std::chrono::steady_clock::duration::zero();
+        // 10 segments: each new one asks the space thread to look, none waits for it.
+        for (int i = 0; i < 50; ++i)
+        {
+            auto const before = std::chrono::steady_clock::now();
+            CHECK(ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))));
+            slowest = std::max(slowest, std::chrono::steady_clock::now() - before);
+        }
+        CHECK(slowest < std::chrono::milliseconds(100));
+        FrameRing::waitForSpaceThread();
+        CHECK(ring.spaceFreedSegments() > 0);
+        CHECK(ring.writeFailures() == 0);
     }
     removeDir(dir);
 }

@@ -122,7 +122,11 @@ public:
 
     // Free space (1.8.7-lm.33). The free bytes each volume keeps: `bytes`, or with 0 1 % of the
     // volume, at least 1 GiB and at most 20 GiB (never more than a quarter of it). Off until set.
+    // The floors are kept on a thread of their own (rp-ring-space, 1.8.7-lm.41): a new segment only
+    // asks it to look. Only a write that already failed for a full volume frees space on the writer.
     void setFreeSpaceFloor(std::uint64_t bytes);
+    // Tests: waits until the space thread has nothing left to do.
+    static void waitForSpaceThread();
     struct VolumeSpace
     {
         std::uint64_t freeBytes = 0;

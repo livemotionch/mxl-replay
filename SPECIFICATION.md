@@ -194,7 +194,12 @@ of sequences beyond playlists, compressed outputs, HDR.
   logged once (an error) and the metric `storage_space_exhausted` and `stats`'
   `storage_exhausted` are 1/true while a camera cannot free what it needs to get back
   to the floor; `storage_space_recovered` once it can (a clip deleted, space freed;
-  1.8.7-lm.37: before, both flapped at every segment).
+  1.8.7-lm.37: before, both flapped at every segment). The floor is kept on a thread
+  of its own (`rp-ring-space`, one for all cameras): a new segment only asks it to
+  look, so a slow `statvfs` or deletion on the volume never holds up a camera's
+  writer, the recorder or playout (1.8.7-lm.41). Only a write that has already
+  failed for lack of space frees what it needs on the camera's writer, to write the
+  frame again.
 - **Protected ranges**: frames referenced by clips are never overwritten; the ring
   skips them. If protected ranges fill the storage beyond `REPLAY_PROTECT_MAX_PCT`
   (default 50 %), new clip creation warns and requires export or deletion.

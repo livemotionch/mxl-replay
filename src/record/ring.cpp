@@ -349,8 +349,8 @@ struct FrameRing::Impl
     double maxWriteSeconds = 0;
 
     // Free space (1.8.7-lm.33). Settings and hooks are set before the first push. The counters,
-    // `trimmedNs` and `exhausted` are guarded by `mutex`; the log state by `writeMutex` (only the
-    // writer frees space).
+    // `trimmedNs` and `exhausted` are guarded by `mutex`; the log state, `hooks` and `dirVolumes` by
+    // reclaimMutex (the space thread and a writer whose write failed free space).
     bool spaceManaged = false;
     std::uint64_t floorSetting = 0;
     StorageHooks hooks;
@@ -358,16 +358,33 @@ struct FrameRing::Impl
     std::vector<std::string> dirVolumes; // the volume of each directory (its st_dev, or the hooks')
 
     // The rings that free space (1.8.7-lm.33): a ring short of space deletes the oldest unprotected segment
-    // on its volume, whichever ring (camera) it belongs to. Lock order: registryMutex, then one ring's
-    // `mutex` at a time; nobody takes registryMutex while holding a ring's `mutex`.
+    // on its volume, whichever ring (camera) it belongs to.
+    //
+    // The space thread (1.8.7-lm.41, `rp-ring-space`, one for the process while a ring manages space) keeps
+    // the floors: a ring that starts a segment only asks it to look (`requestFloor`), so the volume's
+    // statvfs and the deletions never hold up a camera's writer. Only a write that has already failed for
+    // lack of space frees what it needs itself (`makeRoom`), to write the frame again.
+    //
+    // Lock order: a ring's writeMutex, cleanerLife, reclaimMutex, registryMutex, then one ring's `mutex` at
+    // a time; nobody takes registryMutex while holding a ring's `mutex`, and the space thread takes no
+    // writeMutex. reclaimMutex runs one reclaim at a time (its log state, `dirVolumes`, the settings);
+    // registryMutex guards the registry and the space thread's queue.
     static inline std::mutex registryMutex;
     static inline std::vector<Impl*> registry;
+    static inline std::mutex reclaimMutex;
+    static inline std::mutex cleanerLife;
+    static inline std::thread cleaner;
+    static inline std::condition_variable cleanerWake;
+    static inline std::condition_variable cleanerIdle;
+    static inline std::vector<Impl*> cleanerQueue;
+    static inline bool cleanerStop = false;
+    static inline bool cleanerBusy = false;
     std::uint64_t trimmedNs = 0; // the newest frame of a segment the retention or a lack of space deleted
     std::uint64_t freedSegments = 0;
     std::uint64_t freedBytes = 0;
     std::uint64_t spaceRetryCount = 0;
     bool exhausted = false;
-    std::uint64_t lastSegmentBytes = 0; // the segment closed last
+    std::atomic<std::uint64_t> lastSegmentBytes{0}; // the segment closed last
     // Until then (steady clock, ns) frames are dropped without touching the disk: a write failed for a full volume
     // that could not be freed (1.8.7-lm.37). 0: none. Cleared when the clips change (one may have gone).
     std::atomic<std::int64_t> fullUntil{0};
@@ -1065,6 +1082,7 @@ struct FrameRing::Impl
     }
 
     // Joins the registry (again, with the volumes as they are now). writeMutex held.
+    // reclaimMutex held.
     void joinVolumes()
     {
         dirVolumes.clear();
@@ -1079,10 +1097,90 @@ struct FrameRing::Impl
         }
     }
 
+    // Starts the space thread if it is not running. cleanerLife held.
+    static void startCleaner()
+    {
+        if (!cleaner.joinable())
+        {
+            cleanerStop = false;
+            cleaner = std::thread([] { cleanerLoop(); });
+        }
+    }
+
+    // The space thread: keeps the floors of the rings that started a segment, one at a time.
+    static void cleanerLoop()
+    {
+        pthread_setname_np(pthread_self(), "rp-ring-space");
+        std::unique_lock reg{registryMutex};
+        for (;;)
+        {
+            cleanerWake.wait(reg, [] { return cleanerStop || !cleanerQueue.empty(); });
+            if (cleanerStop)
+            {
+                break;
+            }
+            auto* const ring = cleanerQueue.front();
+            cleanerQueue.erase(cleanerQueue.begin());
+            cleanerBusy = true;
+            reg.unlock();
+            {
+                // A ring leaves under reclaimMutex, so one still registered here stays until keepFloor ends.
+                std::lock_guard reclaiming{reclaimMutex};
+                bool registered = false;
+                {
+                    std::lock_guard again{registryMutex};
+                    registered = std::find(registry.begin(), registry.end(), ring) != registry.end();
+                }
+                if (registered)
+                {
+                    ring->keepFloor();
+                }
+            }
+            reg.lock();
+            cleanerBusy = false;
+            cleanerIdle.notify_all();
+        }
+    }
+
+    // Asks the space thread to keep this ring's floors (at a new segment). Does not wait.
+    void requestFloor()
+    {
+        if (!spaceManaged)
+        {
+            return;
+        }
+        {
+            std::lock_guard reg{registryMutex};
+            if (std::find(cleanerQueue.begin(), cleanerQueue.end(), this) != cleanerQueue.end())
+            {
+                return;
+            }
+            cleanerQueue.push_back(this);
+        }
+        cleanerWake.notify_one();
+    }
+
     void leaveVolumes()
     {
-        std::lock_guard reg{registryMutex};
-        registry.erase(std::remove(registry.begin(), registry.end(), this), registry.end());
+        std::lock_guard life{cleanerLife};
+        bool last = false;
+        {
+            std::lock_guard reclaiming{reclaimMutex};
+            std::lock_guard reg{registryMutex};
+            registry.erase(std::remove(registry.begin(), registry.end(), this), registry.end());
+            cleanerQueue.erase(std::remove(cleanerQueue.begin(), cleanerQueue.end(), this), cleanerQueue.end());
+            last = registry.empty();
+            cleanerIdle.notify_all();
+            if (last)
+            {
+                cleanerStop = true;
+            }
+        }
+        if (last && cleaner.joinable())
+        {
+            cleanerWake.notify_all();
+            cleaner.join();
+        }
     }
 
     // This ring's oldest finished segment on `volume` that no clip touches (lock held); end() when none.
@@ -1102,7 +1200,7 @@ struct FrameRing::Impl
 
     // Deletes the oldest finished segments on the volume of dirs[k] that no clip touches, of any ring on
     // it (the oldest material goes first, whichever camera it is), until `need` bytes are freed, at once
-    // (the caller needs the space now). Returns the bytes freed. writeMutex held.
+    // (the caller needs the space now). Returns the bytes freed. reclaimMutex held.
     std::uint64_t reclaim(std::size_t k, std::uint64_t need, char const* reason, std::optional<VolumeSpace> space)
     {
         std::vector<std::string> paths;
@@ -1204,8 +1302,9 @@ struct FrameRing::Impl
         return bytes;
     }
 
-    // At each new segment: every volume below its floor gets its shortfall back, and at least what the
-    // segment closed last took (the oldest segments on the volume, of any ring). writeMutex held.
+    // After each new segment, on the space thread: every volume below its floor gets its shortfall back, and
+    // at least what the segment closed last took (the oldest segments on the volume, of any ring).
+    // reclaimMutex held.
     void keepFloor()
     {
         if (!spaceManaged)
@@ -1226,7 +1325,7 @@ struct FrameRing::Impl
                 continue;
             }
             low = true;
-            reclaim(k, std::max(floor - space->freeBytes, lastSegmentBytes), "floor", space);
+            reclaim(k, std::max(floor - space->freeBytes, lastSegmentBytes.load()), "floor", space);
         }
         if (!low)
         {
@@ -1244,13 +1343,15 @@ struct FrameRing::Impl
     }
 
     // A write of `bytes` into `path` failed for a full volume: frees what it needs, the floor and at
-    // least a segment's worth. Returns the bytes freed. writeMutex held.
+    // least a segment's worth, on the writer (it writes the frame again at once). Returns the bytes freed.
+    // writeMutex held.
     std::uint64_t makeRoom(std::string const& path, std::uint64_t bytes)
     {
         if (!spaceManaged)
         {
             return 0;
         }
+        std::lock_guard reclaiming{reclaimMutex};
         auto const key = dirKey(std::filesystem::path(path).parent_path());
         std::size_t k = 0;
         while (k + 1 < dirs.size() && dirKeys[k] != key)
@@ -1258,7 +1359,7 @@ struct FrameRing::Impl
             ++k;
         }
         auto const space = volumeSpace(dirs[k]);
-        auto need = std::max(lastSegmentBytes, bytes);
+        auto need = std::max(lastSegmentBytes.load(), bytes);
         if (space)
         {
             auto const want = floorOf(*space) + bytes;
@@ -1290,7 +1391,7 @@ struct FrameRing::Impl
             job->write();
             handOver(previous, {});
         }
-        keepFloor();
+        requestFloor();
         char name[48];
         std::snprintf(name, sizeof(name), "seg-%020llu.bin", static_cast<unsigned long long>(tai));
         std::uint32_t seq = 0;
@@ -2028,19 +2129,31 @@ double FrameRing::maxWriteSeconds() const
 void FrameRing::setFreeSpaceFloor(std::uint64_t bytes)
 {
     std::lock_guard writer{impl_->writeMutex};
-    impl_->spaceManaged = true;
-    impl_->floorSetting = bytes;
-    impl_->joinVolumes();
+    std::lock_guard life{Impl::cleanerLife};
+    {
+        std::lock_guard reclaiming{Impl::reclaimMutex};
+        impl_->spaceManaged = true;
+        impl_->floorSetting = bytes;
+        impl_->joinVolumes();
+    }
+    Impl::startCleaner();
 }
 
 void FrameRing::setStorageHooks(StorageHooks hooks)
 {
     std::lock_guard writer{impl_->writeMutex};
+    std::lock_guard reclaiming{Impl::reclaimMutex};
     impl_->hooks = std::move(hooks);
     if (impl_->spaceManaged)
     {
         impl_->joinVolumes();
     }
+}
+
+void FrameRing::waitForSpaceThread()
+{
+    std::unique_lock reg{Impl::registryMutex};
+    Impl::cleanerIdle.wait(reg, [] { return Impl::cleanerQueue.empty() && !Impl::cleanerBusy; });
 }
 
 std::uint64_t FrameRing::spaceFreedSegments() const
