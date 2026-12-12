@@ -3,6 +3,7 @@
 #include "util/logging.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -367,6 +368,21 @@ struct FrameRing::Impl
     std::uint64_t spaceRetryCount = 0;
     bool exhausted = false;
     std::uint64_t lastSegmentBytes = 0; // the segment closed last
+    // Until then (steady clock, ns) frames are dropped without touching the disk: a write failed for a full volume
+    // that could not be freed (1.8.7-lm.37). 0: none. Cleared when the clips change (one may have gone).
+    std::atomic<std::int64_t> fullUntil{0};
+
+    static std::int64_t steadyNs()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void backOff()
+    {
+        if (spaceManaged)
+        {
+            fullUntil = steadyNs() + 500000000;
+        }
+    }
     std::chrono::steady_clock::time_point spaceLoggedAt{};
     bool spaceLoggedOnce = false;
     std::uint64_t spaceLogSegments = 0;
@@ -1320,6 +1336,10 @@ struct FrameRing::Impl
                 if (k + 1 == dirs.size())
                 {
                     failed(event, path, error);
+                    if (spaceError(error))
+                    {
+                        backOff();
+                    }
                     return false;
                 }
                 logWarn("segment_stripe_skipped", {{"path", path}, {"error", std::strerror(error)}});
@@ -1434,6 +1454,13 @@ bool FrameRing::Impl::write(StoredFrame const& frame, StoredFrame const* queued)
 {
     auto& d = *this;
     std::lock_guard writer{d.writeMutex};
+    // The volume is full and nothing could be freed: the frame is lost without a file made and deleted for it.
+    if (auto const until = d.fullUntil.load(); until != 0 && Impl::steadyNs() < until)
+    {
+        std::lock_guard lock{d.mutex};
+        d.failed("segment_write_failed", d.directory, ENOSPC);
+        return false;
+    }
     auto const tai = frame.taiNs;
     bool replace = false;
     bool open = false;
@@ -1500,7 +1527,7 @@ bool FrameRing::Impl::write(StoredFrame const& frame, StoredFrame const* queued)
         retried = ok;
     }
     auto const took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    std::lock_guard lock{d.mutex};
+    std::unique_lock lock{d.mutex};
     d.maxWriteSeconds = std::max(d.maxWriteSeconds, took);
     d.spaceRetryCount += retried ? 1 : 0;
     auto& segment = d.segments.at(entry.segment);
@@ -1510,6 +1537,18 @@ bool FrameRing::Impl::write(StoredFrame const& frame, StoredFrame const* queued)
         d.failed("segment_write_failed", path, error);
         ::close(fd);
         segment.writeFd = -1;
+        if (spaceError(error))
+        {
+            d.backOff();
+        }
+        // Without a frame it is only a header: deleted, not left for the space it holds (1.8.7-lm.37).
+        if (segment.bytes == kFileHeaderBytes)
+        {
+            d.dropReadFd(entry.segment);
+            d.segments.erase(entry.segment);
+            lock.unlock();
+            ::unlink(path.c_str());
+        }
         return false;
     }
     d.recovered();
@@ -1538,6 +1577,7 @@ void FrameRing::protect(std::uint64_t beginNs, std::uint64_t endNs)
         std::swap(beginNs, endNs);
     }
     d.ranges.push_back(ProtectRange{beginNs, endNs});
+    d.fullUntil = 0;
     for (auto it = d.lower(beginNs); it != d.index.end() && it->taiNs <= endNs; ++it)
     {
         d.setProtect(*it, true);
@@ -1559,6 +1599,7 @@ void FrameRing::unprotect(std::uint64_t beginNs, std::uint64_t endNs)
     {
         d.ranges.erase(match);
     }
+    d.fullUntil = 0; // a clip gone may free space: try at once
     for (auto it = d.lower(beginNs); it != d.index.end() && it->taiNs <= endNs; ++it)
     {
         d.setProtect(*it, covered(d.ranges, it->taiNs));

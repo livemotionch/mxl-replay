@@ -339,18 +339,18 @@ TEST_CASE("ring buffer start: after the retention the first kept frame, frames o
     removeDir(dir);
 }
 
-TEST_CASE("ring on a volume full of clips: the clips stay, recording goes on in what is left, and the state does not flap")
+TEST_CASE("ring on a volume full of clips: the clips stay, what does not fit is lost without a file per frame, and the state does not flap")
 {
     auto const dir = freshDir("mxl-replay-ring-space-clips");
     auto const volume = std::make_shared<Volume>();
-    volume->capacity = 22000;
+    volume->capacity = 23000;
     volume->dirs = {dir};
     {
         FrameRing ring(dir.string(), 3600 * kSecond, 1);
         ring.setStorageHooks(hooksFor(volume));
         // A floor above a segment: once the clip fills the volume, a segment's worth no longer gets it back.
         ring.setFreeSpaceFloor(8000);
-        ring.protect(taiOf(0), taiOf(14)); // a clip over the first three segments: most of the volume
+        ring.protect(taiOf(0), taiOf(19)); // a clip over the first four segments: a fifth does not fit beside it
         bool seen = false;
         bool flapped = false;
         int stored = 0;
@@ -360,12 +360,21 @@ TEST_CASE("ring on a volume full of clips: the clips stay, recording goes on in 
             seen = seen || ring.spaceExhausted();
             flapped = flapped || (seen && !ring.spaceExhausted());
         }
-        // Only what was recorded after the clip can go: the ring frees it and keeps recording, losing frames that do not fit.
+        // Only what was recorded after the clip can go: then the frames that do not fit are lost, for half a second at a
+        // time without touching the disk (no file is made and deleted per frame), and nothing empty is counted as freed.
         CHECK(seen);
         CHECK_FALSE(flapped); // set once, cleared only when a check frees what it needs
-        CHECK(stored > 100);
-        CHECK(ring.newestNs() >= taiOf(190));
-        for (int i = 0; i < 15; ++i)
+        CHECK(stored > 15);
+        CHECK(stored < 200);
+        CHECK(ring.writeFailures() == static_cast<std::uint64_t>(200 - stored));
+        CHECK(ring.spaceFreedSegments() * 5 * kRecordBytes <= ring.spaceFreedBytes() + ring.spaceFreedSegments() * 16);
+        std::uint64_t headerOnly = 0;
+        for (auto const& item : std::filesystem::directory_iterator(dir))
+        {
+            headerOnly += item.path().extension() == ".bin" && item.file_size() <= 8 ? 1 : 0;
+        }
+        CHECK(headerOnly == 0);
+        for (int i = 0; i < 20; ++i)
         {
             auto const frame = ring.findNearest(taiOf(i));
             REQUIRE(frame);
@@ -373,7 +382,7 @@ TEST_CASE("ring on a volume full of clips: the clips stay, recording goes on in 
         }
         CHECK(volume->used() <= volume->capacity);
         // The clip goes: its segments go at the next check, the floor is back and so is the state.
-        ring.unprotect(taiOf(0), taiOf(14));
+        ring.unprotect(taiOf(0), taiOf(19));
         for (int i = 200; i < 220; ++i)
         {
             CHECK(ring.push(frameAt(taiOf(i), static_cast<std::uint8_t>(i))));

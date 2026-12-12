@@ -186,7 +186,11 @@ of sequences beyond playlists, compressed outputs, HDR.
   never deleted: when they fill the volume, all a camera can free is what was
   recorded after them, so the buffer shrinks to a few seconds and the frames that do
   not fit are lost (`storage_write_failed_total`; `segment_write_failed` at most once
-  a minute per camera, with the frames dropped since). `storage_space_exhausted` is
+  a minute per camera, with the frames dropped since). After a write that fails for
+  lack of space that cannot be freed, a camera drops its frames for 0.5 s without
+  touching the disk (a clip deleted ends the pause), and a segment whose first frame
+  did not fit is deleted at once (1.8.7-lm.38: before, nearly every frame made a
+  segment file and the next one deleted it). `storage_space_exhausted` is
   logged once (an error) and the metric `storage_space_exhausted` and `stats`'
   `storage_exhausted` are 1/true while a camera cannot free what it needs to get back
   to the floor; `storage_space_recovered` once it can (a clip deleted, space freed;
