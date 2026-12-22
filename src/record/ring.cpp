@@ -157,12 +157,35 @@ bool pagesReadable(int fd, std::uint64_t begin, std::uint64_t end)
     return true;
 }
 
-bool readAll(int fd, void* data, std::size_t size, std::uint64_t offset)
+// With `unread` set, reads only what the page cache has (preadv2 RWF_NOWAIT, 1.8.7-lm.42): a byte that is not there,
+// or still being read, makes it stop with `*unread` true instead of waiting for the disk. A kernel or file system that
+// cannot read that way (EOPNOTSUPP) is read as usual.
+bool readAll(int fd, void* data, std::size_t size, std::uint64_t offset, bool* unread = nullptr)
 {
     auto* p = static_cast<char*>(data);
+    bool noWait = unread != nullptr;
     while (size > 0)
     {
-        auto const n = ::pread(fd, p, size, static_cast<off_t>(offset));
+        ssize_t n = 0;
+        if (noWait)
+        {
+            iovec io{p, size};
+            n = ::preadv2(fd, &io, 1, static_cast<off_t>(offset), RWF_NOWAIT);
+            if (n < 0 && errno == EAGAIN)
+            {
+                *unread = true;
+                return false;
+            }
+            if (n < 0 && errno == EOPNOTSUPP)
+            {
+                noWait = false;
+                continue;
+            }
+        }
+        else
+        {
+            n = ::pread(fd, p, size, static_cast<off_t>(offset));
+        }
         if (n < 0 && errno == EINTR)
         {
             continue;
@@ -732,7 +755,8 @@ struct FrameRing::Impl
     // Reads `entry` (held under `lock`) and releases the lock before the reads: they use a
     // duplicate descriptor, which stays valid when the cache closes its own or the segment
     // is deleted.
-    std::optional<StoredFrame> load(Entry const& entry, std::unique_lock<std::mutex>& lock, bool withJpeg) const
+    // With `unread` set, only from the page cache (readAll): nullopt and `*unread` when a byte is not there.
+    std::optional<StoredFrame> load(Entry const& entry, std::unique_lock<std::mutex>& lock, bool withJpeg, bool* unread = nullptr) const
     {
         Entry const copy = entry;
         int const cached = readFd(copy.segment);
@@ -747,11 +771,11 @@ struct FrameRing::Impl
         frame.protect = copy.protect;
         frame.audio.resize(copy.audioSamples);
         auto const data = copy.offset + kRecordHeaderBytes;
-        bool ok = readAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float), data + copy.jpegBytes);
+        bool ok = readAll(fd, frame.audio.data(), frame.audio.size() * sizeof(float), data + copy.jpegBytes, unread);
         if (ok && withJpeg)
         {
             frame.jpeg.resize(copy.jpegBytes);
-            ok = readAll(fd, frame.jpeg.data(), frame.jpeg.size(), data);
+            ok = readAll(fd, frame.jpeg.data(), frame.jpeg.size(), data, unread);
         }
         ::close(fd);
         if (!ok)
@@ -1803,6 +1827,24 @@ std::optional<StoredFrame> FrameRing::findNearest(std::uint64_t taiNs) const
         return std::nullopt;
     }
     return d.load(*it, lock, true);
+}
+
+std::optional<StoredFrame> FrameRing::findNearestCached(std::uint64_t taiNs, bool& unread) const
+{
+    auto const& d = *impl_;
+    unread = false;
+    std::unique_lock lock{d.mutex};
+    auto const it = d.nearest(taiNs);
+    if (auto const queued = d.queuedNearest(taiNs); d.queuedIsNearer(queued, it, taiNs))
+    {
+        lock.unlock();
+        return Impl::copyOf(*queued, true);
+    }
+    if (it == d.index.end())
+    {
+        return std::nullopt;
+    }
+    return d.load(*it, lock, true, &unread);
 }
 
 std::uint64_t FrameRing::prefetch(std::uint64_t fromNs, std::uint64_t toNs) const

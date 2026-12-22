@@ -240,8 +240,13 @@ of sequences beyond playlists, compressed outputs, HDR.
   memory holds (1.8.7-lm.26): the channel shows its last picture again, silent, does not move,
   and its frames are read before anything queued; it plays on from there once they are in, the
   audio fading in over two grains. A hold lasts at most `REPLAY_PLAYOUT_DISK_HOLD_MS` (2000; 0:
-  never), then the grain waits for the read. Live, black and a channel locked to the first never
-  hold. Counted in `playout_disk_holds_total` and `playout_disk_hold_grains_total{channel}`,
+  never), then the grain waits for the read. Live and black never hold. A channel locked to the
+  first holds when channel 1 does, and channel 1 holds for the locked channels' frames too
+  (1.8.7-lm.42). The loaders read by priority (1.8.7-lm.42): a frame an output holds for, a
+  channel's own frames, the aux track, the pick meters' audio, the previews' pictures; the
+  meters' and previews' reads use one loader at most. The operator mosaics and multiview never
+  wait for the disk: a camera frame not in the page cache keeps the tile's last picture and is
+  read ahead (1 s) for a later refresh (1.8.7-lm.42). Counted in `playout_disk_holds_total` and `playout_disk_hold_grains_total{channel}`,
   logged as `playout_disk_hold` at most once per 10 s. The pick meters (an operator's primary
   channel, every camera's audio at its position) never wait for the disk either (1.8.7-lm.29):
   a camera whose audio is not read yet keeps its meter that grain, and its audio alone is read

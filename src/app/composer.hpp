@@ -32,7 +32,9 @@ public:
     }
     // The camera's stored frame at `frameNs`, decoded at least `minWidth` wide (Engine::decodeStoredFrame). Null
     // when there is none. Decoded without the cache's lock: two operators asking at once may both decode it.
-    std::shared_ptr<Frame10 const> get(Engine const& engine, int camera, std::uint64_t frameNs, int minWidth);
+    // With `unread`, never waits for the disk (Engine::decodeStoredFrame, 1.8.7-lm.42): null and `*unread` when the
+    // frame is not in the page cache yet.
+    std::shared_ptr<Frame10 const> get(Engine const& engine, int camera, std::uint64_t frameNs, int minWidth, bool* unread = nullptr);
     // The frames decoded so far (tests).
     [[nodiscard]] std::uint64_t decodes() const;
 
@@ -106,13 +108,15 @@ public:
     // is skipped (multiview_compose_skipped_total): the output repeats the last picture one tile period more.
     void run(std::atomic<bool> const& stop);
 
-    // What the composes did (also in the metrics): tiles drawn, repeated (unchanged) and missing, overlay regions
-    // drawn, pictures composed, and the lines of tiles and regions packed.
+    // What the composes did (also in the metrics): tiles drawn, repeated (unchanged), missing and unread (the frame
+    // not in memory yet: the tile keeps its last picture, 1.8.7-lm.42), overlay regions drawn, pictures composed, and
+    // the lines of tiles and regions packed.
     struct Counts
     {
         std::uint64_t drawn = 0;
         std::uint64_t repeat = 0;
         std::uint64_t missing = 0;
+        std::uint64_t unread = 0;
         std::uint64_t overlays = 0;
         std::uint64_t composes = 0;
         std::uint64_t packedPixels = 0;

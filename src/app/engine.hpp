@@ -249,10 +249,13 @@ public:
     bool multiviewState(int op, MultiviewState& state, std::vector<std::shared_ptr<std::vector<std::uint8_t> const>>* pictures = nullptr) const;
     // The camera's stored frame at `frameNs` decoded at 1/2–1/8 scale, at least `minWidth` wide (decodePicturePreview),
     // without the engine lock. False when there is no such frame.
-    bool decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame) const;
+    // With `unread` (the previews, 1.8.7-lm.42) it never waits for the disk: a frame not in the page cache is not read,
+    // `*unread` is set (the caller keeps the tile's last picture), and the frames around it are read ahead at the
+    // lowest priority (previewReadAhead).
+    bool decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame, bool* unread = nullptr) const;
     // The camera's stored frame nearest `frameNs` as stored (a JPEG, or VMX), without the engine lock: the operators'
-    // mosaics decode it on the GPU. False when there is no such frame.
-    bool storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes) const;
+    // mosaics decode it on the GPU. False when there is no such frame. `unread` as for decodeStoredFrame.
+    bool storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes, bool* unread = nullptr) const;
     // The operator's last composed picture (its composer keeps it here), and its JPEG preview (1280 wide, made at most
     // every 150 ms). The preview is empty for an operator without OP<n>_MULTIVIEW or without a picture yet.
     void keepMultiviewPicture(int op, std::shared_ptr<std::vector<std::uint8_t> const> v210);
@@ -748,6 +751,9 @@ private:
         // The output holds for the disk (holdForDisk): since when (TAI of the first held grain; 0: not holding), when
         // the frames it waits for were last asked for, and the holds logged at most every 10 s.
         std::uint64_t diskHoldSinceNs = 0;
+        // Whether its last grain held for the disk (holdForDisk). A channel locked to the first holds with it
+        // (1.8.7-lm.42).
+        bool diskHolding = false;
         std::uint64_t diskHoldAskedNs = 0;
         LogLimit diskHoldLog;
         // The channel's tally (IS-07) and when red last played the channel (TAI ns).
@@ -1136,6 +1142,22 @@ private:
     // The kept file of `path`; `known` false when it was not opened yet (never opens it).
     std::shared_ptr<AuxFile> auxFile(std::string const& path, bool& known) const;
     void closeAuxFile(std::string const& path);
+    // The previews' read-ahead (1.8.7-lm.42): what was last asked for each camera. The operator mosaics and the
+    // multiview read a camera's frames only from the page cache; these ask the loader, at the lowest priority, for
+    // kPreviewReadAheadNs from the frame they show (behind it when they move backwards), again when half of it is
+    // shown or when a frame is still not read 500 ms after it was asked for.
+    struct PreviewAhead
+    {
+        std::uint64_t fromNs = 0;
+        std::uint64_t toNs = 0;
+        std::uint64_t lastNs = 0;
+        std::chrono::steady_clock::time_point askedAt{};
+    };
+    static constexpr std::uint64_t kPreviewReadAheadNs = 1'000'000'000;
+    mutable std::mutex previewAheadMutex_;
+    mutable std::vector<PreviewAhead> previewAhead_;
+    std::optional<StoredFrame> previewStoredFrame(int camera, std::uint64_t frameNs, bool* unread) const;
+    void previewReadAhead(int camera, std::uint64_t frameNs, bool unread) const;
     // Last: its thread reads the rings and ends before they are destroyed.
     std::unique_ptr<ReadAhead> readAhead_;
 };

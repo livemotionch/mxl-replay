@@ -88,7 +88,7 @@ Rgba multiviewChannelColour(int channel)
     return kColours[static_cast<std::size_t>(std::max(0, channel - 1)) % std::size(kColours)];
 }
 
-std::shared_ptr<Frame10 const> MultiviewTileCache::get(Engine const& engine, int camera, std::uint64_t frameNs, int minWidth)
+std::shared_ptr<Frame10 const> MultiviewTileCache::get(Engine const& engine, int camera, std::uint64_t frameNs, int minWidth, bool* unread)
 {
     Key const key{camera, frameNs, minWidth};
     {
@@ -100,7 +100,7 @@ std::shared_ptr<Frame10 const> MultiviewTileCache::get(Engine const& engine, int
         }
     }
     auto frame = std::make_shared<Frame10>();
-    if (!engine.decodeStoredFrame(camera, frameNs, minWidth, *frame))
+    if (!engine.decodeStoredFrame(camera, frameNs, minWidth, *frame, unread))
     {
         return nullptr;
     }
@@ -360,7 +360,10 @@ bool MultiviewPreviewSource::copyTo(std::uint8_t* luma, int lumaPitch, std::uint
 void MultiviewComposer::countTile(char const* result)
 {
     engine_.metrics().inc("multiview_tiles_total", {{"operator", std::to_string(op_)}, {"result", result}});
-    auto& count = std::strcmp(result, "drawn") == 0 ? counts_.drawn : std::strcmp(result, "repeat") == 0 ? counts_.repeat : counts_.missing;
+    auto& count = std::strcmp(result, "drawn") == 0    ? counts_.drawn
+                  : std::strcmp(result, "repeat") == 0 ? counts_.repeat
+                  : std::strcmp(result, "unread") == 0 ? counts_.unread
+                                                       : counts_.missing;
     ++count;
 }
 
@@ -378,8 +381,11 @@ void MultiviewComposer::refresh()
     int const bands = workers_->threads() + 1;
     std::vector<std::function<void()>> jobs;
     std::vector<TileRect> dirty;
-    // A camera whose frame could not be decoded (set by its job).
+    // A camera whose frame could not be decoded, or is not read yet (set by its job).
     std::vector<char> failed(layout_.tiles.size(), 0);
+    std::vector<char> unread(layout_.tiles.size(), 0);
+    // What a decoding tile showed before: it shows it on when its frame is not read yet.
+    std::vector<TileShown> before(layout_.tiles.size());
     std::vector<std::size_t> decoding;
     std::size_t channel = 0;
     std::size_t camera = 0;
@@ -445,8 +451,16 @@ void MultiviewComposer::refresh()
             countTile("repeat");
             continue;
         }
-        jobs.emplace_back([this, rect, i, index = cam->index, frameNs = cam->frameNs, &failed] {
-            auto const frame = cache_.get(engine_, index, frameNs, rect.w);
+        jobs.emplace_back([this, rect, i, index = cam->index, frameNs = cam->frameNs, &failed, &unread] {
+            // Never waits for the disk (1.8.7-lm.42): a frame not in memory yet leaves the tile as it was (its last
+            // picture), and the frames around it are read ahead; a later compose draws it.
+            bool notRead = false;
+            auto const frame = cache_.get(engine_, index, frameNs, rect.w, &notRead);
+            if (!frame && notRead)
+            {
+                unread[i] = 1;
+                return;
+            }
             if (!frame)
             {
                 failed[i] = 1;
@@ -456,6 +470,7 @@ void MultiviewComposer::refresh()
             scaleFrameInto(base_, rect, *frame);
         });
         decoding.push_back(i);
+        before[i] = shown;
         shown.valid = true;
         shown.missing = false;
         shown.frameNs = cam->frameNs;
@@ -464,7 +479,12 @@ void MultiviewComposer::refresh()
     workers_->run(jobs, [&] { updateOverlay(state, dirty); });
     for (auto const i : decoding)
     {
-        if (failed[i] != 0)
+        if (unread[i] != 0)
+        {
+            shown_[i] = std::move(before[i]);
+            countTile("unread");
+        }
+        else if (failed[i] != 0)
         {
             shown_[i].missing = true;
             countTile("missing");

@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -37,15 +38,19 @@ std::uint64_t at(int frame)
     return kBase + static_cast<std::uint64_t>(frame) * kPeriod;
 }
 
-// One camera, 64×32p50, frames 0–59 recorded.
-std::unique_ptr<Engine> recordedEngine(std::filesystem::path const& dir)
+// One camera, 64×32p50, frames 0–59 recorded. Without the write queue each frame is on disk when ingestVideo returns.
+std::unique_ptr<Engine> recordedEngine(std::filesystem::path const& dir, bool writeQueue = true)
 {
     std::filesystem::remove_all(dir);
-    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"}, {"REPLAY_BUFFER_HOURS", "0.01"},
-                                       {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
-                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"},
-                                       {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
-        {});
+    std::map<std::string, std::string> settings{{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "1"}, {"REPLAY_CHANNELS", "1"},
+        {"REPLAY_BUFFER_HOURS", "0.01"}, {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+        {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_PROTECT_MAX_PCT", "90"}, {"CH1_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"},
+        {"HOST_ID", "ci"}};
+    if (!writeQueue)
+    {
+        settings["REPLAY_WRITE_QUEUE_MB"] = "0";
+    }
+    auto const loaded = loadConfig(settings, {});
     auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
     engine->openBuffer();
     for (int i = 0; i < 60; ++i)
@@ -253,6 +258,248 @@ TEST_CASE("the loaders read an urgent request before the queued ones")
         REQUIRE(order.size() == 5);
         CHECK(order[2] == 9);
     }
+}
+
+TEST_CASE("the loaders read by priority, and the meters' and previews' reads never take the last free loader")
+{
+    using P = ReadAhead::Priority;
+    auto const req = [](std::uint64_t id, P priority) {
+        ReadAhead::Request r;
+        r.channel = 1;
+        r.camera = 1;
+        r.fromNs = id;
+        r.toNs = id;
+        r.priority = priority;
+        return r;
+    };
+    // Each read waits until its gate (by its id) is open.
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::uint64_t> order;
+    std::vector<std::uint64_t> open;
+    auto const read = [&](ReadAhead::Request const& request) {
+        std::unique_lock lock{mutex};
+        order.push_back(request.fromNs);
+        changed.notify_all();
+        changed.wait(lock, [&] { return std::find(open.begin(), open.end(), request.fromNs) != open.end() || std::find(open.begin(), open.end(), 0) != open.end(); });
+    };
+    auto const started = [&](std::size_t n) {
+        std::unique_lock lock{mutex};
+        return changed.wait_for(lock, std::chrono::seconds(2), [&] { return order.size() >= n; });
+    };
+    auto const openGate = [&](std::uint64_t id) {
+        std::lock_guard lock{mutex};
+        open.push_back(id);
+        changed.notify_all();
+    };
+    SUBCASE("one loader reading a preview: the other takes no meter or preview, a channel's request at once")
+    {
+        ReadAhead loader(read);
+        loader.request(req(1, P::Preview));
+        REQUIRE(started(1));
+        loader.request(req(2, P::Preview));
+        loader.request(req(3, P::Meter));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        {
+            std::lock_guard lock{mutex};
+            CHECK(order.size() == 1);
+        }
+        loader.request(req(4, P::Channel));
+        REQUIRE(started(2));
+        {
+            std::lock_guard lock{mutex};
+            CHECK(order[1] == 4);
+        }
+        openGate(0);
+    }
+    SUBCASE("queued requests go by priority, the urgent one first")
+    {
+        ReadAhead loader(read);
+        // One loader kept busy to the end (not a low request: the other may then take low ones), one until the
+        // queue is full; the queue is then read one by one, in order.
+        loader.request(req(100, P::Channel));
+        loader.request(req(101, P::Channel));
+        REQUIRE(started(2));
+        loader.request(req(2, P::Preview));
+        loader.request(req(3, P::Meter));
+        loader.request(req(4, P::Aux));
+        loader.request(req(5, P::Channel));
+        loader.request(req(6, P::Urgent));
+        for (std::uint64_t id : {101, 6, 5, 4, 3, 2})
+        {
+            openGate(id);
+        }
+        REQUIRE(started(7));
+        {
+            std::lock_guard lock{mutex};
+            CHECK(std::vector<std::uint64_t>(order.begin() + 2, order.end()) == std::vector<std::uint64_t>{6, 5, 4, 3, 2});
+        }
+        openGate(0);
+    }
+}
+
+TEST_CASE("a cached read of a ring never waits for the disk: a frame off the page cache is unread until it is read")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-cached-read";
+    std::filesystem::remove_all(dir);
+    constexpr std::uint64_t kSecond = 1000000000ull;
+    {
+        FrameRing ring(dir.string(), 3600 * kSecond, 1);
+        for (int i = 0; i < 10; ++i)
+        {
+            StoredFrame frame;
+            frame.taiNs = static_cast<std::uint64_t>(i + 1) * kSecond / 2;
+            frame.jpeg.assign(64 * 1024, static_cast<std::uint8_t>(i));
+            frame.audio.assign(1920, 0.25F);
+            REQUIRE(ring.push(std::move(frame)));
+        }
+        // (Not checked right after the push: the ring drops a finished segment from the page cache on its own.)
+        if (!evict(dir))
+        {
+            MESSAGE("the file system keeps the pages: skipped");
+            return;
+        }
+        bool unread = false;
+        auto cached = ring.findNearestCached(2 * kSecond, unread);
+        CHECK(unread);
+        CHECK_FALSE(cached);
+        CHECK(ring.prefetch(2 * kSecond, 2 * kSecond) > 0);
+        cached = ring.findNearestCached(2 * kSecond, unread);
+        CHECK_FALSE(unread);
+        REQUIRE(cached);
+        CHECK(cached->jpeg.size() == 64 * 1024);
+        CHECK(cached->jpeg[0] == 3);
+        CHECK(cached->audio.size() == 1920);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a preview's stored picture never waits for the disk: unread, read ahead at the previews' priority, then there")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-preview-nowait";
+    auto engine = recordedEngine(dir, false);
+    std::mutex mutex;
+    std::vector<ReadAhead::Request> previews;
+    engine->setReadAheadObserver([&](ReadAhead::Request const& request, std::uint64_t) {
+        std::lock_guard lock{mutex};
+        if (request.priority == ReadAhead::Priority::Preview)
+        {
+            previews.push_back(request);
+        }
+    });
+    std::vector<std::uint8_t> bytes;
+    bool unread = true;
+    CHECK(engine->storedPicture(1, at(20), bytes, &unread));
+    CHECK_FALSE(unread);
+    CHECK_FALSE(bytes.empty());
+    // It read the second from there ahead (frames 20-70), at the previews' priority.
+    auto const reads = [&] {
+        std::lock_guard lock{mutex};
+        return std::count_if(previews.begin(), previews.end(), [](auto const& r) { return r.camera == 1 && r.fromNs <= at(50) && at(50) <= r.toNs; });
+    };
+    for (int i = 0; i < 100 && reads() == 0; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(reads() == 1);
+    if (!evict(dir / "media"))
+    {
+        MESSAGE("the file system keeps the pages: skipped");
+        return;
+    }
+    // Off the page cache now: not read here. A preview asks again each grain; the loader reads it once more at most
+    // every 500 ms, and then it is there.
+    bytes.clear();
+    CHECK_FALSE(engine->storedPicture(1, at(50), bytes, &unread));
+    CHECK(unread);
+    CHECK(bytes.empty());
+    bool there = false;
+    for (int i = 0; i < 100 && !there; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        there = engine->storedPicture(1, at(50), bytes, &unread);
+        CHECK(there != unread);
+    }
+    CHECK(there);
+    CHECK(reads() == 2);
+    // Without `unread` (an export, a render) it reads as before.
+    CHECK(engine->storedPicture(1, at(5), bytes));
+    engine.reset();
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("channel 1 holds for the frames of a channel locked to it, and the locked channel holds with it")
+{
+    auto const dir = std::filesystem::temp_directory_path() / "mxl-replay-hold-locked";
+    std::filesystem::remove_all(dir);
+    auto const loaded = loadConfig({{"REPLAY_FORMAT", "64x32p50"}, {"REPLAY_INPUTS", "2"}, {"REPLAY_CHANNELS", "2"}, {"REPLAY_BUFFER_HOURS", "0.01"},
+                                       {"REPLAY_STORAGE_DIR", (dir / "media").string()}, {"REPLAY_STATE_DIR", (dir / "state").string()},
+                                       {"REPLAY_STORAGE_MIN_MBPS", "0"}, {"REPLAY_WRITE_QUEUE_MB", "0"}, {"CH1_MOTION", "repeat"},
+                                       {"CH2_MOTION", "repeat"}, {"NMOS_HOST_ADDRESS", "10.4.4.4"}, {"HOST_ID", "ci"}},
+        {});
+    auto engine = std::make_unique<Engine>(loaded.config, loaded.flat);
+    engine->openBuffer();
+    for (int i = 0; i < 300; ++i)
+    {
+        for (int camera = 1; camera <= 2; ++camera)
+        {
+            engine->ingestAudio(camera, at(i), std::vector<float>(960 * 2, 0.5F), 2);
+            Frame10 frame;
+            frame.allocate(64, 32);
+            frame.fill(static_cast<std::uint16_t>(100 + 2 * i), 512, 512);
+            engine->ingestVideo(camera, camera, at(i), std::move(frame));
+        }
+    }
+    engine->setLock(2, true);
+    engine->setAngle(2, 2);
+    engine->setPosition(2, at(10));
+    engine->setPosition(1, at(10));
+    engine->play(1);
+    std::uint64_t out = at(5000);
+    auto const grain = [&] {
+        auto first = engine->render(1, out);
+        auto second = engine->render(2, out);
+        out += kPeriod;
+        return std::make_pair(std::move(first), std::move(second));
+    };
+    auto const before = grain();
+    REQUIRE(before.second.positionNs >= at(10));
+    REQUIRE(before.second.camera == 2);
+    engine->setPosition(1, at(200));
+    (void)grain();
+    engine->pause(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // Only camera 2's frames leave the page cache: channel 1's own (camera 1) are all in memory.
+    REQUIRE(std::filesystem::exists(dir / "media" / "cam2"));
+    if (!evict(dir / "media" / "cam2"))
+    {
+        MESSAGE("the file system keeps the pages: skipped");
+        return;
+    }
+    engine->setPosition(1, at(250));
+    engine->play(1);
+    auto const held = grain();
+    // Both held: the position before the step, silent.
+    CHECK(held.first.positionNs == at(250));
+    CHECK(held.second.positionNs == at(250));
+    CHECK(std::all_of(held.first.audio.begin(), held.first.audio.end(), [](float v) { return v == 0.F; }));
+    CHECK(std::all_of(held.second.audio.begin(), held.second.audio.end(), [](float v) { return v == 0.F; }));
+    // Once the loader read camera 2's frames both play on, together, from where they held.
+    bool moved = false;
+    for (int i = 0; i < 100 && !moved; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        auto const next = grain();
+        moved = next.first.positionNs > at(250);
+        if (moved)
+        {
+            CHECK(next.first.positionNs == at(251));
+            CHECK(next.second.positionNs == at(251));
+        }
+    }
+    CHECK(moved);
+    engine.reset();
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("a channel whose next frame is not in memory holds on its last picture, silent, and plays on from there")

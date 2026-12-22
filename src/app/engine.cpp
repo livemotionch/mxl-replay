@@ -1290,7 +1290,8 @@ RenderedFrame Engine::render(int channel, std::uint64_t outputTaiNs, AudioReady 
     }
     // A frame this grain needs that the disk still reads (1.8.7-lm.26): the channel holds where it is and shows its
     // last picture again, silent, instead of waiting for the read and jumping ahead after it (a resync).
-    if (holdForDisk(channel, outputTaiNs))
+    runtime.diskHolding = holdForDisk(channel, outputTaiNs);
+    if (runtime.diskHolding)
     {
         return heldGrain(channel, outputTaiNs, audioReady, lock);
     }
@@ -1965,9 +1966,21 @@ bool Engine::holdForDisk(int channel, std::uint64_t outputTaiNs)
         runtime.diskHoldSinceNs = 0;
         return false;
     };
-    // Live, black and a channel locked to the first (it takes channel 1's position) never hold; nor does a channel
-    // without a picture to show again (its first grain), or a clip still being rendered ahead (it plays its source).
-    if (config_.playoutDiskHoldMs <= 0 || runtime.liveMode || runtime.black || (cfg.lockToFirst && channel > 1) || !runtime.lastV210 ||
+    // A channel locked to the first (it takes channel 1's position) holds when channel 1 does (1.8.7-lm.42): channel 1
+    // holds for the locked channels' frames too, so they wait together, and a locked channel shows its last picture,
+    // silent, instead of the same position's audio again. Channel 1's last grain counts when it is at most two grains
+    // old (the channels' grains are rendered on their own threads).
+    if (cfg.lockToFirst && channel > 1)
+    {
+        auto const& first = channels_[0];
+        auto const period = static_cast<std::uint64_t>(std::max<std::int64_t>(1, runtime.scheduler.framePeriodNs));
+        runtime.diskHoldSinceNs = 0;
+        return config_.playoutDiskHoldMs > 0 && !runtime.liveMode && !runtime.black && runtime.lastV210 && !runtime.lastV210->empty() &&
+               first.diskHolding && first.grainNs + 2 * period >= outputTaiNs;
+    }
+    // Live and black never hold; nor does a channel without a picture to show again (its first grain), or a clip still
+    // being rendered ahead (it plays its source).
+    if (config_.playoutDiskHoldMs <= 0 || runtime.liveMode || runtime.black || !runtime.lastV210 ||
         runtime.lastV210->empty() || (runtime.scheduler.camera == kLibraryCamera && renderLinks_.count(runtime.clipId) != 0))
     {
         return stopHolding();
@@ -1993,21 +2006,38 @@ bool Engine::holdForDisk(int channel, std::uint64_t outputTaiNs)
             missing.push_back({cam, tai});
         }
     };
-    MotionMode motion = motionOf(channel);
-    if (motion == MotionMode::Interpolate && !gpuInterpolate())
-    {
-        motion = MotionMode::Blend;
-    }
-    auto const pick = pickSource(static_cast<std::int64_t>(position), 0, period, hfrFactor(camera), config_.hfrSnap, motion);
-    auto const periodSrc = sourcePeriod(camera);
-    check(camera, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameA)) * periodSrc, true);
-    if (pick.kind != SourcePick::Kind::Exact && pick.kind != SourcePick::Kind::Repeat)
-    {
-        check(camera, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameB)) * periodSrc, true);
-    }
-    int const audioCamera = cfg.atmosCamera > 0 ? cfg.atmosCamera : camera;
     auto const house = static_cast<std::uint64_t>(period);
-    check(audioCamera, (position + house / 2) / house * house, false);
+    // The frames (A, and B unless exact or repeated) and the audio channel `ch` shows from `cam` at `position`.
+    auto const checkChannel = [&](int ch, int cam) {
+        MotionMode motion = motionOf(ch);
+        if (motion == MotionMode::Interpolate && !gpuInterpolate())
+        {
+            motion = MotionMode::Blend;
+        }
+        auto const pick = pickSource(static_cast<std::int64_t>(position), 0, period, hfrFactor(cam), config_.hfrSnap, motion);
+        auto const periodSrc = sourcePeriod(cam);
+        check(cam, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameA)) * periodSrc, true);
+        if (pick.kind != SourcePick::Kind::Exact && pick.kind != SourcePick::Kind::Repeat)
+        {
+            check(cam, static_cast<std::uint64_t>(std::max<std::int64_t>(0, pick.frameB)) * periodSrc, true);
+        }
+        auto const atmos = config_.channelList[static_cast<std::size_t>(ch - 1)].atmosCamera;
+        check(atmos > 0 ? atmos : cam, (position + house / 2) / house * house, false);
+    };
+    checkChannel(channel, camera);
+    // The channels locked to this one (1.8.7-lm.42): they take its position and never hold themselves, so it holds
+    // for their frames too; both then move on together, and a locked channel never waits for the disk.
+    if (channel == 1)
+    {
+        for (std::size_t c = 1; c < channels_.size(); ++c)
+        {
+            auto const& locked = channels_[c];
+            if (config_.channelList[c].lockToFirst && !locked.liveMode && !locked.black)
+            {
+                checkChannel(static_cast<int>(c) + 1, locked.scheduler.camera);
+            }
+        }
+    }
     if (runtime.mix.active)
     {
         Scheduler out = runtime.mix.scheduler;
@@ -2586,7 +2616,9 @@ void Engine::readAhead(int channel)
         return;
     }
     auto const post = [&](int camera, std::uint64_t from, std::uint64_t to) { readAhead_->request({channel, camera, from, to}); };
-    double const speed = runtime.scheduler.speed;
+    // A channel locked to the first moves at channel 1's speed (its position is channel 1's).
+    bool const locked = config_.channelList[static_cast<std::size_t>(channel - 1)].lockToFirst && channel > 1;
+    double const speed = locked ? channels_[0].scheduler.speed : runtime.scheduler.speed;
     auto const span = static_cast<std::uint64_t>(static_cast<double>(kReadAheadNs) * std::max(1.0, std::fabs(speed)));
     auto const position = static_cast<std::uint64_t>(std::max<std::int64_t>(0, runtime.scheduler.positionNs));
     int const camera = runtime.scheduler.camera;
@@ -3354,26 +3386,74 @@ bool Engine::multiviewState(int op, MultiviewState& state, std::vector<std::shar
     return true;
 }
 
-bool Engine::decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame) const
+std::optional<StoredFrame> Engine::previewStoredFrame(int camera, std::uint64_t frameNs, bool* unread) const
 {
     FrameRing const* ring = nullptr;
     {
         std::lock_guard lock{mutex_};
         ring = ringOf(camera);
     }
-    // The ring has its own lock; the read and the decode run without the engine lock.
-    auto const stored = ring != nullptr ? ring->findNearest(frameNs) : std::nullopt;
+    // The ring has its own lock; the read runs without the engine lock.
+    if (ring == nullptr)
+    {
+        return std::nullopt;
+    }
+    if (unread == nullptr)
+    {
+        return ring->findNearest(frameNs);
+    }
+    auto stored = ring->findNearestCached(frameNs, *unread);
+    previewReadAhead(camera, frameNs, *unread);
+    return stored;
+}
+
+void Engine::previewReadAhead(int camera, std::uint64_t frameNs, bool unread) const
+{
+    if (camera < 1 || camera > static_cast<int>(cameras_.size()) || !readAhead_)
+    {
+        return;
+    }
+    auto const now = std::chrono::steady_clock::now();
+    std::uint64_t from = 0;
+    std::uint64_t to = 0;
+    {
+        std::lock_guard lock{previewAheadMutex_};
+        if (previewAhead_.size() < cameras_.size())
+        {
+            previewAhead_.resize(cameras_.size());
+        }
+        auto& ahead = previewAhead_[static_cast<std::size_t>(camera - 1)];
+        // The direction the previews move in: backwards when this frame is before the last one asked for.
+        bool const back = ahead.lastNs != 0 && frameNs < ahead.lastNs;
+        ahead.lastNs = frameNs;
+        bool const outside = ahead.toNs == 0 || frameNs < ahead.fromNs || frameNs > ahead.toNs;
+        bool const half = back ? frameNs < ahead.fromNs + kPreviewReadAheadNs / 2 : frameNs + kPreviewReadAheadNs / 2 > ahead.toNs;
+        // Not read although asked for: again, at most every 500 ms (it may have been dropped from the queue).
+        bool const again = unread && now - ahead.askedAt >= std::chrono::milliseconds(500);
+        if (!outside && !half && !again)
+        {
+            return;
+        }
+        from = back ? frameNs - std::min(frameNs, kPreviewReadAheadNs) : frameNs;
+        to = back ? frameNs : frameNs + kPreviewReadAheadNs;
+        ahead.fromNs = from;
+        ahead.toNs = to;
+        ahead.askedAt = now;
+    }
+    // Channel 0: the previews.
+    readAhead_->request({0, camera, from, to, false, {}, ReadAhead::Priority::Preview});
+}
+
+bool Engine::decodeStoredFrame(int camera, std::uint64_t frameNs, int minWidth, Frame10& frame, bool* unread) const
+{
+    // The decode runs without the engine lock.
+    auto const stored = previewStoredFrame(camera, frameNs, unread);
     return stored && !stored->jpeg.empty() && decodePicturePreview(stored->jpeg.data(), stored->jpeg.size(), minWidth, frame);
 }
 
-bool Engine::storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes) const
+bool Engine::storedPicture(int camera, std::uint64_t frameNs, std::vector<std::uint8_t>& bytes, bool* unread) const
 {
-    FrameRing const* ring = nullptr;
-    {
-        std::lock_guard lock{mutex_};
-        ring = ringOf(camera);
-    }
-    auto stored = ring != nullptr ? ring->findNearest(frameNs) : std::nullopt;
+    auto stored = previewStoredFrame(camera, frameNs, unread);
     if (!stored || stored->jpeg.empty())
     {
         return false;
@@ -5765,7 +5845,7 @@ void Engine::feedPickMeters(int channel, std::unique_lock<std::recursive_mutex>&
                 auto const from = back ? at - std::min(at, span) : at;
                 auto const to = back ? at : at + span;
                 ahead = {from, to};
-                readAhead_->request({channel, static_cast<int>(i) + 1, from, to, true});
+                readAhead_->request({channel, static_cast<int>(i) + 1, from, to, true, {}, ReadAhead::Priority::Meter});
             }
         }
         auto const ac = config_.audioChannels;
@@ -6093,6 +6173,7 @@ void Engine::requestAuxAhead(int channel, std::string const& source, ClipRef con
     }
     ReadAhead::Request request;
     request.channel = channel;
+    request.priority = ReadAhead::Priority::Aux;
     if (source.rfind(kAudioItemPrefix, 0) == 0)
     {
         request.file = audioItemPath(source);

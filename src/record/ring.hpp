@@ -77,6 +77,9 @@ public:
     std::size_t discardFrom(std::uint64_t beginNs);
     [[nodiscard]] bool isProtected(std::uint64_t taiNs) const;
     [[nodiscard]] std::optional<StoredFrame> findNearest(std::uint64_t taiNs) const;
+    // findNearest that never waits for the disk (the previews, 1.8.7-lm.42): the record is read only from the page
+    // cache (preadv2 RWF_NOWAIT); when part of it is not there, or still being read, nullopt with `unread` true.
+    [[nodiscard]] std::optional<StoredFrame> findNearestCached(std::uint64_t taiNs, bool& unread) const;
     [[nodiscard]] std::optional<StoredFrame> findAtOrBefore(std::uint64_t taiNs) const;
     [[nodiscard]] std::optional<StoredFrame> findAfter(std::uint64_t taiNs) const;
     // The audio of the nearest frame, without reading its JPEG.

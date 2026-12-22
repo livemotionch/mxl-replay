@@ -61,8 +61,9 @@ private:
     };
     void run();
     // Draws stored frame `frameNs` of `camera` into `rect` of the device canvas (GPU decode, else CPU and upload);
-    // `onCpu` tells which. False when there is no such frame or the device failed.
-    bool drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu);
+    // `onCpu` tells which. False when there is no such frame or the device failed, and with `unread` when the frame is
+    // not in memory yet (nothing is drawn; 1.8.7-lm.42).
+    bool drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu, bool& unread);
 
     Engine& engine_;
     int op_;

@@ -49,6 +49,7 @@ OperatorMosaic::OperatorMosaic(Engine& engine, int op, PreviewMosaic const& shar
     engine_.metrics().inc("preview_operator_mosaic_tiles_total", labels, 0);
     engine_.metrics().inc("preview_operator_mosaic_skipped_total", labels, 0);
     engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, 0);
+    engine_.metrics().inc("preview_operator_mosaic_unread_tiles_total", labels, 0);
 }
 
 OperatorMosaic::~OperatorMosaic()
@@ -109,6 +110,8 @@ void OperatorMosaic::refresh()
         std::vector<std::uint8_t> nv12;
         bool ok = false;
         bool onCpu = false;
+        // The frame is not in memory yet (1.8.7-lm.42): the tile keeps its last picture, a later refresh draws it.
+        bool unread = false;
     };
     std::vector<Job> jobs;
     {
@@ -120,7 +123,7 @@ void OperatorMosaic::refresh()
             {
                 continue;
             }
-            jobs.push_back({i, found->frameNs, {}, false});
+            jobs.push_back({i, found->frameNs, {}, false, false, false});
         }
     }
     std::vector<std::function<void()>> work;
@@ -130,12 +133,13 @@ void OperatorMosaic::refresh()
         auto const rect = tiles_[job.tile].rect;
         int const camera = tiles_[job.tile].camera;
         work.emplace_back([this, &job, rect, camera] {
+            // Never waits for the disk: a frame not read yet is skipped (job.unread) and read ahead for a later refresh.
             if (device_ != nullptr)
             {
-                job.ok = drawOnDevice(rect, camera, job.frameNs, job.onCpu);
+                job.ok = drawOnDevice(rect, camera, job.frameNs, job.onCpu, job.unread);
                 return;
             }
-            auto const frame = cache_.get(engine_, camera, job.frameNs, rect.w);
+            auto const frame = cache_.get(engine_, camera, job.frameNs, rect.w, &job.unread);
             if (!frame)
             {
                 return;
@@ -148,10 +152,12 @@ void OperatorMosaic::refresh()
     workers_->run(work);
     std::size_t drawn = 0;
     std::size_t onCpu = 0;
+    std::size_t unread = 0;
     {
         std::lock_guard lock{mutex_};
         for (auto& job : jobs)
         {
+            unread += job.unread ? 1 : 0;
             if (job.ok)
             {
                 tiles_[job.tile].frameNs = job.frameNs;
@@ -167,13 +173,17 @@ void OperatorMosaic::refresh()
     {
         engine_.metrics().inc("preview_operator_mosaic_tiles_total", labels, static_cast<double>(drawn));
     }
+    if (unread > 0)
+    {
+        engine_.metrics().inc("preview_operator_mosaic_unread_tiles_total", labels, static_cast<double>(unread));
+    }
     if (onCpu > 0)
     {
         engine_.metrics().inc("preview_operator_mosaic_cpu_tiles_total", labels, static_cast<double>(onCpu));
     }
 }
 
-bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu)
+bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint64_t frameNs, bool& onCpu, bool& unread)
 {
     // The lowest stream priority (as the flows computed ahead): the recording and the playout go first on the GPU. Once
     // per thread; a thread that has its GPU state already keeps it.
@@ -182,7 +192,7 @@ bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint6
     auto* luma = device_ + static_cast<std::size_t>(rect.y) * pitch + static_cast<std::size_t>(rect.x);
     auto* chroma = device_ + static_cast<std::size_t>(shared_.height() + rect.y / 2) * pitch + static_cast<std::size_t>(rect.x);
     thread_local std::vector<std::uint8_t> bytes;
-    if (!engine_.storedPicture(camera, frameNs, bytes))
+    if (!engine_.storedPicture(camera, frameNs, bytes, &unread))
     {
         return false;
     }
@@ -193,7 +203,7 @@ bool OperatorMosaic::drawOnDevice(MosaicTile const& rect, int camera, std::uint6
     }
     // A frame nvJPEG does not take (VMX, a JPEG that is not 4:2:2): decoded on the CPU, uploaded into the tile.
     onCpu = true;
-    auto const frame = cache_.get(engine_, camera, frameNs, rect.w);
+    auto const frame = cache_.get(engine_, camera, frameNs, rect.w, &unread);
     if (!frame)
     {
         return false;

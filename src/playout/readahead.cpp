@@ -27,43 +27,70 @@ ReadAhead::~ReadAhead()
 
 void ReadAhead::request(Request request, bool urgent)
 {
+    if (urgent)
+    {
+        request.priority = Priority::Urgent;
+    }
     {
         std::lock_guard lock{mutex_};
-        if (urgent)
+        auto& queue = queues_[static_cast<std::size_t>(request.priority)];
+        if (request.priority == Priority::Urgent)
         {
-            queue_.push_front(request);
-            while (queue_.size() > kMaxQueued)
+            queue.push_front(std::move(request));
+            while (queue.size() > kMaxQueued)
             {
-                queue_.pop_back();
+                queue.pop_back();
             }
         }
         else
         {
-            queue_.push_back(request);
-            while (queue_.size() > kMaxQueued)
+            queue.push_back(std::move(request));
+            while (queue.size() > kMaxQueued)
             {
-                queue_.pop_front();
+                queue.pop_front();
             }
         }
     }
-    wake_.notify_one();
+    // Every loader looks: one that may not take a low request leaves it to the other.
+    wake_.notify_all();
 }
 
 void ReadAhead::run()
 {
     std::unique_lock lock{mutex_};
+    // The highest priority queued that this loader may take: a low one only while another loader is free for the rest.
+    auto const next = [&]() -> int {
+        for (int p = 0; p < kPriorities; ++p)
+        {
+            if (!queues_[static_cast<std::size_t>(p)].empty() && (!low(p) || lowRunning_ < kThreads - 1))
+            {
+                return p;
+            }
+        }
+        return -1;
+    };
     for (;;)
     {
-        wake_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+        int priority = -1;
+        wake_.wait(lock, [&] { return stop_ || (priority = next()) >= 0; });
         if (stop_)
         {
             return;
         }
-        auto const next = queue_.front();
-        queue_.pop_front();
+        auto& queue = queues_[static_cast<std::size_t>(priority)];
+        auto const request = std::move(queue.front());
+        queue.pop_front();
+        bool const isLow = low(priority);
+        lowRunning_ += isLow ? 1 : 0;
         lock.unlock();
-        read_(next);
+        read_(request);
         lock.lock();
+        if (isLow)
+        {
+            --lowRunning_;
+            // A low request another loader left waiting can be taken now.
+            wake_.notify_all();
+        }
     }
 }
 } // namespace replay
